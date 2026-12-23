@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import html
 import io
 import logging
@@ -310,6 +311,48 @@ async def _pick_highest_res_portrait(
     except (httpx.HTTPError, ValueError):
         pass
     return best_bytes
+
+
+async def restore_portrait_with_ai(
+    image_bytes: bytes,
+    *,
+    api_key: str | None,
+    model: str = "gemini-3.1-flash-image",
+    http_client: httpx.AsyncClient | None = None,
+) -> bytes:
+    """Optionally upscale/restore a low-res verified portrait via Gemini (graceful fallback on 429/error)."""
+    if not api_key or not api_key.strip():
+        return image_bytes
+    prompt = (
+        "Restore and upscale this archival portrait photograph into crisp high-resolution "
+        "black-and-white studio photography. STRICTLY preserve the exact person, identical face, "
+        "eyes, nose, mouth, wrinkles, expression, hair, shirt and jacket. Only remove blur and "
+        "JPEG artifacts and enhance natural sharp detail."
+    )
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {"x-goog-api-key": api_key.strip(), "Content-Type": "application/json"}
+    body = {
+        "contents": [{"parts": [{"text": prompt}, {"inline_data": {"mime_type": "image/jpeg", "data": b64}}]}],
+        "generationConfig": {"responseModalities": ["IMAGE"]},
+    }
+    try:
+        if http_client is not None:
+            resp = await http_client.post(url, headers=headers, json=body, timeout=45.0)
+        else:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(url, headers=headers, json=body, timeout=45.0)
+        if resp.status_code != 200:
+            logger.debug("AI portrait restoration skipped (%s); using original verified photo.", resp.status_code)
+            return image_bytes
+        parts = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if isinstance(inline, dict) and inline.get("data"):
+                return base64.b64decode(str(inline["data"]))
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.debug("AI portrait restoration failed (%s); keeping original verified photo.", exc)
+    return image_bytes
 
 
 async def fetch_staff_tribute_assets(
@@ -640,67 +683,18 @@ class TributeSlideRenderer:
         if image_bytes:
             try:
                 with Image.open(io.BytesIO(image_bytes)) as raw:
-                    orig_w, _orig_h = raw.size
                     gray = ImageOps.grayscale(raw.convert("RGB"))
                     gray = ImageEnhance.Contrast(gray).enhance(1.18)
-                    gray = ImageEnhance.Sharpness(gray).enhance(1.38)
+                    gray = ImageEnhance.Sharpness(gray).enhance(1.42)
                     bw = gray.convert("RGB")
-
-                    if orig_w >= 520:
-                        # True HD portrait: crisp full-frame 1080x1920!
-                        portrait = ImageOps.fit(
-                            bw,
-                            (SLIDE_WIDTH, SLIDE_HEIGHT),
-                            method=Image.Resampling.LANCZOS,
-                            centering=(0.5, 0.16),
-                        ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=138, threshold=2))
-                        canvas = portrait.convert("RGBA")
-                    else:
-                        # Small archival photo (< 520px): soft blurred B&W backdrop + crisp bounded portrait
-                        # (avoids blurry 4x–5x stretching while keeping the portrait commanding & ultra-sharp)
-                        ambient = ImageOps.fit(
-                            bw,
-                            (SLIDE_WIDTH, SLIDE_HEIGHT),
-                            method=Image.Resampling.BILINEAR,
-                            centering=(0.5, 0.25),
-                        ).filter(ImageFilter.GaussianBlur(radius=34))
-                        canvas = Image.alpha_composite(
-                            ambient.convert("RGBA"),
-                            Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 8, 10, 145)),
-                        )
-                        target_w = min(SLIDE_WIDTH, max(680, orig_w * 3))
-                        target_h = 1120
-                        sharp_hero = ImageOps.fit(
-                            bw,
-                            (target_w, target_h),
-                            method=Image.Resampling.LANCZOS,
-                            centering=(0.5, 0.18),
-                        ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=145, threshold=2))
-                        # Smoothly feather ALL 4 edges (left/right/top/bottom) — zero rectangular seam
-                        hmask = Image.new("L", (target_w, target_h), 255)
-                        h_pixels = hmask.load()
-                        if h_pixels is not None:
-                            edge_x = 130
-                            edge_top = 110
-                            edge_bot = 300
-                            for py in range(target_h):
-                                if py < edge_top:
-                                    ay = (py / edge_top) ** 1.3
-                                elif py >= target_h - edge_bot:
-                                    ay = ((target_h - 1 - py) / edge_bot) ** 1.4
-                                else:
-                                    ay = 1.0
-                                for px in range(target_w):
-                                    if px < edge_x:
-                                        ax = (px / edge_x) ** 1.3
-                                    elif px >= target_w - edge_x:
-                                        ax = ((target_w - 1 - px) / edge_x) ** 1.3
-                                    else:
-                                        ax = 1.0
-                                    h_pixels[px, py] = int(255 * ax * ay)
-                        sh_rgba = sharp_hero.convert("RGBA")
-                        sh_rgba.putalpha(hmask)
-                        canvas.alpha_composite(sh_rgba, dest=((SLIDE_WIDTH - target_w) // 2, 110))
+                    # ALWAYS fill the full 1080x1920 background with the verified portrait
+                    portrait = ImageOps.fit(
+                        bw,
+                        (SLIDE_WIDTH, SLIDE_HEIGHT),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.16),
+                    ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=140, threshold=2))
+                    canvas = portrait.convert("RGBA")
             except OSError:
                 pass
 

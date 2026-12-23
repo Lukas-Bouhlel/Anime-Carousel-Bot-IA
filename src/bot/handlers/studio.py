@@ -48,6 +48,7 @@ from bot.services.tribute_service import (
     fetch_staff_tribute_assets,
     fetch_today_tributes,
     format_french_date,
+    restore_portrait_with_ai,
 )
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 
@@ -425,12 +426,21 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 media_url=cover_path,
             )
 
+        gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
+        img_model = settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image"
         for cand in chosen:
+            final_portrait = cand.image_bytes
+            if final_portrait and gemini_key:
+                final_portrait = await restore_portrait_with_ai(
+                    final_portrait,
+                    api_key=gemini_key,
+                    model=img_model,
+                )
             png_path = tribute_renderer.render_to_file(
                 person_name=cand.person_name,
                 tribute_message=cand.summary,
                 passing_date=cand.passing_date,
-                image_bytes=cand.image_bytes,
+                image_bytes=final_portrait,
                 birth_year=cand.birth_year,
                 work_images=cand.work_images,
             )
@@ -505,11 +515,18 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         settings = context.bot_data.get(SETTINGS_KEY)
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
         tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
+        raw_portrait = portrait_bytes or cand.image_bytes
+        if raw_portrait and isinstance(settings, Settings) and settings.gemini_api_key:
+            raw_portrait = await restore_portrait_with_ai(
+                raw_portrait,
+                api_key=settings.gemini_api_key,
+                model=settings.gemini_image_model,
+            )
         png_path = tribute_renderer.render_to_file(
             person_name=cand.person_name,
             tribute_message=message_text,
             passing_date=final_date,
-            image_bytes=portrait_bytes or cand.image_bytes,
+            image_bytes=raw_portrait,
             birth_year=birth_year or cand.birth_year,
             work_images=work_images or cand.work_images,
         )
