@@ -1,4 +1,4 @@
-"""Pillow-based 1080x1920 vertical slide composer for Telegram & TikTok."""
+"""Sharp 1080x1920 vertical slide composer (Anecdote / Power Level) inside TikTok safe zone."""
 
 from __future__ import annotations
 
@@ -14,10 +14,12 @@ from bot.models.slide import Category
 
 SLIDE_WIDTH: Final[int] = 1080
 SLIDE_HEIGHT: Final[int] = 1920
-_SAFE_MARGIN_X: Final[int] = 68
-_SAFE_RIGHT_MARGIN: Final[int] = 148  # Clears TikTok right-side Like/Comment/Share HUD
-_SAFE_TOP_Y: Final[int] = 200  # Clears TikTok top search/tabs HUD
-_SAFE_BOTTOM_Y: Final[int] = 1480  # Clears TikTok bottom caption/audio HUD
+# Strict TikTok HUD safe box: zero overlap with top bar, bottom caption, or right icons
+_SAFE_LEFT: Final[int] = 74
+_SAFE_RIGHT: Final[int] = 148
+_CONTENT_W: Final[int] = SLIDE_WIDTH - _SAFE_LEFT - _SAFE_RIGHT
+_SAFE_TOP: Final[int] = 240
+_SAFE_BOTTOM: Final[int] = 1470
 
 _ACCENT_COLORS: Final[dict[Category, tuple[int, int, int]]] = {
     Category.TOP_MOIS: (255, 196, 0),
@@ -41,20 +43,22 @@ class SlideRenderInput:
     image_bytes: bytes | None = None
 
 
-def _load_font(size: int, *, bold: bool = False, fonts_dir: Path | None = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _load_font(
+    size: int,
+    *,
+    bold: bool = False,
+    fonts_dir: Path | None = None,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates: list[Path] = []
     if fonts_dir is not None and fonts_dir.is_dir():
         if bold:
             candidates.extend(sorted(fonts_dir.glob("*Bold*.ttf")))
-            candidates.extend(sorted(fonts_dir.glob("*.ttf")))
-        else:
-            candidates.extend(sorted(fonts_dir.glob("*Regular*.ttf")))
-            candidates.extend(sorted(fonts_dir.glob("*.ttf")))
+        candidates.extend(sorted(fonts_dir.glob("*.ttf")))
 
     system_names = (
-        ["arialbd.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"]
+        ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
         if bold
-        else ["arial.ttf", "segoeui.ttf", "DejaVuSans.ttf"]
+        else ["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"]
     )
     for name in system_names:
         candidates.append(Path("C:/Windows/Fonts") / name)
@@ -69,52 +73,69 @@ def _load_font(size: int, *, bold: bool = False, fonts_dir: Path | None = None) 
     return ImageFont.load_default()
 
 
-def _make_background(image_bytes: bytes | None, accent: tuple[int, int, int]) -> Image.Image:
+def _make_ambient_background(
+    image_bytes: bytes | None,
+    accent: tuple[int, int, int],
+) -> Image.Image:
+    """Create a rich dark ambient backdrop (blurred artwork echo + vignette)."""
     if image_bytes:
         try:
             with Image.open(io.BytesIO(image_bytes)) as raw:
-                rgb = raw.convert("RGB")
                 fitted = ImageOps.fit(
-                    rgb,
+                    raw.convert("RGB"),
                     (SLIDE_WIDTH, SLIDE_HEIGHT),
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.35),
                 )
-                return fitted.filter(ImageFilter.UnsharpMask(radius=1.2, percent=120, threshold=3))
+                blurred = fitted.filter(ImageFilter.GaussianBlur(radius=36))
+                overlay = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 10, 18, 190))
+                return Image.alpha_composite(blurred.convert("RGBA"), overlay)
         except OSError:
             pass
 
-    # Clean dark gradient fallback when no image is supplied
-    bg = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), (18, 20, 32))
+    bg = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (12, 12, 20, 255))
     draw = ImageDraw.Draw(bg)
     for y in range(SLIDE_HEIGHT):
-        ratio = y / SLIDE_HEIGHT
-        r = int(18 + accent[0] * 0.14 * (1 - ratio))
-        g = int(20 + accent[1] * 0.14 * (1 - ratio))
-        b = int(32 + accent[2] * 0.18 * (1 - ratio))
-        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b))
+        t = y / SLIDE_HEIGHT
+        r = int(16 + accent[0] * 0.14 * (1 - t))
+        g = int(12 + accent[1] * 0.08 * (1 - t))
+        b = int(20 + accent[2] * 0.10 * (1 - t))
+        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b, 255))
     return bg
 
 
-def _apply_readability_gradients(base: Image.Image) -> Image.Image:
-    overlay = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
+def _make_sharp_art_card(
+    image_bytes: bytes | None,
+    card_w: int,
+    card_h: int,
+    accent: tuple[int, int, int],
+) -> Image.Image | None:
+    """Render the anime artwork crisply without extreme 480p over-stretching."""
+    if not image_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as raw:
+            fitted = ImageOps.fit(
+                raw.convert("RGB"),
+                (card_w, card_h),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.25),
+            )
+            sharp = fitted.filter(ImageFilter.UnsharpMask(radius=1.0, percent=135, threshold=2))
+    except OSError:
+        return None
 
-    # Light top vignette keeping the original key visual vibrant
-    top_h = 200
-    for y in range(top_h):
-        alpha = int(125 * (1 - y / top_h))
-        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 10, 18, alpha))
-
-    # Lower gradient slightly deeper so white anecdote text pops cleanly over any bright artwork
-    bot_start = int(SLIDE_HEIGHT * 0.46)
-    bot_span = SLIDE_HEIGHT - bot_start
-    for i in range(bot_span):
-        ratio = i / bot_span
-        alpha = int(238 * (ratio**1.2))
-        draw.line([(0, bot_start + i), (SLIDE_WIDTH, bot_start + i)], fill=(6, 8, 16, alpha))
-
-    return Image.alpha_composite(base.convert("RGBA"), overlay)
+    card = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+    mask = Image.new("L", (card_w, card_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, card_w - 1, card_h - 1], radius=24, fill=255)
+    card.paste(sharp.convert("RGBA"), (0, 0), mask)
+    ImageDraw.Draw(card).rounded_rectangle(
+        [0, 0, card_w - 1, card_h - 1],
+        radius=24,
+        outline=(*accent, 190),
+        width=3,
+    )
+    return card
 
 
 def _wrap_to_pixel_width(
@@ -157,7 +178,7 @@ def _measure_lines(
 
 
 class SlideRenderer:
-    """Renders crisp 1080x1920 PNG slides with consistent typography and safe margins."""
+    """Renders crisp, centered 1080x1920 PNG slides inside TikTok's safe zone."""
 
     def __init__(
         self,
@@ -169,132 +190,148 @@ class SlideRenderer:
         self._fonts_dir = Path(fonts_dir) if fonts_dir is not None else None
 
     def render_bytes(self, data: SlideRenderInput) -> bytes:
-        """Compose a single slide and return PNG bytes."""
+        """Compose a sharp centered slide and return PNG bytes."""
         accent = _ACCENT_COLORS[data.category]
-        base = _make_background(data.image_bytes, accent)
-        canvas = _apply_readability_gradients(base)
+        canvas = _make_ambient_background(data.image_bytes, accent)
         draw = ImageDraw.Draw(canvas)
 
-        badge_font = _load_font(34, bold=True, fonts_dir=self._fonts_dir)
-        title_font = _load_font(62, bold=True, fonts_dir=self._fonts_dir)
-        body_font = _load_font(38, bold=False, fonts_dir=self._fonts_dir)
-        bullet_font = _load_font(34, bold=True, fonts_dir=self._fonts_dir)
-        credit_font = _load_font(26, bold=False, fonts_dir=self._fonts_dir)
+        badge_font = _load_font(28, bold=True, fonts_dir=self._fonts_dir)
+        title_font = _load_font(48, bold=True, fonts_dir=self._fonts_dir)
+        body_font = _load_font(33, bold=False, fonts_dir=self._fonts_dir)
+        bullet_font = _load_font(29, bold=True, fonts_dir=self._fonts_dir)
+        wm_font = _load_font(26, bold=True, fonts_dir=self._fonts_dir)
 
-        # Top-left category badge (inside TikTok safe zone)
-        badge_text = (
-            "LE SAVAIS-TU ?"
-            if data.category is Category.ANECDOTE
-            else data.category.label.upper()
-        )
-        b_box = draw.textbbox((0, 0), badge_text, font=badge_font)
-        bw, bh = b_box[2] - b_box[0], b_box[3] - b_box[1]
-        draw.rounded_rectangle(
-            [_SAFE_MARGIN_X, _SAFE_TOP_Y, _SAFE_MARGIN_X + bw + 44, _SAFE_TOP_Y + bh + 28],
-            radius=20,
-            fill=(*accent, 235),
-        )
-        draw.text((_SAFE_MARGIN_X + 22, _SAFE_TOP_Y + 10), badge_text, font=badge_font, fill=(14, 16, 24, 255))
-
-        # Top-right pagination pill (left of TikTok right-side HUD)
-        page_text = f"{data.index}/{data.total}"
-        p_box = draw.textbbox((0, 0), page_text, font=badge_font)
-        pw, ph = p_box[2] - p_box[0], p_box[3] - p_box[1]
-        px2 = SLIDE_WIDTH - _SAFE_RIGHT_MARGIN
-        px1 = px2 - (pw + 40)
-        draw.rounded_rectangle(
-            [px1, _SAFE_TOP_Y, px2, _SAFE_TOP_Y + ph + 28],
-            radius=20,
-            fill=(15, 18, 28, 200),
-            outline=(255, 255, 255, 90),
-            width=2,
-        )
-        draw.text((px1 + 20, _SAFE_TOP_Y + 10), page_text, font=badge_font, fill=(255, 255, 255, 255))
-
-        # Pixel-accurate wrapping so NO text or key-point card ever clips or overflows
-        max_text_w = SLIDE_WIDTH - _SAFE_MARGIN_X - _SAFE_RIGHT_MARGIN
-        card_pad_x, card_pad_y, card_gap = 22, 13, 14
-        title_lines = _wrap_to_pixel_width(draw, data.title.strip(), title_font, max_text_w)
-        desc_lines = _wrap_to_pixel_width(draw, data.description.strip(), body_font, max_text_w)
+        card_pad_x, card_pad_y, card_gap = 20, 12, 12
+        title_lines = _wrap_to_pixel_width(draw, data.title.strip(), title_font, _CONTENT_W)
+        desc_lines = _wrap_to_pixel_width(draw, data.description.strip(), body_font, _CONTENT_W)
         point_blocks: list[list[str]] = []
         for pt in data.key_points[:3]:
             cleaned_pt = pt.strip()
             if cleaned_pt:
                 wrapped_pt = _wrap_to_pixel_width(
-                    draw, cleaned_pt, bullet_font, max_text_w - card_pad_x * 2 - 6
+                    draw, cleaned_pt, bullet_font, _CONTENT_W - card_pad_x * 2 - 8
                 )
                 if wrapped_pt:
                     point_blocks.append(wrapped_pt)
 
-        title_h = _measure_lines(draw, title_lines, title_font, 14)
-        desc_h = _measure_lines(draw, desc_lines, body_font, 12)
-        points_total_h = sum(
-            _measure_lines(draw, blk, bullet_font, 10) + card_pad_y * 2 for blk in point_blocks
+        # Measure full text stack to center the entire [art + header + text + handle] block
+        badge_row_h = 56
+        title_h = _measure_lines(draw, title_lines, title_font, 10)
+        desc_h = _measure_lines(draw, desc_lines, body_font, 10)
+        points_h = sum(
+            _measure_lines(draw, blk, bullet_font, 8) + card_pad_y * 2 for blk in point_blocks
         ) + max(0, len(point_blocks) - 1) * card_gap
+        wm_h = 40
 
-        block_h = (
-            title_h
-            + (26 if desc_lines else 0)
-            + desc_h
-            + (26 if point_blocks else 0)
-            + points_total_h
+        text_block_h = (
+            badge_row_h
+            + 20
+            + title_h
+            + (18 + desc_h if desc_lines else 0)
+            + (20 + points_h if point_blocks else 0)
+            + 20
+            + wm_h
         )
-        y = max(_SAFE_TOP_Y + 120, _SAFE_BOTTOM_Y - block_h - 46)
+        safe_h = _SAFE_BOTTOM - _SAFE_TOP
+        # Size sharp framed art card to fit remaining safe height without upscaling softly
+        art_h = max(300, min(520, safe_h - text_block_h - 30))
+        art_card = _make_sharp_art_card(data.image_bytes, _CONTENT_W, art_h, accent)
 
-        # Accent bar above title
-        draw.rounded_rectangle([_SAFE_MARGIN_X, y - 24, _SAFE_MARGIN_X + 110, y - 14], radius=5, fill=(*accent, 255))
+        total_h = (art_h + 30 if art_card is not None else 0) + text_block_h
+        y = _SAFE_TOP + max(0, (safe_h - total_h) // 2)
 
+        if art_card is not None:
+            canvas.alpha_composite(art_card, dest=(_SAFE_LEFT, y))
+            y += art_h + 30
+            draw = ImageDraw.Draw(canvas)
+
+        # Category badge + pagination pill row
+        badge_text = "LE SAVAIS-TU ?" if data.category is Category.ANECDOTE else data.category.label.upper()
+        b_box = draw.textbbox((0, 0), badge_text, font=badge_font)
+        bw = int(b_box[2] - b_box[0]) + 36
+        draw.rounded_rectangle(
+            [_SAFE_LEFT, y, _SAFE_LEFT + bw, y + badge_row_h - 6],
+            radius=16,
+            fill=(*accent, 245),
+        )
+        draw.text(
+            (_SAFE_LEFT + bw // 2, y + (badge_row_h - 6) // 2),
+            badge_text,
+            font=badge_font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+        )
+
+        page_text = f"{data.index}/{data.total}"
+        p_box = draw.textbbox((0, 0), page_text, font=badge_font)
+        pw = int(p_box[2] - p_box[0]) + 36
+        px2 = SLIDE_WIDTH - _SAFE_RIGHT
+        draw.rounded_rectangle(
+            [px2 - pw, y, px2, y + badge_row_h - 6],
+            radius=16,
+            fill=(16, 18, 28, 230),
+            outline=(*accent, 210),
+            width=2,
+        )
+        draw.text(
+            (px2 - pw // 2, y + (badge_row_h - 6) // 2),
+            page_text,
+            font=badge_font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+        )
+        y += badge_row_h + 20
+
+        # Title
         for line in title_lines:
-            draw.text((_SAFE_MARGIN_X + 2, y + 2), line, font=title_font, fill=(0, 0, 0, 210))
-            draw.text((_SAFE_MARGIN_X, y), line, font=title_font, fill=(255, 255, 255, 255))
+            draw.text((_SAFE_LEFT + 2, y + 2), line, font=title_font, fill=(0, 0, 0, 210))
+            draw.text((_SAFE_LEFT, y), line, font=title_font, fill=(255, 255, 255, 255))
             bbox = draw.textbbox((0, 0), line, font=title_font)
-            y += max(0, int(bbox[3] - bbox[1])) + 14
+            y += max(0, int(bbox[3] - bbox[1])) + 10
 
+        # Description (pure white, pixel-wrapped, crisp shadow)
         if desc_lines:
             y += 12
             for line in desc_lines:
-                draw.text((_SAFE_MARGIN_X + 2, y + 2), line, font=body_font, fill=(0, 0, 0, 200))
-                draw.text((_SAFE_MARGIN_X, y), line, font=body_font, fill=(255, 255, 255, 255))
+                draw.text((_SAFE_LEFT + 2, y + 2), line, font=body_font, fill=(0, 0, 0, 200))
+                draw.text((_SAFE_LEFT, y), line, font=body_font, fill=(255, 255, 255, 255))
                 bbox = draw.textbbox((0, 0), line, font=body_font)
-                y += max(0, int(bbox[3] - bbox[1])) + 12
+                y += max(0, int(bbox[3] - bbox[1])) + 10
 
+        # Individual dark key-point cards with thin crimson left bar (no bullet dots)
         if point_blocks:
-            y += 18
+            y += 16
             for blk_idx, blk_lines in enumerate(point_blocks):
-                blk_h = _measure_lines(draw, blk_lines, bullet_font, 10)
+                blk_h = _measure_lines(draw, blk_lines, bullet_font, 8)
                 box_h = blk_h + card_pad_y * 2
                 max_bw = max(
-                    int(draw.textbbox((0, 0), line, font=bullet_font)[2] - draw.textbbox((0, 0), line, font=bullet_font)[0])
-                    for line in blk_lines
+                    int(draw.textbbox((0, 0), ln, font=bullet_font)[2] - draw.textbbox((0, 0), ln, font=bullet_font)[0])
+                    for ln in blk_lines
                 )
-                box_right = min(
-                    SLIDE_WIDTH - _SAFE_RIGHT_MARGIN,
-                    _SAFE_MARGIN_X + max_bw + card_pad_x * 2 + 6,
-                )
-                # Individual dark card + thin crimson left edge (no bullet dots needed)
+                box_right = min(SLIDE_WIDTH - _SAFE_RIGHT, _SAFE_LEFT + max_bw + card_pad_x * 2 + 6)
                 draw.rounded_rectangle(
-                    [_SAFE_MARGIN_X - 4, y, box_right, y + box_h],
+                    [_SAFE_LEFT, y, box_right, y + box_h],
                     radius=12,
-                    fill=(8, 10, 18, 195),
+                    fill=(8, 10, 18, 205),
                 )
                 draw.rounded_rectangle(
-                    [_SAFE_MARGIN_X - 4, y + 8, _SAFE_MARGIN_X + 2, y + box_h - 8],
+                    [_SAFE_LEFT, y + 8, _SAFE_LEFT + 6, y + box_h - 8],
                     radius=3,
                     fill=(*accent, 255),
                 )
                 ty = y + card_pad_y
-                for line in blk_lines:
-                    draw.text((_SAFE_MARGIN_X + card_pad_x, ty), line, font=bullet_font, fill=(255, 255, 255, 255))
-                    bbox = draw.textbbox((0, 0), line, font=bullet_font)
-                    ty += max(0, int(bbox[3] - bbox[1])) + 10
+                for ln in blk_lines:
+                    draw.text((_SAFE_LEFT + card_pad_x, ty), ln, font=bullet_font, fill=(255, 255, 255, 255))
+                    bbox = draw.textbbox((0, 0), ln, font=bullet_font)
+                    ty += max(0, int(bbox[3] - bbox[1])) + 8
                 y += box_h + (card_gap if blk_idx < len(point_blocks) - 1 else 0)
 
-        # Clean channel watermark left-aligned with the paragraph block
+        # Left-aligned channel watermark matching the paragraph block
         draw.text(
-            (_SAFE_MARGIN_X, y + 18),
+            (_SAFE_LEFT, y + 18),
             "@actumangaanime",
-            font=credit_font,
-            fill=(255, 255, 255, 165),
+            font=wm_font,
+            fill=(255, 255, 255, 170),
             anchor="lt",
         )
 
