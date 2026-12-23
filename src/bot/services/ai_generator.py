@@ -238,9 +238,9 @@ class GeminiCarouselGenerator:
                 "OBLIGATOIRE : une anecdote VRAIE, vérifiée et MÉCONNUE (détail caché dans l'animation, "
                 "scène censurée/modifiée, fin alternative abandonnée, secret de coulisses du mangaka/studio, "
                 "inspiration réelle surprenante, record insolite de doublage).\n"
-                '- "title" : « Le savais-tu dans <anime> ? » (max 70 caractères)\n'
-                '- "description" : raconte cette anecdote rare de façon percutante, avec un vrai hook qui donne envie de lire jusqu\'au bout (max 260 caractères, français naturel, sans HTML, n\'invente rien)\n'
-                '- "key_points" : 2 détails courts ou conséquences surprenantes de cette anecdote\n'
+                '- "title" : « Le savais-tu dans <anime> ? » (ULTRA COURT, max 50 caractères)\n'
+                '- "description" : raconte le secret en 2 phrases courtes et percutantes (max 190 caractères, français naturel, sans HTML, n\'invente rien)\n'
+                '- "key_points" : EXACTEMENT 2 faits choc ultra courts (max 42 caractères chacun, sans puce)\n'
                 '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
             )
         else:
