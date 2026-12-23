@@ -300,6 +300,28 @@ def _parse_anilist_media(payload: dict[str, Any]) -> list[RawAnimeItem]:
     return items
 
 
+_TRUSTED_ANIME_DOMAINS: Final[tuple[str, ...]] = (
+    "anilist.co",
+    "myanimelist.net",
+    "kitsu.io",
+    "crunchyroll.com",
+    "anitrendz.net",
+    "animenewsnetwork.com",
+    "gamerantimages.com",
+    "cbrimages.com",
+    "screenrantimages.com",
+    "alphacoders.com",
+    "zerochan.net",
+    "wikia.nocookie.net",
+    "fandom.com",
+)
+
+
+def _is_trusted_anime_image(url: str) -> bool:
+    lowered = url.lower()
+    return any(domain in lowered for domain in _TRUSTED_ANIME_DOMAINS)
+
+
 def search_key_visual_urls(query: str, max_results: int = 6) -> list[str]:
     """Search the web for official anime key visual image URLs via DuckDuckGo (ddgs)."""
     try:
@@ -319,7 +341,11 @@ def search_key_visual_urls(query: str, max_results: int = 6) -> list[str]:
         if not isinstance(entry, dict):
             continue
         raw = entry.get("image")
-        if isinstance(raw, str) and raw.startswith(("http://", "https://")):
+        if (
+            isinstance(raw, str)
+            and raw.startswith(("http://", "https://"))
+            and _is_trusted_anime_image(raw)
+        ):
             urls.append(raw.strip())
     return urls
 
@@ -447,12 +473,14 @@ class AniListClient:
                     best_score = img_score
                     best_result = (raw_bytes, mime_type)
 
-        if prefer_aesthetic_art and use_key_visual_search:
-            # Anecdotes: pick the sharpest, richest iconic aesthetic artwork (no latest-arc constraint)
-            query = build_aesthetic_art_query(item)
-            searched = await asyncio.to_thread(self._key_visual_search, query, 6)
-            ordered = _dedupe_urls(searched + base_urls)
-            await _probe(list(ordered[:8]))
+        if prefer_aesthetic_art:
+            # Anecdotes: ALWAYS trust authentic AniList HD artwork & main character portraits first
+            # (guarantees we never grab an unrelated web image like a car wallpaper).
+            await _probe(list(_dedupe_urls(base_urls)[:MAX_CANDIDATES_TO_PROBE]))
+            if use_key_visual_search and (best_result is None or best_score < 20.0):
+                query = build_aesthetic_art_query(item)
+                searched = await asyncio.to_thread(self._key_visual_search, query, 6)
+                await _probe(list(_dedupe_urls(searched)[:4]))
         elif is_long_running and use_key_visual_search:
             # Long-running shows (e.g. One Piece 1999): fetch latest arc key visual first
             query = build_key_visual_query(item)
