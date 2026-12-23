@@ -135,22 +135,16 @@ def build_carousel_keyboard(page: CarouselPage) -> InlineKeyboardMarkup:
         label = slide.action_label or "En savoir plus 🔗"
         rows.append([InlineKeyboardButton(label, url=slide.action_url)])
 
-    cat_row_1: list[InlineKeyboardButton] = []
-    cat_row_2: list[InlineKeyboardButton] = []
-    categories = list(Category)
-    for idx, cat in enumerate(categories):
-        marker = "• " if page.category is cat else ""
-        btn = InlineKeyboardButton(
-            f"{marker}{cat.emoji} {cat.label}",
+    # Streamlined category switcher matching /studio (no redundant Top du mois)
+    active_cats = (Category.ACTUS, Category.ANECDOTE, Category.POWER_LEVEL)
+    cat_row = [
+        InlineKeyboardButton(
+            f"{'• ' if page.category is cat else ''}{cat.emoji} {cat.label}",
             callback_data=encode_category(cat),
         )
-        if idx < 2:
-            cat_row_1.append(btn)
-        else:
-            cat_row_2.append(btn)
-
-    rows.append(cat_row_1)
-    rows.append(cat_row_2)
+        for cat in active_cats
+    ]
+    rows.append(cat_row)
     return InlineKeyboardMarkup(rows)
 
 
