@@ -723,20 +723,31 @@ class TributeSlideRenderer:
                             method=Image.Resampling.LANCZOS,
                             centering=(0.5, 0.18),
                         ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=145, threshold=2))
-                        # Feather side & bottom edges softly into the ambient backdrop
+                        # Smoothly feather ALL 4 edges (left/right/top/bottom) — zero rectangular seam
                         hmask = Image.new("L", (target_w, target_h), 255)
-                        hmd = ImageDraw.Draw(hmask)
-                        edge = 110
-                        for x in range(edge):
-                            a = int(255 * ((x / edge) ** 1.3))
-                            hmd.line([(x, 0), (x, target_h)], fill=a)
-                            hmd.line([(target_w - 1 - x, 0), (target_w - 1 - x, target_h)], fill=a)
-                        for y_i in range(280):
-                            a = int(255 * ((y_i / 280) ** 1.4))
-                            hmd.line([(0, target_h - 1 - y_i), (target_w, target_h - 1 - y_i)], fill=min(a, 255))
+                        h_pixels = hmask.load()
+                        if h_pixels is not None:
+                            edge_x = 130
+                            edge_top = 110
+                            edge_bot = 300
+                            for py in range(target_h):
+                                if py < edge_top:
+                                    ay = (py / edge_top) ** 1.3
+                                elif py >= target_h - edge_bot:
+                                    ay = ((target_h - 1 - py) / edge_bot) ** 1.4
+                                else:
+                                    ay = 1.0
+                                for px in range(target_w):
+                                    if px < edge_x:
+                                        ax = (px / edge_x) ** 1.3
+                                    elif px >= target_w - edge_x:
+                                        ax = ((target_w - 1 - px) / edge_x) ** 1.3
+                                    else:
+                                        ax = 1.0
+                                    h_pixels[px, py] = int(255 * ax * ay)
                         sh_rgba = sharp_hero.convert("RGBA")
-                        sh_rgba.putalpha(Image.composite(sh_rgba.getchannel("A"), Image.new("L", (target_w, target_h), 0), hmask))
-                        canvas.alpha_composite(sh_rgba, dest=((SLIDE_WIDTH - target_w) // 2, 120))
+                        sh_rgba.putalpha(hmask)
+                        canvas.alpha_composite(sh_rgba, dest=((SLIDE_WIDTH - target_w) // 2, 110))
             except OSError:
                 pass
 
