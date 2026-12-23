@@ -142,7 +142,7 @@ def _draw_shadow_text(
     draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 
 
-def _draw_decorative_header(canvas: Image.Image, header_h: int) -> None:
+def _draw_decorative_header(canvas: Image.Image, header_y: int, header_h: int) -> None:
     """Draw subtle anime-inspired gradient and diagonal speedlines behind the header."""
     overlay = Image.new("RGBA", (SLIDE_WIDTH, header_h), (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
@@ -167,7 +167,7 @@ def _draw_decorative_header(canvas: Image.Image, header_h: int) -> None:
 
     # Thin glowing accent line along bottom edge of header
     odraw.line([(0, header_h - 3), (SLIDE_WIDTH, header_h - 3)], fill=(*_ACCENT_CYAN, 175), width=3)
-    canvas.alpha_composite(overlay, dest=(0, 0))
+    canvas.alpha_composite(overlay, dest=(0, header_y))
 
 
 def _draw_banner_row(
@@ -291,8 +291,13 @@ class MonthlySlideRenderer:
     ) -> bytes:
         """Render one page of up to 6 edge-to-edge anime banners as PNG bytes."""
         canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 10, 18, 255))
+        visible = list(entries[:4])
         header_h = 186
-        _draw_decorative_header(canvas, header_h)
+        banner_h = 340
+        total_block_h = header_h + len(visible) * banner_h
+        block_top = max(0, (SLIDE_HEIGHT - total_block_h) // 2)
+
+        _draw_decorative_header(canvas, block_top, header_h)
         draw = ImageDraw.Draw(canvas)
 
         kicker_font = _load_styled_font(26, "badge", self._fonts_dir)
@@ -305,33 +310,35 @@ class MonthlySlideRenderer:
         note_font = _load_styled_font(22, "sub", self._fonts_dir)
         watermark_font = _load_styled_font(28, "sub", self._fonts_dir)
 
-        _draw_shadow_text(draw, (38, 46), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
+        _draw_shadow_text(draw, (38, block_top + 46), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
         month_title = f"{_FR_MONTHS.get(month, str(month))} {year}"
-        _draw_shadow_text(draw, (38, 78), month_title, font=header_font)
+        _draw_shadow_text(draw, (38, block_top + 78), month_title, font=header_font)
 
         page_label = f"{page_index}/{total_pages}"
         pbox = draw.textbbox((0, 0), page_label, font=pill_font)
         pw = int(pbox[2] - pbox[0]) + 42
         draw.rounded_rectangle(
-            [SLIDE_WIDTH - 38 - pw, 88, SLIDE_WIDTH - 38, 148],
+            [SLIDE_WIDTH - 38 - pw, block_top + 88, SLIDE_WIDTH - 38, block_top + 148],
             radius=18,
             fill=(32, 12, 16, 235),
             outline=(*_ACCENT_CYAN, 220),
             width=2,
         )
-        draw.text((SLIDE_WIDTH - 38 - pw // 2, 118), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
+        draw.text(
+            (SLIDE_WIDTH - 38 - pw // 2, block_top + 118),
+            page_label,
+            font=pill_font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+        )
 
-        # 4 full-width banners vertically centered with safe top/bottom breathing room
-        visible = list(entries[:4])
-        banner_h = 370
-        available_h = SLIDE_HEIGHT - header_h
-        block_h = len(visible) * banner_h
-        start_y = header_h + max(0, (available_h - block_h) // 2)
+        # Header + 4 banners tightly stacked as one centered block
+        banners_start_y = block_top + header_h
         for idx, entry in enumerate(visible):
             _draw_banner_row(
                 canvas,
                 entry,
-                y=start_y + idx * banner_h,
+                y=banners_start_y + idx * banner_h,
                 height=banner_h,
                 title_font=title_font,
                 badge_font=badge_font,
@@ -340,18 +347,19 @@ class MonthlySlideRenderer:
                 note_font=note_font,
             )
 
-        # Subtle transparent watermark directly on the bottom banner
+        # Subtle transparent watermark directly on the bottom edge of the last banner
+        block_bottom = banners_start_y + len(visible) * banner_h
         wm_layer = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         wm_draw = ImageDraw.Draw(wm_layer)
         wm_draw.text(
-            (SLIDE_WIDTH // 2 + 2, SLIDE_HEIGHT - 28),
+            (SLIDE_WIDTH // 2 + 2, block_bottom - 18),
             self._handle,
             font=watermark_font,
             fill=(0, 0, 0, 95),
             anchor="mb",
         )
         wm_draw.text(
-            (SLIDE_WIDTH // 2, SLIDE_HEIGHT - 30),
+            (SLIDE_WIDTH // 2, block_bottom - 20),
             self._handle,
             font=watermark_font,
             fill=(255, 255, 255, 130),
