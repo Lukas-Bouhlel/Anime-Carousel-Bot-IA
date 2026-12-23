@@ -252,11 +252,30 @@ class SlideRenderer:
                 y += max(0, int(bbox[3] - bbox[1])) + 12
 
         if bullet_lines:
-            y += 14
+            y += 16
+            pad_x, pad_y = 22, 16
+            box_h = bullets_h + pad_y * 2
+            max_bw = max(
+                int(draw.textbbox((0, 0), line, font=bullet_font)[2] - draw.textbbox((0, 0), line, font=bullet_font)[0])
+                for line in bullet_lines
+            )
+            box_right = min(SLIDE_WIDTH - _SAFE_RIGHT_MARGIN, _SAFE_MARGIN_X + max_bw + pad_x * 2 + 6)
+            # Dark translucent brush/card backdrop + thin crimson left edge for maximum contrast
+            draw.rounded_rectangle(
+                [_SAFE_MARGIN_X - 4, y - pad_y, box_right, y - pad_y + box_h],
+                radius=14,
+                fill=(8, 10, 18, 195),
+            )
+            draw.rounded_rectangle(
+                [_SAFE_MARGIN_X - 4, y - pad_y + 10, _SAFE_MARGIN_X + 2, y - pad_y + box_h - 10],
+                radius=3,
+                fill=(*accent, 255),
+            )
             for line in bullet_lines:
-                draw.text((_SAFE_MARGIN_X, y), line, font=bullet_font, fill=(*accent, 255))
+                draw.text((_SAFE_MARGIN_X + pad_x, y), line, font=bullet_font, fill=(255, 255, 255, 255))
                 bbox = draw.textbbox((0, 0), line, font=bullet_font)
                 y += max(0, int(bbox[3] - bbox[1])) + 12
+            y += pad_y
 
         # Clean channel watermark left-aligned with the paragraph block
         draw.text(
