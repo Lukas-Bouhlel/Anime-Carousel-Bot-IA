@@ -280,31 +280,72 @@ def format_french_date(d: date) -> str:
     return f"{d.day} {_FR_MONTHS_LOWER.get(d.month, str(d.month))} {d.year}"
 
 
-def _make_circular_medallion(image_bytes: bytes, size: int = 236, ring: int = 7) -> Image.Image | None:
-    """Create a crisp circular color work medallion with a clean white border ring."""
+def _make_poster_card(
+    image_bytes: bytes,
+    width: int = 196,
+    height: int = 246,
+    *,
+    angle: float = 0.0,
+    highlight: bool = False,
+) -> Image.Image | None:
+    """Create a sleek glass-rimmed rounded mini-poster card that blends softly into the B&W scene."""
     try:
         with Image.open(io.BytesIO(image_bytes)) as raw:
             fitted = ImageOps.fit(
                 raw.convert("RGB"),
-                (size, size),
+                (width, height),
                 method=Image.Resampling.LANCZOS,
-                centering=(0.5, 0.25),
+                centering=(0.5, 0.22),
             )
-            fitted = ImageEnhance.Contrast(fitted).enhance(1.08)
+            # Slightly desaturate so color honors the sober B&W tribute without clashing
+            fitted = ImageEnhance.Color(fitted).enhance(0.82)
+            fitted = ImageEnhance.Contrast(fitted).enhance(1.10)
             fitted = fitted.filter(ImageFilter.UnsharpMask(radius=1.0, percent=125, threshold=2))
     except OSError:
         return None
 
-    total = size + ring * 2
-    out = Image.new("RGBA", (total, total), (0, 0, 0, 0))
-    odraw = ImageDraw.Draw(out)
-    # Soft drop shadow ring
-    odraw.ellipse([0, 0, total - 1, total - 1], fill=(255, 255, 255, 255))
+    radius = 24
+    card = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, width - 1, height - 1], radius=radius, fill=255)
+    card.paste(fitted.convert("RGBA"), (0, 0), mask)
 
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).ellipse([0, 0, size - 1, size - 1], fill=255)
-    out.paste(fitted.convert("RGBA"), (ring, ring), mask)
-    return out
+    # Soft bottom fade inside the card so it melts organically into the dark backdrop
+    fade = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    fdraw = ImageDraw.Draw(fade)
+    start_y = int(height * 0.56)
+    span = max(1, height - start_y)
+    for i in range(span):
+        t = i / span
+        fdraw.line([(0, start_y + i), (width, start_y + i)], fill=(10, 10, 12, int(135 * (t**1.4))))
+    fade.putalpha(Image.composite(fade.getchannel("A"), Image.new("L", (width, height), 0), mask))
+    card = Image.alpha_composite(card, fade)
+
+    # Delicate frosted hairline border (subtle red-tinted glow on center hero card)
+    border_col = (255, 255, 255, 200) if highlight else (255, 255, 255, 130)
+    ImageDraw.Draw(card).rounded_rectangle(
+        [1, 1, width - 2, height - 2],
+        radius=radius,
+        outline=border_col,
+        width=3 if highlight else 2,
+    )
+
+    # Soft floating shadow padded before rotation
+    pad = 24
+    composed = Image.new("RGBA", (width + pad * 2, height + pad * 2), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (width + pad * 2, height + pad * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle(
+        [pad, pad + 10, pad + width, pad + height + 10],
+        radius=radius,
+        fill=(0, 0, 0, 175),
+    )
+    sh = sh.filter(ImageFilter.GaussianBlur(radius=14))
+    composed = Image.alpha_composite(composed, sh)
+    composed.alpha_composite(card, dest=(pad, pad))
+
+    if angle != 0.0:
+        composed = composed.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+    return composed
 
 
 class TributeSlideRenderer:
@@ -373,14 +414,6 @@ class TributeSlideRenderer:
         sub_font = _load_font(36, "semibold", self._fonts_dir)
         wm_font = _load_font(28, "semibold", self._fonts_dir)
 
-        # Up to 3 large circular color medallions below the face
-        medallions: list[Image.Image] = []
-        med_size = 248 if len(work_images) >= 3 else (276 if len(work_images) == 2 else 296)
-        for wb in work_images[:3]:
-            med = _make_circular_medallion(wb, size=med_size, ring=7)
-            if med is not None:
-                medallions.append(med)
-
         # Centered monumental composition inside TikTok safe zone
         upper_name = person_name.strip().upper()
         name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 960)
@@ -388,20 +421,33 @@ class TributeSlideRenderer:
             name_font = _load_font(70, "title", self._fonts_dir)
             name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 960)[:2]
 
-        med_y = 885
-        if medallions:
-            overlap = 14
-            total_w = sum(m.width for m in medallions) - overlap * (len(medallions) - 1)
-            mx = center_x - total_w // 2
-            for med in medallions:
-                sh = Image.new("RGBA", (med.width + 24, med.height + 24), (0, 0, 0, 0))
-                ImageDraw.Draw(sh).ellipse([12, 16, 12 + med.width, 16 + med.height], fill=(0, 0, 0, 150))
-                sh = sh.filter(ImageFilter.GaussianBlur(radius=10))
-                canvas.alpha_composite(sh, dest=(mx - 12, med_y - 12))
-                canvas.alpha_composite(med, dest=(mx, med_y))
-                mx += med.width - overlap
+        # Fan of up to 3 angled mini-poster cards that integrate seamlessly with the B&W scene
+        imgs = list(work_images[:3])
+        med_y = 852
+        if len(imgs) == 3:
+            left_card = _make_poster_card(imgs[1], 190, 236, angle=7.5, highlight=False)
+            right_card = _make_poster_card(imgs[2], 190, 236, angle=-7.5, highlight=False)
+            center_card = _make_poster_card(imgs[0], 212, 264, angle=0.0, highlight=True)
+            if left_card is not None:
+                canvas.alpha_composite(left_card, dest=(center_x - 318, med_y + 24))
+            if right_card is not None:
+                canvas.alpha_composite(right_card, dest=(center_x + 318 - right_card.width, med_y + 24))
+            if center_card is not None:
+                canvas.alpha_composite(center_card, dest=(center_x - center_card.width // 2, med_y))
             draw = ImageDraw.Draw(canvas)
-            y = med_y + medallions[0].height + 26
+            y = med_y + 292
+        elif imgs:
+            cards = [
+                _make_poster_card(wb, 210, 260, angle=(4.0 if i == 0 else -4.0) if len(imgs) == 2 else 0.0, highlight=(i == 0))
+                for i, wb in enumerate(imgs)
+            ]
+            valid_cards = [c for c in cards if c is not None]
+            spacing = 220
+            start_x = center_x - ((len(valid_cards) - 1) * spacing) // 2
+            for i, c in enumerate(valid_cards):
+                canvas.alpha_composite(c, dest=(start_x + i * spacing - c.width // 2, med_y))
+            draw = ImageDraw.Draw(canvas)
+            y = med_y + 292
         else:
             y = 1040
 
