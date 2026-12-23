@@ -101,7 +101,7 @@ def build_studio_count_keyboard(category: Category) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton("1 slide", callback_data=f"s:run:{code}:1"),
-                InlineKeyboardButton("3 slides", callback_data=f"s:run:{code}:3"),
+                InlineKeyboardButton("3 slides ⭐", callback_data=f"s:run:{code}:3"),
                 InlineKeyboardButton("5 slides", callback_data=f"s:run:{code}:5"),
             ],
             [InlineKeyboardButton("◀️ Retour", callback_data="s:menu")],
@@ -261,9 +261,19 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if len(parts) == 3 and parts[1] == "cat" and parts[2] in _CODE_TO_CAT:
         category = _CODE_TO_CAT[parts[2]]
         await query.answer()
+        tip = (
+            "\n\n💡 <b>Conseil TikTok :</b> <b>3 slides ⭐</b> est le format idéal "
+            "(rétention + swipes). Les animes les plus populaires peuvent être réutilisés "
+            "avec des anecdotes différentes !\n"
+            "• <b>1 slide</b> = focus rapide sur 1 secret choc\n"
+            "• <b>3 slides ⭐</b> = meilleur équilibre viral\n"
+            "• <b>5 slides</b> = carrousel marathon (fort temps de lecture)"
+            if category is Category.ANECDOTE
+            else ""
+        )
         await _safe_edit(
             query.edit_message_text,
-            f"{category.emoji} <b>{html.escape(category.label)}</b>\nCombien de slides générer ?",
+            f"{category.emoji} <b>{html.escape(category.label)}</b>\nCombien de slides générer ?{tip}",
             build_studio_count_keyboard(category),
         )
         return
