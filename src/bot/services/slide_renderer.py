@@ -106,13 +106,13 @@ def _apply_readability_gradients(base: Image.Image) -> Image.Image:
         alpha = int(125 * (1 - y / top_h))
         draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 10, 18, alpha))
 
-    # Minimal lower gradient so the center artwork stays bright and faithful
-    bot_start = int(SLIDE_HEIGHT * 0.56)
+    # Lower gradient slightly deeper so white anecdote text pops cleanly over any bright artwork
+    bot_start = int(SLIDE_HEIGHT * 0.46)
     bot_span = SLIDE_HEIGHT - bot_start
     for i in range(bot_span):
         ratio = i / bot_span
-        alpha = int(215 * (ratio**1.4))
-        draw.line([(0, bot_start + i), (SLIDE_WIDTH, bot_start + i)], fill=(8, 10, 18, alpha))
+        alpha = int(238 * (ratio**1.2))
+        draw.line([(0, bot_start + i), (SLIDE_WIDTH, bot_start + i)], fill=(6, 8, 16, alpha))
 
     return Image.alpha_composite(base.convert("RGBA"), overlay)
 
@@ -245,6 +245,7 @@ class SlideRenderer:
         draw.rounded_rectangle([_SAFE_MARGIN_X, y - 24, _SAFE_MARGIN_X + 110, y - 14], radius=5, fill=(*accent, 255))
 
         for line in title_lines:
+            draw.text((_SAFE_MARGIN_X + 2, y + 2), line, font=title_font, fill=(0, 0, 0, 210))
             draw.text((_SAFE_MARGIN_X, y), line, font=title_font, fill=(255, 255, 255, 255))
             bbox = draw.textbbox((0, 0), line, font=title_font)
             y += max(0, int(bbox[3] - bbox[1])) + 14
@@ -252,7 +253,8 @@ class SlideRenderer:
         if desc_lines:
             y += 12
             for line in desc_lines:
-                draw.text((_SAFE_MARGIN_X, y), line, font=body_font, fill=(230, 234, 244, 255))
+                draw.text((_SAFE_MARGIN_X + 2, y + 2), line, font=body_font, fill=(0, 0, 0, 200))
+                draw.text((_SAFE_MARGIN_X, y), line, font=body_font, fill=(255, 255, 255, 255))
                 bbox = draw.textbbox((0, 0), line, font=body_font)
                 y += max(0, int(bbox[3] - bbox[1])) + 12
 
