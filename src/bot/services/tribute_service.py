@@ -715,40 +715,50 @@ class TributeSlideRenderer:
         wm_font = _load_font(28, "semibold", self._fonts_dir)
 
         kicker = "EN MÉMOIRE"
-        kw = _measure_tracked_width(draw, kicker, kicker_font, tracking=6)
-        _draw_tracked_text(draw, (center_x - kw // 2, 540), kicker, kicker_font, (220, 220, 226, 240), tracking=6, shadow=True)
-
         headline = f"Ceux qui nous ont quittés {period_label}"
         t_lines = _wrap_to_pixel_width(draw, headline.upper(), title_font, 920)[:3]
-        y = 610
+        badge_txt = f"{total_people} HOMMAGE" if total_people == 1 else f"{total_people} HOMMAGES"
+        poetic = (
+            "Leurs mondes, leurs traits et leurs voix continueront de vivre "
+            "à jamais dans nos mémoires. Merci pour tout."
+        )
+        p_lines = _wrap_to_pixel_width(draw, poetic, sub_font, 860)[:3]
+
+        # Measure full block height to center EVERY element vertically as one cohesive unit
+        title_h = sum(int(draw.textbbox((0, 0), ln, font=title_font)[3]) + 18 for ln in t_lines)
+        ph = 60
+        poetic_h = len(p_lines) * 48
+        block_h = 46 + title_h + 22 + ph + 34 + poetic_h + 44 + 42 + 44
+        y = (SLIDE_HEIGHT - block_h) // 2
+
+        kw = _measure_tracked_width(draw, kicker, kicker_font, tracking=6)
+        _draw_tracked_text(draw, (center_x - kw // 2, y), kicker, kicker_font, (220, 220, 226, 240), tracking=6, shadow=True)
+        y += 46
+
         for line in t_lines:
             bbox = draw.textbbox((center_x, y), line, font=title_font)
             draw.text((center_x + 4, y + 4), line, font=title_font, fill=(0, 0, 0, 220), anchor="mt")
             draw.text((center_x, y), line, font=title_font, fill=(255, 255, 255, 255), anchor="mt")
             y += int(bbox[3] - bbox[1]) + 20
 
-        # Crimson divider + tribute count badge
+        # Crimson tribute count badge
         y += 18
-        badge_txt = f"{total_people} HOMMAGE" if total_people == 1 else f"{total_people} HOMMAGES"
         pbox = draw.textbbox((0, 0), badge_txt, font=pill_font)
         pw = int(pbox[2] - pbox[0]) + 52
-        ph = 58
         draw.rounded_rectangle([center_x - pw // 2, y, center_x + pw // 2, y + ph], radius=8, fill=(*_CRIMSON_PILL, 250))
         draw.text((center_x, y + ph // 2), badge_txt, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
-        y += ph + 36
+        y += ph + 34
 
-        poetic = (
-            "Leurs mondes, leurs traits et leurs voix continueront de vivre "
-            "à jamais dans nos mémoires. Merci pour tout."
-        )
-        for ln in _wrap_to_pixel_width(draw, poetic, sub_font, 860)[:3]:
+        for ln in p_lines:
             draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 200), anchor="mt")
             draw.text((center_x, y), ln, font=sub_font, fill=(235, 235, 240, 245), anchor="mt")
             y += 48
 
-        draw.text((center_x, 1420), self._handle, font=wm_font, fill=(255, 255, 255, 200), anchor="mt")
+        y += 44
+        draw.text((center_x, y), self._handle, font=wm_font, fill=(255, 255, 255, 205), anchor="mt")
+        y += 44
         sw = _measure_tracked_width(draw, "SWIPE →", kicker_font, tracking=3)
-        _draw_tracked_text(draw, (center_x - sw // 2, 1472), "SWIPE →", kicker_font, (220, 220, 226, 225), tracking=3)
+        _draw_tracked_text(draw, (center_x - sw // 2, y), "SWIPE →", kicker_font, (220, 220, 226, 225), tracking=3)
 
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
