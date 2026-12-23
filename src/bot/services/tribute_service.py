@@ -280,6 +280,162 @@ def format_french_date(d: date) -> str:
     return f"{d.day} {_FR_MONTHS_LOWER.get(d.month, str(d.month))} {d.year}"
 
 
+_STAFF_PAGE_QUERY: Final[str] = """
+query ($page: Int) {
+  Page(page: $page, perPage: 50) {
+    pageInfo {
+      hasNextPage
+    }
+    staff(sort: [FAVOURITES_DESC]) {
+      name {
+        full
+      }
+      image {
+        large
+      }
+      dateOfBirth {
+        year
+      }
+      dateOfDeath {
+        year
+        month
+        day
+      }
+      staffMedia(sort: [POPULARITY_DESC], perPage: 6) {
+        nodes {
+          title {
+            english
+            romaji
+          }
+          coverImage {
+            large
+            extraLarge
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+async def fetch_period_tributes(
+    year: int,
+    month: int | None = None,
+    *,
+    max_pages: int = 12,
+    limit: int = 10,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[TributeCandidate]:
+    """Find notable mangaka/seiyū/directors who passed in `year` (and optional `month`)."""
+    async def _fetch_page(client: httpx.AsyncClient, page: int) -> list[dict[str, object]]:
+        try:
+            r = await client.post(
+                ANILIST_GRAPHQL_URL,
+                json={"query": _STAFF_PAGE_QUERY, "variables": {"page": page}},
+                timeout=20.0,
+            )
+            r.raise_for_status()
+            nodes = ((r.json().get("data") or {}).get("Page") or {}).get("staff") or []
+            return [n for n in nodes if isinstance(n, dict)]
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("AniList staff page %s skipped: %s", page, exc)
+            return []
+
+    if http_client is not None:
+        pages = await asyncio.gather(*(_fetch_page(http_client, p) for p in range(1, max_pages + 1)))
+    else:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            pages = await asyncio.gather(*(_fetch_page(client, p) for p in range(1, max_pages + 1)))
+
+    matched: list[dict[str, object]] = []
+    seen_names: set[str] = set()
+    for page_nodes in pages:
+        for node in page_nodes:
+            dod = node.get("dateOfDeath")
+            if not isinstance(dod, dict) or dod.get("year") != year:
+                continue
+            if month is not None and dod.get("month") != month:
+                continue
+            name_obj = node.get("name")
+            full_name = str(name_obj.get("full") or "").strip() if isinstance(name_obj, dict) else ""
+            if not full_name or full_name.lower() in seen_names:
+                continue
+            seen_names.add(full_name.lower())
+            matched.append(node)
+            if len(matched) >= limit:
+                break
+        if len(matched) >= limit:
+            break
+
+    candidates: list[TributeCandidate] = []
+    async with httpx.AsyncClient(follow_redirects=True) as dl_client:
+        for node in matched:
+            name_obj = node.get("name")
+            full_name = str(name_obj.get("full") or "").strip() if isinstance(name_obj, dict) else ""
+            dob = node.get("dateOfBirth")
+            birth_year = int(dob["year"]) if isinstance(dob, dict) and isinstance(dob.get("year"), int) else None
+            dod = node.get("dateOfDeath")
+            d_year = int(dod["year"]) if isinstance(dod, dict) and isinstance(dod.get("year"), int) else year
+            d_month = int(dod["month"]) if isinstance(dod, dict) and isinstance(dod.get("month"), int) else (month or 1)
+            d_day = int(dod["day"]) if isinstance(dod, dict) and isinstance(dod.get("day"), int) else 1
+            try:
+                pass_date = date(d_year, d_month, d_day)
+            except ValueError:
+                pass_date = date(year, month or 1, 1)
+
+            img_obj = node.get("image")
+            portrait_url = str(img_obj.get("large") or "").strip() if isinstance(img_obj, dict) else ""
+
+            media_obj = node.get("staffMedia")
+            media_nodes = media_obj.get("nodes") if isinstance(media_obj, dict) else []
+            work_urls: list[str] = []
+            work_titles: list[str] = []
+            seen_keys: set[str] = set()
+            if isinstance(media_nodes, list):
+                for mnode in media_nodes:
+                    if not isinstance(mnode, dict):
+                        continue
+                    mtitles = mnode.get("title") or {}
+                    t = str(mtitles.get("english") or mtitles.get("romaji") or "").strip()
+                    mcover = mnode.get("coverImage") or {}
+                    c_url = str(mcover.get("extraLarge") or mcover.get("large") or "").strip()
+                    fkey = _franchise_key(t) or t.lower()
+                    if not t or not c_url or fkey in seen_keys:
+                        continue
+                    seen_keys.add(fkey)
+                    work_titles.append(t)
+                    work_urls.append(c_url)
+                    if len(work_urls) >= 3:
+                        break
+
+            p_task = _download_bytes(dl_client, portrait_url) if portrait_url else asyncio.sleep(0, result=None)
+            w_tasks = [_download_bytes(dl_client, u) for u in work_urls]
+            dl_res = await asyncio.gather(p_task, *w_tasks)
+            p_bytes = dl_res[0] if isinstance(dl_res[0], bytes) else None
+            w_bytes = tuple(b for b in dl_res[1:] if isinstance(b, bytes))
+
+            summary = (
+                f"Créateur et artiste derrière {', '.join(work_titles[:2])}, son œuvre restera éternelle."
+                if work_titles
+                else "Une grande figure de l'animation et du manga qui a marqué notre passion."
+            )
+            candidates.append(
+                TributeCandidate(
+                    person_name=full_name,
+                    headline=f"Hommage à {full_name}",
+                    summary=summary,
+                    passing_date=pass_date,
+                    image_bytes=p_bytes,
+                    birth_year=birth_year,
+                    work_images=w_bytes,
+                    work_titles=tuple(work_titles),
+                )
+            )
+    candidates.sort(key=lambda c: c.passing_date, reverse=True)
+    return candidates
+
+
 def _make_poster_card(
     image_bytes: bytes,
     width: int = 196,
@@ -503,6 +659,117 @@ class TributeSlideRenderer:
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
         return buf.getvalue()
+
+    def render_cover_bytes(
+        self,
+        *,
+        period_label: str,
+        total_people: int,
+        portrait_images: tuple[bytes, ...] = (),
+    ) -> bytes:
+        """Render a moving poetic B&W cover slide introducing monthly/yearly tributes."""
+        canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 8, 10, 255))
+
+        # Subtle monochrome portrait mosaic / atmospheric backdrop
+        usable = list(portrait_images[:4])
+        if usable:
+            cols = 2 if len(usable) >= 2 else 1
+            rows = 2 if len(usable) >= 3 else 1
+            cell_w = SLIDE_WIDTH // cols
+            cell_h = SLIDE_HEIGHT // rows
+            for idx, raw_bytes in enumerate(usable[: cols * rows]):
+                try:
+                    with Image.open(io.BytesIO(raw_bytes)) as raw:
+                        gray = ImageOps.grayscale(raw.convert("RGB"))
+                        gray = ImageEnhance.Contrast(gray).enhance(1.12)
+                        tile = ImageOps.fit(
+                            gray.convert("RGB"),
+                            (cell_w, cell_h),
+                            method=Image.Resampling.LANCZOS,
+                            centering=(0.5, 0.2),
+                        )
+                        cx = (idx % cols) * cell_w
+                        cy = (idx // cols) * cell_h
+                        canvas.alpha_composite(tile.convert("RGBA"), dest=(cx, cy))
+                except OSError:
+                    continue
+
+        # Deep sober veil so typography commands full emotional focus
+        veil = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 8, 10, 178))
+        canvas = Image.alpha_composite(canvas, veil)
+        vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        vdraw = ImageDraw.Draw(vig)
+        for y in range(SLIDE_HEIGHT):
+            dist = abs((y / SLIDE_HEIGHT) - 0.5) * 2.0
+            alpha = int(120 * (dist**1.6))
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(5, 5, 7, alpha))
+        canvas = Image.alpha_composite(canvas, vig)
+        canvas = Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=55, intensity=13))
+
+        draw = ImageDraw.Draw(canvas)
+        center_x = SLIDE_WIDTH // 2
+        kicker_font = _load_font(26, "semibold", self._fonts_dir)
+        title_font = _load_font(74, "title", self._fonts_dir)
+        sub_font = _load_font(35, "body", self._fonts_dir)
+        pill_font = _load_font(30, "title", self._fonts_dir)
+        wm_font = _load_font(28, "semibold", self._fonts_dir)
+
+        kicker = "EN MÉMOIRE"
+        kw = _measure_tracked_width(draw, kicker, kicker_font, tracking=6)
+        _draw_tracked_text(draw, (center_x - kw // 2, 540), kicker, kicker_font, (220, 220, 226, 240), tracking=6, shadow=True)
+
+        headline = f"Ceux qui nous ont quittés {period_label}"
+        t_lines = _wrap_to_pixel_width(draw, headline.upper(), title_font, 920)[:3]
+        y = 610
+        for line in t_lines:
+            bbox = draw.textbbox((center_x, y), line, font=title_font)
+            draw.text((center_x + 4, y + 4), line, font=title_font, fill=(0, 0, 0, 220), anchor="mt")
+            draw.text((center_x, y), line, font=title_font, fill=(255, 255, 255, 255), anchor="mt")
+            y += int(bbox[3] - bbox[1]) + 20
+
+        # Crimson divider + tribute count badge
+        y += 18
+        badge_txt = f"{total_people} HOMMAGE" if total_people == 1 else f"{total_people} HOMMAGES"
+        pbox = draw.textbbox((0, 0), badge_txt, font=pill_font)
+        pw = int(pbox[2] - pbox[0]) + 52
+        ph = 58
+        draw.rounded_rectangle([center_x - pw // 2, y, center_x + pw // 2, y + ph], radius=8, fill=(*_CRIMSON_PILL, 250))
+        draw.text((center_x, y + ph // 2), badge_txt, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
+        y += ph + 36
+
+        poetic = (
+            "Leurs mondes, leurs traits et leurs voix continueront de vivre "
+            "à jamais dans nos mémoires. Merci pour tout."
+        )
+        for ln in _wrap_to_pixel_width(draw, poetic, sub_font, 860)[:3]:
+            draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 200), anchor="mt")
+            draw.text((center_x, y), ln, font=sub_font, fill=(235, 235, 240, 245), anchor="mt")
+            y += 48
+
+        draw.text((center_x, 1420), self._handle, font=wm_font, fill=(255, 255, 255, 200), anchor="mt")
+        sw = _measure_tracked_width(draw, "SWIPE →", kicker_font, tracking=3)
+        _draw_tracked_text(draw, (center_x - sw // 2, 1472), "SWIPE →", kicker_font, (220, 220, 226, 225), tracking=3)
+
+        buf = io.BytesIO()
+        canvas.convert("RGB").save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    def render_cover_to_file(
+        self,
+        *,
+        period_label: str,
+        total_people: int,
+        portrait_images: tuple[bytes, ...] = (),
+    ) -> str:
+        png = self.render_cover_bytes(
+            period_label=period_label,
+            total_people=total_people,
+            portrait_images=portrait_images,
+        )
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._media_dir / f"tribute_cover_{uuid.uuid4().hex[:8]}.png"
+        out_path.write_bytes(png)
+        return str(out_path)
 
     def render_to_file(
         self,

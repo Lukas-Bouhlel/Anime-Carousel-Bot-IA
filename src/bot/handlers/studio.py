@@ -44,6 +44,7 @@ from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.tribute_service import (
     TributeCandidate,
     TributeSlideRenderer,
+    fetch_period_tributes,
     fetch_staff_tribute_assets,
     fetch_today_tributes,
     format_french_date,
@@ -215,11 +216,20 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
         candidates = await fetch_today_tributes(target_date=date.today(), max_age_days=2)
         if not candidates:
+            today = date.today()
             await _safe_edit(
                 query.edit_message_text,
-                "🕊️ <b>Aucun décès signalé</b> de mangaka ou seiyū ces 48 dernières heures "
-                "sur Anime News Network.\n\nAucune slide créée (vérification quotidienne sûre).",
-                build_studio_category_keyboard(),
+                "🕊️ <b>Aucun décès signalé aujourd'hui</b> (dernières 48h sur Anime News Network).\n\n"
+                "Souhaites-tu consulter les hommages du mois ou de l'année ?",
+                InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton("📅 Voir ce mois-ci", callback_data="s:tribm"),
+                            InlineKeyboardButton(f"🕯️ Voir {today.year}", callback_data="s:triby"),
+                        ],
+                        [InlineKeyboardButton("◀️ Retour", callback_data="s:menu")],
+                    ]
+                ),
             )
             return
 
@@ -246,6 +256,96 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "\n".join(lines),
             InlineKeyboardMarkup(rows),
         )
+        return
+
+    if data in {"s:tribm", "s:triby"}:
+        service = context.bot_data.get(SERVICE_KEY)
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return
+
+        today = date.today()
+        is_month = data == "s:tribm"
+        period_label = (
+            f"en {format_french_date(today).split()[1]} {today.year}"
+            if is_month
+            else f"en {today.year}"
+        )
+        await query.answer(f"Recherche des hommages {period_label}...")
+        await _safe_edit(
+            query.edit_message_text,
+            f"🕊️ Recherche des grands artistes qui nous ont quittés <b>{period_label}</b>...",
+            None,
+        )
+
+        people = await fetch_period_tributes(
+            today.year,
+            today.month if is_month else None,
+            limit=8,
+        )
+        if not people:
+            if is_month:
+                await _safe_edit(
+                    query.edit_message_text,
+                    f"🕊️ Aucun hommage trouvé <b>{period_label}</b>.\n"
+                    f"Veux-tu générer le carrousel hommage de toute l'année <b>{today.year}</b> ?",
+                    InlineKeyboardMarkup(
+                        [
+                            [InlineKeyboardButton(f"🕯️ Voir {today.year}", callback_data="s:triby")],
+                            [InlineKeyboardButton("◀️ Retour", callback_data="s:menu")],
+                        ]
+                    ),
+                )
+            else:
+                await _safe_edit(
+                    query.edit_message_text,
+                    f"🕊️ Aucun hommage répertorié pour <b>{today.year}</b> sur AniList pour le moment.",
+                    build_studio_category_keyboard(),
+                )
+            return
+
+        settings = context.bot_data.get(SETTINGS_KEY)
+        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
+        tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
+        portrait_pool = tuple(c.image_bytes for c in people if c.image_bytes is not None)
+        cover_path = tribute_renderer.render_cover_to_file(
+            period_label=period_label,
+            total_people=len(people),
+            portrait_images=portrait_pool,
+        )
+
+        prev = service.list_slides(category=Category.ACTUS, active_only=False)
+        service.create_slide(
+            category=Category.ACTUS,
+            title=f"En mémoire — Hommages {period_label}",
+            description=f"{len(people)} grand(s) artiste(s) honoré(s). Merci pour leur héritage.",
+            media_url=cover_path,
+        )
+        for cand in people:
+            png_path = tribute_renderer.render_to_file(
+                person_name=cand.person_name,
+                tribute_message=cand.summary,
+                passing_date=cand.passing_date,
+                image_bytes=cand.image_bytes,
+                birth_year=cand.birth_year,
+                work_images=cand.work_images,
+            )
+            service.create_slide(
+                category=Category.ACTUS,
+                title=f"Hommage à {cand.person_name}",
+                description=f"{cand.summary}\n\n† {format_french_date(cand.passing_date)}"[:800],
+                media_url=png_path,
+            )
+        for old in prev:
+            if old.id is not None:
+                service.delete_slide(old.id)
+
+        await _safe_edit(
+            query.edit_message_text,
+            f"🕯️ <b>Carrousel Hommage prêt</b> : 1 couverture + <b>{len(people)} slide(s)</b> ({period_label}) !",
+            build_studio_actions_keyboard(Category.ACTUS),
+        )
+        await send_carousel(update, context, category=Category.ACTUS, start_index=0)
         return
 
     if data.startswith("s:tribok:"):
