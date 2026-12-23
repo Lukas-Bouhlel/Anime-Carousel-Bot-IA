@@ -271,50 +271,16 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
     return work_urls, work_titles
 
 
-_BLOCKED_PORTRAIT_HOSTS: Final[tuple[str, ...]] = ("fbsbx.com", "facebook.com", "instagram.com")
-
-
-def _search_hd_portrait_urls(person_name: str, max_results: int = 6) -> list[str]:
-    """Search the web for a high-resolution real portrait photo (skips blocked hosts & SVGs)."""
-    try:
-        from ddgs import DDGS  # type: ignore[import-not-found]
-    except ImportError:
-        return []
-    try:
-        results = list(DDGS().images(f"{person_name} japanese photo portrait", max_results=max_results))
-    except Exception as exc:
-        logger.debug("HD portrait search failed for %r: %s", person_name, exc)
-        return []
-
-    urls: list[str] = []
-    for entry in results:
-        if not isinstance(entry, dict):
-            continue
-        raw = entry.get("image")
-        if not isinstance(raw, str) or not raw.startswith(("http://", "https://")):
-            continue
-        lowered = raw.lower()
-        if ".svg" in lowered or any(h in lowered for h in _BLOCKED_PORTRAIT_HOSTS):
-            continue
-        w = entry.get("width")
-        h = entry.get("height")
-        if isinstance(w, int) and isinstance(h, int) and (w < 450 or h < 400):
-            continue
-        urls.append(raw.strip())
-    return urls
-
-
 async def _pick_highest_res_portrait(
     person_name: str,
     anilist_bytes: bytes | None,
     client: httpx.AsyncClient,
 ) -> bytes | None:
-    """Compare AniList Staff portrait with Wikipedia/web HD photos and keep the sharpest real photo."""
+    """Only use identity-verified portraits (AniList Staff & Wikipedia) — NEVER risk wrong person."""
     def _pixel_score(raw: bytes) -> tuple[int, int]:
         try:
             with Image.open(io.BytesIO(raw)) as im:
                 w, h = im.size
-                # Prefer portrait/square photos with higher real pixel resolution
                 bonus = 1 if h >= w * 0.75 else 0
                 return (bonus, w * h)
         except OSError:
@@ -323,12 +289,7 @@ async def _pick_highest_res_portrait(
     best_bytes = anilist_bytes
     best_score = _pixel_score(anilist_bytes) if anilist_bytes else (0, 0)
 
-    # Skip extra web requests if AniList already gave a genuinely HD portrait (>= 800x800)
-    if best_score[1] >= 640_000:
-        return best_bytes
-
-    candidates: list[str] = []
-    # 1. Wikipedia REST originalimage (fast, clean, never hallucinated)
+    # Check exact Wikipedia article portrait (safe, identity-verified; ignore SVGs/signatures)
     try:
         wiki_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{person_name.strip().replace(' ', '_')}"
         wr = await client.get(
@@ -340,22 +301,14 @@ async def _pick_highest_res_portrait(
             orig = wr.json().get("originalimage") or {}
             src = str(orig.get("source") or "").strip()
             if src.startswith("https://") and ".svg" not in src.lower() and "signature" not in src.lower():
-                candidates.append(src)
+                raw = await _download_bytes(client, src)
+                if raw:
+                    score = _pixel_score(raw)
+                    if score[1] > best_score[1] and score[1] >= 60_000:
+                        best_bytes = raw
+                        best_score = score
     except (httpx.HTTPError, ValueError):
         pass
-
-    # 2. High-res web portrait search via ddgs
-    web_urls = await asyncio.to_thread(_search_hd_portrait_urls, person_name, 5)
-    candidates.extend(web_urls[:3])
-
-    for url in candidates:
-        raw = await _download_bytes(client, url)
-        if not raw:
-            continue
-        score = _pixel_score(raw)
-        if score[1] > best_score[1] and score[1] >= 120_000:
-            best_bytes = raw
-            best_score = score
     return best_bytes
 
 
