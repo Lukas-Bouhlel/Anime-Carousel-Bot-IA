@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,27 @@ class TikTokDraftResult:
     video_size: int
 
 
+def _update_env_tokens(env_path: Path, access_token: str, refresh_token: str | None) -> None:
+    """Persist rotated TikTok OAuth tokens back into `.env` without touching other lines."""
+    if not env_path.is_file():
+        return
+    content = env_path.read_text(encoding="utf-8")
+    content = re.sub(
+        r"^TIKTOK_ACCESS_TOKEN=.*$",
+        f"TIKTOK_ACCESS_TOKEN={access_token}",
+        content,
+        flags=re.MULTILINE,
+    )
+    if refresh_token:
+        content = re.sub(
+            r"^TIKTOK_REFRESH_TOKEN=.*$",
+            f"TIKTOK_REFRESH_TOKEN={refresh_token}",
+            content,
+            flags=re.MULTILINE,
+        )
+    env_path.write_text(content, encoding="utf-8")
+
+
 class TikTokClient:
     """Uploads MP4 videos as TikTok drafts via `inbox/video/init/` (`video.upload` scope)."""
 
@@ -40,6 +62,7 @@ class TikTokClient:
         client_secret: str | None = None,
         refresh_token: str | None = None,
         http_client: httpx.AsyncClient | None = None,
+        env_path: Path | None = None,
     ) -> None:
         if not access_token.strip():
             raise ValueError("TIKTOK_ACCESS_TOKEN must not be empty.")
@@ -48,6 +71,7 @@ class TikTokClient:
         self._client_secret = client_secret.strip() if client_secret else None
         self._refresh_token = refresh_token.strip() if refresh_token else None
         self._external_client = http_client
+        self._env_path = env_path
 
     def _auth_headers(self) -> dict[str, str]:
         return {
@@ -259,11 +283,26 @@ class TikTokClient:
             raise TikTokAPIError(f"TikTok token refresh HTTP error: {exc}") from exc
 
         payload = response.json()
+        if not isinstance(payload, dict):
+            raise TikTokAPIError("Unexpected TikTok token refresh response format.")
         new_access = str(payload.get("access_token", "")).strip()
         new_refresh = str(payload.get("refresh_token", "")).strip() or None
         if not new_access:
+            err_code = str(payload.get("error", "")).strip()
+            err_desc = str(payload.get("error_description", "")).strip()
+            if err_code:
+                hint = (
+                    " Relance `python scripts/tiktok_auth.py` pour te reconnecter."
+                    if err_code == "invalid_grant"
+                    else ""
+                )
+                raise TikTokAPIError(
+                    f"TikTok token refresh failed ({err_code}: {err_desc}).{hint}"
+                )
             raise TikTokAPIError("TikTok token refresh response missing access_token.")
         self._access_token = new_access
         if new_refresh:
             self._refresh_token = new_refresh
+        if self._env_path is not None:
+            _update_env_tokens(self._env_path, new_access, new_refresh)
         return new_access, new_refresh

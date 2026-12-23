@@ -129,6 +129,7 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
             client_key=settings.tiktok_client_key,
             client_secret=settings.tiktok_client_secret,
             refresh_token=settings.tiktok_refresh_token,
+            env_path=Path(".env"),
         )
     if settings.github_pages_base_url:
         application.bot_data[MEDIA_HOST_KEY] = GitHubPagesHost(
