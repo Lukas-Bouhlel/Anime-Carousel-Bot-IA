@@ -44,8 +44,8 @@ _FR_MONTH_SHORT: Final[dict[int, str]] = {
     12: "DÉC.",
 }
 
-_ACCENT_CYAN: Final[tuple[int, int, int]] = (56, 189, 248)
-_ACCENT_VIOLET: Final[tuple[int, int, int]] = (139, 92, 246)
+_ACCENT_CYAN: Final[tuple[int, int, int]] = (239, 68, 68)  # Crimson red primary accent
+_ACCENT_VIOLET: Final[tuple[int, int, int]] = (153, 27, 27)  # Deep red secondary accent
 _ACCENT_AMBER: Final[tuple[int, int, int]] = (251, 191, 36)
 _ACCENT_GREEN: Final[tuple[int, int, int]] = (52, 211, 153)
 
@@ -147,12 +147,12 @@ def _draw_decorative_header(canvas: Image.Image, header_h: int) -> None:
     overlay = Image.new("RGBA", (SLIDE_WIDTH, header_h), (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
 
-    # Smooth slate-to-indigo background gradient
+    # Smooth obsidian-to-crimson background gradient
     for y in range(header_h):
         t = y / max(1, header_h - 1)
-        r = int(10 + 14 * t)
-        g = int(14 + 10 * t)
-        b = int(28 + 24 * t)
+        r = int(18 + 38 * t)
+        g = int(10 + 4 * t)
+        b = int(14 + 6 * t)
         odraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b, 255))
 
     # Diagonal translucent accent streaks (right side behind page pill)
@@ -183,7 +183,7 @@ def _draw_banner_row(
     note_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
 ) -> None:
     """Render one edge-to-edge 3-column banner: [Title + Pill | Clear Art | Studio/Date/Season+Trailer]."""
-    fallback_tint = (20, 26, 46) if entry.is_official else (44, 30, 14)
+    fallback_tint = (42, 14, 18) if entry.is_official else (44, 24, 12)
     tint = _extract_dominant_tint(entry.image_bytes, fallback_tint)
 
     banner = Image.new("RGBA", (SLIDE_WIDTH, height), (*tint, 255))
@@ -313,8 +313,8 @@ class MonthlySlideRenderer:
         draw.rounded_rectangle(
             [SLIDE_WIDTH - 38 - pw, 88, SLIDE_WIDTH - 38, 148],
             radius=18,
-            fill=(20, 26, 46, 235),
-            outline=(*_ACCENT_CYAN, 210),
+            fill=(32, 12, 16, 235),
+            outline=(*_ACCENT_CYAN, 220),
             width=2,
         )
         draw.text((SLIDE_WIDTH - 38 - pw // 2, 118), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
