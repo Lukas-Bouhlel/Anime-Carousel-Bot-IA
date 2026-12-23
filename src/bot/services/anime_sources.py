@@ -6,6 +6,7 @@ import asyncio
 import html
 import io
 import logging
+import random
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -470,4 +471,10 @@ async def fetch_raw_items(
     anilist = client or AniListClient()
     if category in {Category.TOP_MOIS, Category.ACTUS}:
         return await anilist.fetch_trending(limit=limit)
+    if category is Category.ANECDOTE:
+        # Pick fresh, varied ultra-famous franchises from the top 25 most popular anime
+        pool = await anilist.fetch_by_sort(["POPULARITY_DESC"], limit=10)
+        if len(pool) <= limit:
+            return pool
+        return random.sample(pool, k=limit)
     return await anilist.fetch_popular(limit=limit)

@@ -200,10 +200,14 @@ class GeminiCarouselGenerator:
         """Send raw image + raw text to Gemini multimodal for enrichment."""
         if category is Category.ANECDOTE:
             editorial_rules = (
-                "Format spécial : « LE SAVAIS-TU DANS... ? » (anecdote réelle, vérifiée et surprenante).\n"
+                "Format spécial : « LE SAVAIS-TU DANS... ? » sur un anime ULTRA CONNU.\n"
+                "INTERDIT : les faits basiques ou clichés que tous les fans connaissent déjà.\n"
+                "OBLIGATOIRE : une anecdote VRAIE, vérifiée et MÉCONNUE (détail caché dans l'animation, "
+                "scène censurée/modifiée, fin alternative abandonnée, secret de coulisses du mangaka/studio, "
+                "inspiration réelle surprenante, record insolite de doublage).\n"
                 '- "title" : « Le savais-tu dans <anime> ? » (max 70 caractères)\n'
-                '- "description" : raconte UNE vraie anecdote culte et vérifiée (coulisses, inspiration, record, détail caché de l\'auteur/studio) en français fluide et captivant (max 260 caractères, sans HTML, n\'invente rien)\n'
-                '- "key_points" : 2 faits courts qui résument ou complètent l\'anecdote\n'
+                '- "description" : raconte cette anecdote rare de façon percutante, avec un vrai hook qui donne envie de lire jusqu\'au bout (max 260 caractères, français naturel, sans HTML, n\'invente rien)\n'
+                '- "key_points" : 2 détails courts ou conséquences surprenantes de cette anecdote\n'
                 '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
             )
         else:

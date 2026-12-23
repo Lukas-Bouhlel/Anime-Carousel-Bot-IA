@@ -22,9 +22,9 @@ _SAFE_BOTTOM_Y: Final[int] = 1480  # Clears TikTok bottom caption/audio HUD
 
 _ACCENT_COLORS: Final[dict[Category, tuple[int, int, int]]] = {
     Category.TOP_MOIS: (255, 196, 0),
-    Category.ACTUS: (64, 196, 255),
-    Category.POWER_LEVEL: (255, 82, 82),
-    Category.ANECDOTE: (105, 240, 174),
+    Category.ACTUS: (239, 68, 68),
+    Category.POWER_LEVEL: (239, 68, 68),
+    Category.ANECDOTE: (239, 68, 68),
 }
 
 
@@ -158,7 +158,11 @@ class SlideRenderer:
         credit_font = _load_font(26, bold=False, fonts_dir=self._fonts_dir)
 
         # Top-left category badge (inside TikTok safe zone)
-        badge_text = data.category.label.upper()
+        badge_text = (
+            "LE SAVAIS-TU ?"
+            if data.category is Category.ANECDOTE
+            else data.category.label.upper()
+        )
         b_box = draw.textbbox((0, 0), badge_text, font=badge_font)
         bw, bh = b_box[2] - b_box[0], b_box[3] - b_box[1]
         draw.rounded_rectangle(
@@ -235,6 +239,15 @@ class SlideRenderer:
         if credit_line:
             y += 16
             draw.text((_SAFE_MARGIN_X, y), credit_line, font=credit_font, fill=(185, 192, 210, 220))
+
+        # Subtle transparent channel watermark inside bottom safe margin
+        draw.text(
+            (SLIDE_WIDTH // 2, _SAFE_BOTTOM_Y + 46),
+            "@actumangaanime",
+            font=credit_font,
+            fill=(255, 255, 255, 125),
+            anchor="mt",
+        )
 
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
