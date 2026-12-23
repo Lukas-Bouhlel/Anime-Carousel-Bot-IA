@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -21,6 +22,11 @@ logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE: Final[str] = "https://generativelanguage.googleapis.com/v1beta/models"
 MAX_GENERATED_SLIDES: Final[int] = 5
+_FALLBACK_TEXT_MODELS: Final[tuple[str, ...]] = (
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
+_RETRYABLE_STATUS_CODES: Final[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
 
 
 class AIGenerationError(RuntimeError):
@@ -119,19 +125,46 @@ class GeminiCarouselGenerator:
 
     async def _post_json(self, url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
         headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
-        if self._external_client is not None:
-            response = await self._external_client.post(url, json=body, headers=headers, timeout=timeout)
-        else:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(url, json=body, headers=headers, timeout=timeout)
-        try:
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise AIGenerationError(f"Gemini HTTP error: {exc}") from exc
-        data = response.json()
-        if not isinstance(data, dict):
-            raise AIGenerationError("Unexpected non-object JSON payload from Gemini.")
-        return data
+        candidate_urls = [url]
+        if ":generateContent" in url:
+            for alt_model in _FALLBACK_TEXT_MODELS:
+                alt_url = f"{GEMINI_API_BASE}/{alt_model}:generateContent"
+                if alt_url not in candidate_urls:
+                    candidate_urls.append(alt_url)
+
+        last_exc: httpx.HTTPError | None = None
+        for idx, target_url in enumerate(candidate_urls):
+            if idx > 0:
+                await asyncio.sleep(0.8)
+            if self._external_client is not None:
+                response = await self._external_client.post(
+                    target_url, json=body, headers=headers, timeout=timeout
+                )
+            else:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(
+                        target_url, json=body, headers=headers, timeout=timeout
+                    )
+            if response.status_code in _RETRYABLE_STATUS_CODES and idx < len(candidate_urls) - 1:
+                logger.warning(
+                    "Gemini returned %s on %s; trying fallback model.",
+                    response.status_code,
+                    target_url,
+                )
+                continue
+            try:
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if idx < len(candidate_urls) - 1 and response.status_code in _RETRYABLE_STATUS_CODES:
+                    continue
+                raise AIGenerationError(f"Gemini HTTP error: {exc}") from exc
+            data = response.json()
+            if not isinstance(data, dict):
+                raise AIGenerationError("Unexpected non-object JSON payload from Gemini.")
+            return data
+
+        raise AIGenerationError(f"Gemini HTTP error: {last_exc}")
 
     async def generate_slides(
         self,
