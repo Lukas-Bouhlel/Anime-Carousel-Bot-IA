@@ -211,28 +211,33 @@ class SlideRenderer:
         )
         draw.text((px1 + 20, _SAFE_TOP_Y + 10), page_text, font=badge_font, fill=(255, 255, 255, 255))
 
-        # Pixel-accurate wrapping so NO text or bullet ever clips or overflows
+        # Pixel-accurate wrapping so NO text or key-point card ever clips or overflows
         max_text_w = SLIDE_WIDTH - _SAFE_MARGIN_X - _SAFE_RIGHT_MARGIN
+        card_pad_x, card_pad_y, card_gap = 22, 13, 14
         title_lines = _wrap_to_pixel_width(draw, data.title.strip(), title_font, max_text_w)
         desc_lines = _wrap_to_pixel_width(draw, data.description.strip(), body_font, max_text_w)
-        bullet_lines: list[str] = []
+        point_blocks: list[list[str]] = []
         for pt in data.key_points[:3]:
             cleaned_pt = pt.strip()
             if cleaned_pt:
-                bullet_lines.extend(
-                    _wrap_to_pixel_width(draw, f"• {cleaned_pt}", bullet_font, max_text_w)
+                wrapped_pt = _wrap_to_pixel_width(
+                    draw, cleaned_pt, bullet_font, max_text_w - card_pad_x * 2 - 6
                 )
+                if wrapped_pt:
+                    point_blocks.append(wrapped_pt)
 
         title_h = _measure_lines(draw, title_lines, title_font, 14)
         desc_h = _measure_lines(draw, desc_lines, body_font, 12)
-        bullets_h = _measure_lines(draw, bullet_lines, bullet_font, 12)
+        points_total_h = sum(
+            _measure_lines(draw, blk, bullet_font, 10) + card_pad_y * 2 for blk in point_blocks
+        ) + max(0, len(point_blocks) - 1) * card_gap
 
         block_h = (
             title_h
             + (26 if desc_lines else 0)
             + desc_h
-            + (26 if bullet_lines else 0)
-            + bullets_h
+            + (26 if point_blocks else 0)
+            + points_total_h
         )
         y = max(_SAFE_TOP_Y + 120, _SAFE_BOTTOM_Y - block_h - 46)
 
@@ -251,31 +256,36 @@ class SlideRenderer:
                 bbox = draw.textbbox((0, 0), line, font=body_font)
                 y += max(0, int(bbox[3] - bbox[1])) + 12
 
-        if bullet_lines:
-            y += 16
-            pad_x, pad_y = 22, 16
-            box_h = bullets_h + pad_y * 2
-            max_bw = max(
-                int(draw.textbbox((0, 0), line, font=bullet_font)[2] - draw.textbbox((0, 0), line, font=bullet_font)[0])
-                for line in bullet_lines
-            )
-            box_right = min(SLIDE_WIDTH - _SAFE_RIGHT_MARGIN, _SAFE_MARGIN_X + max_bw + pad_x * 2 + 6)
-            # Dark translucent brush/card backdrop + thin crimson left edge for maximum contrast
-            draw.rounded_rectangle(
-                [_SAFE_MARGIN_X - 4, y - pad_y, box_right, y - pad_y + box_h],
-                radius=14,
-                fill=(8, 10, 18, 195),
-            )
-            draw.rounded_rectangle(
-                [_SAFE_MARGIN_X - 4, y - pad_y + 10, _SAFE_MARGIN_X + 2, y - pad_y + box_h - 10],
-                radius=3,
-                fill=(*accent, 255),
-            )
-            for line in bullet_lines:
-                draw.text((_SAFE_MARGIN_X + pad_x, y), line, font=bullet_font, fill=(255, 255, 255, 255))
-                bbox = draw.textbbox((0, 0), line, font=bullet_font)
-                y += max(0, int(bbox[3] - bbox[1])) + 12
-            y += pad_y
+        if point_blocks:
+            y += 18
+            for blk_idx, blk_lines in enumerate(point_blocks):
+                blk_h = _measure_lines(draw, blk_lines, bullet_font, 10)
+                box_h = blk_h + card_pad_y * 2
+                max_bw = max(
+                    int(draw.textbbox((0, 0), line, font=bullet_font)[2] - draw.textbbox((0, 0), line, font=bullet_font)[0])
+                    for line in blk_lines
+                )
+                box_right = min(
+                    SLIDE_WIDTH - _SAFE_RIGHT_MARGIN,
+                    _SAFE_MARGIN_X + max_bw + card_pad_x * 2 + 6,
+                )
+                # Individual dark card + thin crimson left edge (no bullet dots needed)
+                draw.rounded_rectangle(
+                    [_SAFE_MARGIN_X - 4, y, box_right, y + box_h],
+                    radius=12,
+                    fill=(8, 10, 18, 195),
+                )
+                draw.rounded_rectangle(
+                    [_SAFE_MARGIN_X - 4, y + 8, _SAFE_MARGIN_X + 2, y + box_h - 8],
+                    radius=3,
+                    fill=(*accent, 255),
+                )
+                ty = y + card_pad_y
+                for line in blk_lines:
+                    draw.text((_SAFE_MARGIN_X + card_pad_x, ty), line, font=bullet_font, fill=(255, 255, 255, 255))
+                    bbox = draw.textbbox((0, 0), line, font=bullet_font)
+                    ty += max(0, int(bbox[3] - bbox[1])) + 10
+                y += box_h + (card_gap if blk_idx < len(point_blocks) - 1 else 0)
 
         # Clean channel watermark left-aligned with the paragraph block
         draw.text(
