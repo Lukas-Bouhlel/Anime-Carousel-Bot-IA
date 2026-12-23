@@ -57,6 +57,15 @@ query ($page: Int, $perPage: Int, $startGreater: FuzzyDateInt, $startLesser: Fuz
         large
       }
       bannerImage
+      studios(isMain: true) {
+        nodes {
+          name
+        }
+      }
+      trailer {
+        id
+        site
+      }
     }
   }
 }
@@ -80,6 +89,8 @@ class ReleaseEntry:
     image_url: str | None = None
     source_url: str | None = None
     image_bytes: bytes | None = None
+    studio: str | None = None
+    has_trailer: bool = False
 
 
 def infer_season_label(title: str, fmt: str | None = None) -> str:
@@ -176,6 +187,15 @@ async def fetch_month_releases_anilist(
             is_official = rel_date is not None
             cover = item.get("coverImage") or {}
             img_url = str(cover.get("extraLarge") or cover.get("large") or item.get("bannerImage") or "").strip() or None
+            studios_obj = item.get("studios") or {}
+            studio_nodes = studios_obj.get("nodes") if isinstance(studios_obj, dict) else None
+            studio_name: str | None = None
+            if isinstance(studio_nodes, list) and studio_nodes:
+                first_studio = studio_nodes[0]
+                if isinstance(first_studio, dict) and first_studio.get("name"):
+                    studio_name = str(first_studio["name"]).strip()
+            trailer_obj = item.get("trailer")
+            has_trailer = isinstance(trailer_obj, dict) and bool(trailer_obj.get("id"))
             entries.append(
                 ReleaseEntry(
                     title=title,
@@ -185,6 +205,8 @@ async def fetch_month_releases_anilist(
                     source="anilist",
                     image_url=img_url,
                     source_url=str(item.get("siteUrl")).strip() if item.get("siteUrl") else None,
+                    studio=studio_name,
+                    has_trailer=has_trailer,
                 )
             )
 

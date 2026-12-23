@@ -45,6 +45,7 @@ _FR_MONTH_SHORT: Final[dict[int, str]] = {
 }
 
 _ACCENT_CYAN: Final[tuple[int, int, int]] = (56, 189, 248)
+_ACCENT_VIOLET: Final[tuple[int, int, int]] = (139, 92, 246)
 _ACCENT_AMBER: Final[tuple[int, int, int]] = (251, 191, 36)
 _ACCENT_GREEN: Final[tuple[int, int, int]] = (52, 211, 153)
 
@@ -90,7 +91,6 @@ def _extract_dominant_tint(image_bytes: bytes | None, fallback: tuple[int, int, 
             rgb = img.convert("RGB")
             rgb.thumbnail((48, 48))
             mean = ImageStat.Stat(rgb).mean
-            # Keep hue vivid while dark enough for white manga typography
             r = max(14, min(72, int(mean[0] * 0.42)))
             g = max(16, min(68, int(mean[1] * 0.40)))
             b = max(24, min(88, int(mean[2] * 0.48)))
@@ -138,9 +138,36 @@ def _draw_shadow_text(
     anchor: str | None = None,
 ) -> None:
     x, y = xy
-    shadow_xy = (x + 3, y + 3)
-    draw.text(shadow_xy, text, font=font, fill=(0, 0, 0, 200), anchor=anchor)
+    draw.text((x + 3, y + 3), text, font=font, fill=(0, 0, 0, 200), anchor=anchor)
     draw.text(xy, text, font=font, fill=fill, anchor=anchor)
+
+
+def _draw_decorative_header(canvas: Image.Image, header_h: int) -> None:
+    """Draw subtle anime-inspired gradient and diagonal speedlines behind the header."""
+    overlay = Image.new("RGBA", (SLIDE_WIDTH, header_h), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+
+    # Smooth slate-to-indigo background gradient
+    for y in range(header_h):
+        t = y / max(1, header_h - 1)
+        r = int(10 + 14 * t)
+        g = int(14 + 10 * t)
+        b = int(28 + 24 * t)
+        odraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b, 255))
+
+    # Diagonal translucent accent streaks (right side behind page pill)
+    stripes = [
+        (560, 740, (*_ACCENT_VIOLET, 26)),
+        (680, 880, (*_ACCENT_CYAN, 28)),
+        (820, 1020, (*_ACCENT_VIOLET, 22)),
+    ]
+    for x1, x2, color in stripes:
+        poly = [(x1, header_h), (x2, header_h), (x2 + 130, 0), (x1 + 130, 0)]
+        odraw.polygon(poly, fill=color)
+
+    # Thin glowing accent line along bottom edge of header
+    odraw.line([(0, header_h - 3), (SLIDE_WIDTH, header_h - 3)], fill=(*_ACCENT_CYAN, 175), width=3)
+    canvas.alpha_composite(overlay, dest=(0, 0))
 
 
 def _draw_banner_row(
@@ -150,19 +177,18 @@ def _draw_banner_row(
     y: int,
     height: int,
     title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    sub_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     badge_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    studio_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     date_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     note_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
 ) -> None:
-    """Render one edge-to-edge 3-column banner: [Title | Clear Anime Art | Date]."""
+    """Render one edge-to-edge 3-column banner: [Title + Pill | Clear Art | Studio/Date/Season+Trailer]."""
     fallback_tint = (20, 26, 46) if entry.is_official else (44, 30, 14)
     tint = _extract_dominant_tint(entry.image_bytes, fallback_tint)
 
     banner = Image.new("RGBA", (SLIDE_WIDTH, height), (*tint, 255))
     bdraw = ImageDraw.Draw(banner)
 
-    # Subtle vertical sheen across the dark panel
     for row_y in range(height):
         shift = int(10 * (1 - abs((row_y / max(1, height - 1)) - 0.5) * 2))
         bdraw.line(
@@ -178,10 +204,10 @@ def _draw_banner_row(
         banner.alpha_composite(art, dest=(art_x, 0))
     bdraw = ImageDraw.Draw(banner)
 
-    # Crisp thin top/bottom separator line
-    bdraw.line([(0, height - 2), (SLIDE_WIDTH, height - 2)], fill=(255, 255, 255, 40), width=2)
+    # Subtle bottom separator line
+    bdraw.line([(0, height - 2), (SLIDE_WIDTH, height - 2)], fill=(255, 255, 255, 38), width=2)
 
-    # LEFT COLUMN (x: 34..325): Manga/anime display title + season + pill
+    # LEFT COLUMN: Title + ONLY OFFICIEL/LEAK pill (no ONA / season duplicate here)
     left_x = 34
     upper_title = entry.title.strip().upper()
     title_lines = textwrap.wrap(upper_title, width=14)[:3]
@@ -189,44 +215,49 @@ def _draw_banner_row(
         title_lines[-1] = title_lines[-1].rstrip(".,;: ") + "…"
 
     total_title_h = len(title_lines) * 44
-    ty = max(24, (height - total_title_h - 62) // 2)
+    ty = max(28, (height - total_title_h - 54) // 2)
     for line in title_lines:
         _draw_shadow_text(bdraw, (left_x, ty), line, font=title_font)
         ty += 44
 
-    # Season subtitle + compact status pill
-    sub_y = min(height - 54, ty + 8)
-    _draw_shadow_text(bdraw, (left_x, sub_y), entry.season_label.capitalize(), font=sub_font, fill=(235, 240, 252, 255))
-
+    pill_y = min(height - 52, ty + 10)
     pill_text = "OFFICIEL" if entry.is_official else "LEAK"
     pill_color = (*_ACCENT_GREEN, 245) if entry.is_official else (*_ACCENT_AMBER, 245)
     pbox = bdraw.textbbox((0, 0), pill_text, font=badge_font)
-    pw = int(pbox[2] - pbox[0]) + 18
-    sub_box = bdraw.textbbox((0, 0), entry.season_label.capitalize(), font=sub_font)
-    pill_x = left_x + int(sub_box[2] - sub_box[0]) + 14
-    bdraw.rounded_rectangle([pill_x, sub_y + 1, pill_x + pw, sub_y + 27], radius=8, fill=pill_color)
-    bdraw.text((pill_x + 9, sub_y + 4), pill_text, font=badge_font, fill=(10, 14, 22, 255))
+    pw = int(pbox[2] - pbox[0]) + 22
+    bdraw.rounded_rectangle([left_x, pill_y, left_x + pw, pill_y + 28], radius=8, fill=pill_color)
+    bdraw.text((left_x + 11, pill_y + 5), pill_text, font=badge_font, fill=(10, 14, 22, 255))
 
-    # RIGHT COLUMN (center x: 910): HUGE slanted date + status note
+    # RIGHT COLUMN: Studio (top) / Huge slanted Date (middle) / Season + Trailer (bottom)
     right_cx = 905
+    if entry.studio:
+        studio_label = entry.studio.strip().upper()[:20]
+        _draw_shadow_text(
+            bdraw,
+            (right_cx, height // 2 - 74),
+            studio_label,
+            font=studio_font,
+            fill=(*_ACCENT_CYAN, 255),
+            anchor="mm",
+        )
+
     if entry.release_date is not None:
-        day_str = f"{entry.release_date.day:02d}"
-        mon_str = _FR_MONTH_SHORT.get(entry.release_date.month, "")
-        date_text = f"{day_str} {mon_str}"
+        date_text = f"{entry.release_date.day:02d} {_FR_MONTH_SHORT.get(entry.release_date.month, '')}"
         date_color = (255, 255, 255, 255) if entry.is_official else (*_ACCENT_AMBER, 255)
-        note_text = "Sortie officielle" if entry.is_official else "Leak à confirmer"
     else:
         date_text = "À VENIR"
         date_color = (*_ACCENT_AMBER, 255)
-        note_text = "Date non confirmée"
 
-    _draw_shadow_text(bdraw, (right_cx, height // 2 - 22), date_text, font=date_font, fill=date_color, anchor="mm")
+    _draw_shadow_text(bdraw, (right_cx, height // 2 - 14), date_text, font=date_font, fill=date_color, anchor="mm")
+
+    season_txt = entry.season_label.capitalize()
+    detail_txt = f"{season_txt} • Trailer dispo" if entry.has_trailer else season_txt
     _draw_shadow_text(
         bdraw,
-        (right_cx, height // 2 + 34),
-        note_text,
+        (right_cx, height // 2 + 44),
+        detail_txt,
         font=note_font,
-        fill=(220, 228, 245, 255),
+        fill=(235, 240, 252, 255),
         anchor="mm",
     )
 
@@ -241,7 +272,7 @@ class MonthlySlideRenderer:
         *,
         media_dir: str | Path = "data/media",
         fonts_dir: str | Path | None = "assets/fonts",
-        handle: str = "@actu.manga.key",
+        handle: str = "@actumangaanime",
     ) -> None:
         self._media_dir = Path(media_dir)
         self._fonts_dir = Path(fonts_dir) if fonts_dir is not None else None
@@ -258,19 +289,20 @@ class MonthlySlideRenderer:
     ) -> bytes:
         """Render one page of up to 6 edge-to-edge anime banners as PNG bytes."""
         canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 10, 18, 255))
+        header_h = 186
+        _draw_decorative_header(canvas, header_h)
         draw = ImageDraw.Draw(canvas)
 
         kicker_font = _load_styled_font(26, "badge", self._fonts_dir)
         header_font = _load_styled_font(66, "date", self._fonts_dir)
         pill_font = _load_styled_font(32, "date", self._fonts_dir)
         title_font = _load_styled_font(40, "title", self._fonts_dir)
-        sub_font = _load_styled_font(24, "sub", self._fonts_dir)
-        badge_font = _load_styled_font(17, "badge", self._fonts_dir)
+        badge_font = _load_styled_font(18, "badge", self._fonts_dir)
+        studio_font = _load_styled_font(21, "badge", self._fonts_dir)
         date_font = _load_styled_font(56, "date", self._fonts_dir)
-        note_font = _load_styled_font(23, "sub", self._fonts_dir)
-        footer_font = _load_styled_font(24, "sub", self._fonts_dir)
+        note_font = _load_styled_font(21, "sub", self._fonts_dir)
+        watermark_font = _load_styled_font(28, "sub", self._fonts_dir)
 
-        # Compact sleek header
         _draw_shadow_text(draw, (38, 46), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
         month_title = f"{_FR_MONTHS.get(month, str(month))} {year}"
         _draw_shadow_text(draw, (38, 78), month_title, font=header_font)
@@ -281,36 +313,45 @@ class MonthlySlideRenderer:
         draw.rounded_rectangle(
             [SLIDE_WIDTH - 38 - pw, 88, SLIDE_WIDTH - 38, 148],
             radius=18,
-            fill=(20, 26, 46, 255),
-            outline=(*_ACCENT_CYAN, 200),
+            fill=(20, 26, 46, 235),
+            outline=(*_ACCENT_CYAN, 210),
             width=2,
         )
         draw.text((SLIDE_WIDTH - 38 - pw // 2, 118), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
 
-        # 6 full-width edge-to-edge banners
-        start_y = 186
-        banner_h = 266
+        # 6 full-width banners filling the rest of the canvas cleanly
+        banner_h = (SLIDE_HEIGHT - header_h) // 6
         for idx, entry in enumerate(entries[:6]):
             _draw_banner_row(
                 canvas,
                 entry,
-                y=start_y + idx * banner_h,
+                y=header_h + idx * banner_h,
                 height=banner_h,
                 title_font=title_font,
-                sub_font=sub_font,
                 badge_font=badge_font,
+                studio_font=studio_font,
                 date_font=date_font,
                 note_font=note_font,
             )
 
-        # Clean bottom footer
-        draw.text(
-            (SLIDE_WIDTH // 2, 1844),
-            f"{self._handle}  •  SWIPE →",
-            font=footer_font,
-            fill=(195, 205, 225, 235),
-            anchor="mm",
+        # Subtle transparent watermark directly on the bottom banner
+        wm_layer = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        wm_draw = ImageDraw.Draw(wm_layer)
+        wm_draw.text(
+            (SLIDE_WIDTH // 2 + 2, SLIDE_HEIGHT - 28),
+            self._handle,
+            font=watermark_font,
+            fill=(0, 0, 0, 95),
+            anchor="mb",
         )
+        wm_draw.text(
+            (SLIDE_WIDTH // 2, SLIDE_HEIGHT - 30),
+            self._handle,
+            font=watermark_font,
+            fill=(255, 255, 255, 130),
+            anchor="mb",
+        )
+        canvas = Image.alpha_composite(canvas, wm_layer)
 
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
