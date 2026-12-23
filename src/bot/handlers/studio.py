@@ -66,7 +66,7 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                "📅 Actualité du mois (4/page)",
+                "📅 Actualité du mois (4 animes/page)",
                 callback_data="s:month",
             )
         ],
@@ -217,8 +217,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
             return
 
-        # Keep carousel concise enough for TikTok (up to 35 slides max, 6 anime/slide)
-        pages = paginate_releases(releases, per_page=RELEASES_PER_SLIDE)[:12]
+        # Dynamic page count matching ALL releases of the month (TikTok max = 35 slides)
+        pages = paginate_releases(releases, per_page=RELEASES_PER_SLIDE)[:35]
         total_pages = len(pages)
         monthly_renderer = MonthlySlideRenderer(media_dir=media_dir)
 
