@@ -91,6 +91,29 @@ async def refresh_carousels_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
         except BadRequest as exc:
             msg = str(exc).lower()
+            if "there is no text in the message to edit" in msg:
+                try:
+                    await context.bot.edit_message_caption(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        caption=text,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=markup,
+                    )
+                except BadRequest as cap_exc:
+                    cap_msg = str(cap_exc).lower()
+                    if "message is not modified" in cap_msg:
+                        continue
+                    if "message to edit not found" in cap_msg or "chat not found" in cap_msg:
+                        service.untrack_published_carousel(chat_id, message_id)
+                        continue
+                    logger.warning(
+                        "Could not refresh photo carousel (%s, %s): %s",
+                        chat_id,
+                        message_id,
+                        cap_exc,
+                    )
+                continue
             if "message is not modified" in msg:
                 continue
             if "message to edit not found" in msg or "chat not found" in msg:

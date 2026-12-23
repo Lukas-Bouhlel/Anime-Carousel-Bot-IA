@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+from datetime import date
 from pathlib import Path
 from typing import Final
 
@@ -24,6 +25,13 @@ from bot.services.ai_generator import (
 from bot.services.anime_sources import AnimeSourceError
 from bot.services.carousel_service import CarouselService, ValidationError
 from bot.services.github_pages_host import GitHubPagesHost, MediaHostError
+from bot.services.monthly_releases import (
+    RELEASES_PER_SLIDE,
+    download_release_images,
+    fetch_all_month_releases,
+    paginate_releases,
+)
+from bot.services.monthly_renderer import MonthlySlideRenderer
 from bot.services.slide_renderer import SlideRenderer
 from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
@@ -56,6 +64,12 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
     """Build the initial /studio category selection keyboard."""
     cats = list(Category)
     rows = [
+        [
+            InlineKeyboardButton(
+                "📅 Actus du mois (6/page • multi-sources)",
+                callback_data="s:month",
+            )
+        ],
         [
             InlineKeyboardButton(
                 f"{cat.emoji} {cat.label}",
@@ -165,6 +179,72 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "🎬 <b>Studio IA Anime</b>\nChoisis une catégorie :",
             build_studio_category_keyboard(),
         )
+        return
+
+    if data == "s:month":
+        service = context.bot_data.get(SERVICE_KEY)
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return
+
+        today = date.today()
+        settings = context.bot_data.get(SETTINGS_KEY)
+        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
+        await query.answer("Récupération AniList + Kitsu en cours...")
+        await _safe_edit(
+            query.edit_message_text,
+            f"📅 Collecte complète <b>{today.month:02d}/{today.year}</b> (AniList + Kitsu)...\n"
+            "Dédoublonnage • Vérification dates officielles vs leaks • Rendu 6/page",
+            None,
+        )
+
+        releases = await fetch_all_month_releases(today.year, today.month, today=today)
+        if not releases:
+            await _safe_edit(
+                query.edit_message_text,
+                "Aucune sortie anime trouvée pour ce mois.",
+                build_studio_category_keyboard(),
+            )
+            return
+
+        # Keep carousel concise enough for TikTok (up to 35 slides max, 6 anime/slide)
+        pages = paginate_releases(releases, per_page=RELEASES_PER_SLIDE)[:12]
+        total_pages = len(pages)
+        monthly_renderer = MonthlySlideRenderer(media_dir=media_dir)
+
+        previous_slides = service.list_slides(category=Category.ACTUS, active_only=False)
+        for p_idx, page_entries in enumerate(pages, start=1):
+            with_imgs = await download_release_images(page_entries)
+            png_path = monthly_renderer.render_page_to_file(
+                with_imgs,
+                year=today.year,
+                month=today.month,
+                page_index=p_idx,
+                total_pages=total_pages,
+            )
+            summary_lines = []
+            for e in with_imgs:
+                tag = "OFFICIEL" if e.is_official else "LEAK"
+                dt_str = e.release_date.strftime("%d/%m") if e.release_date else "À venir"
+                summary_lines.append(f"• {e.title} ({dt_str} • {tag})")
+            service.create_slide(
+                category=Category.ACTUS,
+                title=f"Sorties Anime {today.month:02d}/{today.year} ({p_idx}/{total_pages})",
+                description="\n".join(summary_lines)[:800],
+                media_url=png_path,
+            )
+
+        for old in previous_slides:
+            if old.id is not None:
+                service.delete_slide(old.id)
+
+        await _safe_edit(
+            query.edit_message_text,
+            f"✅ <b>{len(releases)} anime(s) unique(s)</b> répartis sur "
+            f"<b>{total_pages} slide(s)</b> (6/page, 1080×1920) dans <b>Actus</b> !",
+            build_studio_actions_keyboard(Category.ACTUS),
+        )
+        await send_carousel(update, context, category=Category.ACTUS, start_index=0)
         return
 
     parts = data.split(":")

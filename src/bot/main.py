@@ -172,6 +172,8 @@ def main() -> None:
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
         level=logging.INFO,
     )
+    # Prevent httpx from logging full Telegram API URLs containing BOT_TOKEN
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = load_settings()
     run_preflight(settings)
     app = build_application(settings)

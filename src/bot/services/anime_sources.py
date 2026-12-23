@@ -88,6 +88,17 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort]) {
 """
 
 _TAG_RE: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
+_SEASON_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(\d+(?:st|nd|rd|th)?\s+season|season\s+\d+|part\s+\d+|cour\s+\d+|final\s+season|movie|film|ova|special)\b.*$",
+    re.IGNORECASE,
+)
+
+
+def _franchise_key(title: str) -> str:
+    """Normalize an anime title to its base franchise name to avoid duplicates in a Top N."""
+    base = title.split(":", 1)[0].split(" - ", 1)[0]
+    base = _SEASON_SUFFIX_RE.sub("", base)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", base.lower()).split())
 
 
 class AnimeSourceError(RuntimeError):
@@ -349,10 +360,24 @@ class AniListClient:
         return data
 
     async def fetch_by_sort(self, sort: list[str], limit: int = 5) -> list[RawAnimeItem]:
-        """Fetch non-adult anime entries ordered by AniList `MediaSort` values."""
+        """Fetch non-adult anime entries deduplicated by franchise (no duplicate seasons)."""
         safe_limit = max(1, min(limit, 10))
-        payload = await self._post_graphql({"page": 1, "perPage": safe_limit, "sort": sort})
-        return _parse_anilist_media(payload)
+        fetch_count = min(max(safe_limit * 3, 10), 25)
+        payload = await self._post_graphql({"page": 1, "perPage": fetch_count, "sort": sort})
+        raw_items = _parse_anilist_media(payload)
+
+        seen_franchises: set[str] = set()
+        unique: list[RawAnimeItem] = []
+        for item in raw_items:
+            key = _franchise_key(item.title)
+            if key and key in seen_franchises:
+                continue
+            if key:
+                seen_franchises.add(key)
+            unique.append(item)
+            if len(unique) >= safe_limit:
+                break
+        return unique
 
     async def fetch_trending(self, limit: int = 5) -> list[RawAnimeItem]:
         """Fetch currently trending anime with HD cover images."""

@@ -288,3 +288,40 @@ async def test_long_running_anime_prioritizes_web_key_visual() -> None:
     chosen_bytes, mime = await client.select_best_image(item)
     assert chosen_bytes == key_visual_bytes
     assert mime == "image/jpeg"
+
+
+async def test_fetch_by_sort_deduplicates_same_franchise() -> None:
+    payload: dict[str, object] = {
+        "data": {
+            "Page": {
+                "media": [
+                    {
+                        "id": 1,
+                        "title": {"english": "Black Clover"},
+                        "description": "Original",
+                        "coverImage": {"extraLarge": "https://s4.anilist.co/bc1.jpg"},
+                    },
+                    {
+                        "id": 2,
+                        "title": {"english": "Black Clover: Season 2"},
+                        "description": "Duplicate franchise",
+                        "coverImage": {"extraLarge": "https://s4.anilist.co/bc2.jpg"},
+                    },
+                    {
+                        "id": 3,
+                        "title": {"english": "Frieren"},
+                        "description": "Another anime",
+                        "coverImage": {"extraLarge": "https://s4.anilist.co/fr.jpg"},
+                    },
+                ]
+            }
+        }
+    }
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(
+        200,
+        json=payload,
+        request=httpx.Request("POST", "https://graphql.anilist.co"),
+    )
+    items = await AniListClient(http_client=mock_http).fetch_trending(limit=2)
+    assert [i.title for i in items] == ["Black Clover", "Frieren"]
