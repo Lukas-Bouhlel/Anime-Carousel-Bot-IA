@@ -369,9 +369,9 @@ async def generate_tiktok_caption(
         "- 1 courte phrase d'intro dynamique avec emojis\n"
         "- 1 ligne par anime avec un emoji adapté : « <emoji> Titre (date si connue) — mini accroche punchy en 1 phrase ! »\n"
         "- 1 question finale engageante invitant à commenter\n"
-        "- À la fin, ajoute TOUS les hashtags correspondant aux noms de chaque anime de la liste "
-        "(en minuscules, sans espaces ni ponctuation, ex. #frieren #blackclover) "
-        "+ les hashtags essentiels (#anime #animefr #sortiesanime #manga #otaku #pourtoi)\n"
+        "- À la fin, ajoute EXACTEMENT 5 hashtags maximum correspondant aux 5 animes les plus populaires "
+        "présents dans la liste (en minuscules, sans espaces ni ponctuation, ex. #frieren #blackclover). "
+        "Ne mets JAMAIS plus de 5 hashtags.\n"
         "Règles : texte brut uniquement (pas de Markdown, pas de HTML), max 2200 caractères, n'invente aucun anime absent de la liste."
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
