@@ -32,4 +32,4 @@
 ## TikTok Publishing Rules
 - Photo Carousel API accepts **JPEG/WebP only** (no PNG).
 - Caption length MUST NEVER exceed **4000 characters** (prompt targets `<= 2200`, code clamps at `3800`/`4000`).
-- **5 hashtags max**, targeting the 5 most popular anime in the carousel.
+- **5 hashtags max**, optimisés pour l'algorithme TikTok FR (3 hashtags niche `#anime #animefr #sortiesanime/#actuanime/#manga` + 2 animes les plus populaires du carrousel).
