@@ -367,10 +367,10 @@ class TributeSlideRenderer:
         draw = ImageDraw.Draw(canvas)
         center_x = SLIDE_WIDTH // 2
 
-        rip_font = _load_font(66, "title", self._fonts_dir)
-        name_font = _load_font(88, "title", self._fonts_dir)
-        pill_font = _load_font(52, "title", self._fonts_dir)
-        sub_font = _load_font(33, "semibold", self._fonts_dir)
+        rip_font = _load_font(62, "title", self._fonts_dir)
+        name_font = _load_font(86, "title", self._fonts_dir)
+        pill_font = _load_font(62, "title", self._fonts_dir)  # Same scale as REPOSE EN PAIX
+        sub_font = _load_font(36, "semibold", self._fonts_dir)
         wm_font = _load_font(28, "semibold", self._fonts_dir)
 
         # Up to 3 large circular color medallions below the face
@@ -426,30 +426,31 @@ class TributeSlideRenderer:
             draw.text((center_x, y), line, font=name_font, fill=(255, 255, 255, 255), anchor="mt")
             y += int(bbox[3] - bbox[1]) + 22
 
-        # Large crimson date pill: "1966 - 2021"
-        y += 12
-        date_pill = f"{birth_year} - {passing_date.year}" if birth_year else f"† {format_french_date(passing_date)}"
+        # Large crimson date pill matching REPOSE EN PAIX scale (no dash)
+        y += 14
+        date_pill = f"{birth_year} · {passing_date.year}" if birth_year else format_french_date(passing_date)
         pbox = draw.textbbox((0, 0), date_pill, font=pill_font)
-        pw = int(pbox[2] - pbox[0]) + 62
-        ph = 76
+        pw = int(pbox[2] - pbox[0]) + 68
+        ph = 86
         draw.rounded_rectangle(
             [center_x - pw // 2, y, center_x + pw // 2, y + ph],
             radius=10,
             fill=(*_CRIMSON_PILL, 252),
         )
         draw.text((center_x, y + ph // 2), date_pill, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
-        y += ph + 24
+        y += ph + 30
 
-        # Larger, bolder sober tribute line below the date pill
+        # Larger, cleaner flowing sentence (no em-dash/hyphen) with generous vertical breathing room
         if tribute_message.strip():
-            msg_lines = _wrap_to_pixel_width(draw, tribute_message.strip(), sub_font, 920)[:2]
+            clean_msg = re.sub(r"\s*[—–-]\s*", ", ", tribute_message.strip()).strip(", ")
+            msg_lines = _wrap_to_pixel_width(draw, clean_msg, sub_font, 920)[:3]
             for ln in msg_lines:
                 draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 210), anchor="mt")
-                draw.text((center_x, y), ln, font=sub_font, fill=(242, 242, 246, 250), anchor="mt")
-                y += 42
+                draw.text((center_x, y), ln, font=sub_font, fill=(244, 244, 248, 250), anchor="mt")
+                y += 48
 
-        # Clean centered watermark
-        wm_y = min(_SAFE_BOTTOM + 60, y + 22)
+        # Clean centered watermark with comfortable spacing
+        wm_y = min(_SAFE_BOTTOM + 70, y + 26)
         draw.text((center_x + 2, wm_y + 2), self._handle, font=wm_font, fill=(0, 0, 0, 180), anchor="mt")
         draw.text((center_x, wm_y), self._handle, font=wm_font, fill=(255, 255, 255, 205), anchor="mt")
 
