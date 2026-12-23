@@ -197,8 +197,8 @@ def _draw_banner_row(
         )
 
     # CENTER COLUMN: completely unobstructed, bright anime artwork
-    art_w = 450
-    art_x = 305
+    art_w = 480
+    art_x = 300
     art = _render_feathered_center_art(entry.image_bytes, art_w, height)
     if art is not None:
         banner.alpha_composite(art, dest=(art_x, 0))
@@ -207,34 +207,36 @@ def _draw_banner_row(
     # Subtle bottom separator line
     bdraw.line([(0, height - 2), (SLIDE_WIDTH, height - 2)], fill=(255, 255, 255, 38), width=2)
 
-    # LEFT COLUMN: Title + ONLY OFFICIEL/LEAK pill (no ONA / season duplicate here)
-    left_x = 34
+    # LEFT COLUMN: Title + ONLY OFFICIEL/LEAK pill, vertically centered
+    left_x = 38
     upper_title = entry.title.strip().upper()
-    title_lines = textwrap.wrap(upper_title, width=14)[:3]
-    if len(title_lines) == 3 and len(upper_title) > 42:
+    title_lines = textwrap.wrap(upper_title, width=13)[:3]
+    if len(title_lines) == 3 and len(upper_title) > 39:
         title_lines[-1] = title_lines[-1].rstrip(".,;: ") + "…"
 
-    total_title_h = len(title_lines) * 44
-    ty = max(28, (height - total_title_h - 54) // 2)
+    line_step = 50
+    pill_h = 32
+    block_h = len(title_lines) * line_step + 16 + pill_h
+    ty = (height - block_h) // 2
     for line in title_lines:
         _draw_shadow_text(bdraw, (left_x, ty), line, font=title_font)
-        ty += 44
+        ty += line_step
 
-    pill_y = min(height - 52, ty + 10)
+    pill_y = ty + 10
     pill_text = "OFFICIEL" if entry.is_official else "LEAK"
     pill_color = (*_ACCENT_GREEN, 245) if entry.is_official else (*_ACCENT_AMBER, 245)
     pbox = bdraw.textbbox((0, 0), pill_text, font=badge_font)
-    pw = int(pbox[2] - pbox[0]) + 22
-    bdraw.rounded_rectangle([left_x, pill_y, left_x + pw, pill_y + 28], radius=8, fill=pill_color)
-    bdraw.text((left_x + 11, pill_y + 5), pill_text, font=badge_font, fill=(10, 14, 22, 255))
+    pw = int(pbox[2] - pbox[0]) + 26
+    bdraw.rounded_rectangle([left_x, pill_y, left_x + pw, pill_y + pill_h], radius=10, fill=pill_color)
+    bdraw.text((left_x + pw // 2, pill_y + pill_h // 2), pill_text, font=badge_font, fill=(10, 14, 22, 255), anchor="mm")
 
     # RIGHT COLUMN: Studio (top) / Huge slanted Date (middle) / Season + Trailer (bottom)
-    right_cx = 905
+    right_cx = 920
     if entry.studio:
-        studio_label = entry.studio.strip().upper()[:20]
+        studio_label = entry.studio.strip().upper()[:18]
         _draw_shadow_text(
             bdraw,
-            (right_cx, height // 2 - 74),
+            (right_cx, height // 2 - 78),
             studio_label,
             font=studio_font,
             fill=(*_ACCENT_CYAN, 255),
@@ -248,13 +250,13 @@ def _draw_banner_row(
         date_text = "À VENIR"
         date_color = (*_ACCENT_AMBER, 255)
 
-    _draw_shadow_text(bdraw, (right_cx, height // 2 - 14), date_text, font=date_font, fill=date_color, anchor="mm")
+    _draw_shadow_text(bdraw, (right_cx, height // 2 - 12), date_text, font=date_font, fill=date_color, anchor="mm")
 
     season_txt = entry.season_label.capitalize()
     detail_txt = f"{season_txt} • Trailer dispo" if entry.has_trailer else season_txt
     _draw_shadow_text(
         bdraw,
-        (right_cx, height // 2 + 44),
+        (right_cx, height // 2 + 52),
         detail_txt,
         font=note_font,
         fill=(235, 240, 252, 255),
@@ -296,11 +298,11 @@ class MonthlySlideRenderer:
         kicker_font = _load_styled_font(26, "badge", self._fonts_dir)
         header_font = _load_styled_font(66, "date", self._fonts_dir)
         pill_font = _load_styled_font(32, "date", self._fonts_dir)
-        title_font = _load_styled_font(40, "title", self._fonts_dir)
-        badge_font = _load_styled_font(18, "badge", self._fonts_dir)
-        studio_font = _load_styled_font(21, "badge", self._fonts_dir)
-        date_font = _load_styled_font(56, "date", self._fonts_dir)
-        note_font = _load_styled_font(21, "sub", self._fonts_dir)
+        title_font = _load_styled_font(44, "title", self._fonts_dir)
+        badge_font = _load_styled_font(19, "badge", self._fonts_dir)
+        studio_font = _load_styled_font(22, "badge", self._fonts_dir)
+        date_font = _load_styled_font(60, "date", self._fonts_dir)
+        note_font = _load_styled_font(22, "sub", self._fonts_dir)
         watermark_font = _load_styled_font(28, "sub", self._fonts_dir)
 
         _draw_shadow_text(draw, (38, 46), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
@@ -319,13 +321,17 @@ class MonthlySlideRenderer:
         )
         draw.text((SLIDE_WIDTH - 38 - pw // 2, 118), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
 
-        # 6 full-width banners filling the rest of the canvas cleanly
-        banner_h = (SLIDE_HEIGHT - header_h) // 6
-        for idx, entry in enumerate(entries[:6]):
+        # 4 full-width banners vertically centered with safe top/bottom breathing room
+        visible = list(entries[:4])
+        banner_h = 370
+        available_h = SLIDE_HEIGHT - header_h
+        block_h = len(visible) * banner_h
+        start_y = header_h + max(0, (available_h - block_h) // 2)
+        for idx, entry in enumerate(visible):
             _draw_banner_row(
                 canvas,
                 entry,
-                y=header_h + idx * banner_h,
+                y=start_y + idx * banner_h,
                 height=banner_h,
                 title_font=title_font,
                 badge_font=badge_font,

@@ -22,7 +22,7 @@ from bot.services.anime_sources import (
 logger = logging.getLogger(__name__)
 
 KITSU_ANIME_URL: Final[str] = "https://kitsu.io/api/edge/anime"
-RELEASES_PER_SLIDE: Final[int] = 6
+RELEASES_PER_SLIDE: Final[int] = 4
 
 _MONTHLY_ANILIST_QUERY: Final[str] = """
 query ($page: Int, $perPage: Int, $startGreater: FuzzyDateInt, $startLesser: FuzzyDateInt) {

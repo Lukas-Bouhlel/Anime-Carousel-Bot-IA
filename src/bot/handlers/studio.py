@@ -67,7 +67,7 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                "📅 Actus du mois (6/page • multi-sources)",
+                "📅 Actus du mois (4/page • multi-sources)",
                 callback_data="s:month",
             )
         ],
@@ -195,7 +195,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _safe_edit(
             query.edit_message_text,
             f"📅 Collecte complète <b>{today.month:02d}/{today.year}</b> (AniList + Kitsu)...\n"
-            "Dédoublonnage • Vérification dates officielles vs leaks • Rendu 6/page",
+            "Dédoublonnage • Vérification dates officielles vs leaks • Rendu 4/page",
             None,
         )
 
@@ -242,7 +242,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _safe_edit(
             query.edit_message_text,
             f"✅ <b>{len(releases)} anime(s) unique(s)</b> répartis sur "
-            f"<b>{total_pages} slide(s)</b> (6/page, 1080×1920) dans <b>Actus</b> !",
+            f"<b>{total_pages} slide(s)</b> (4/page, 1080×1920) dans <b>Actus</b> !",
             build_studio_actions_keyboard(Category.ACTUS),
         )
         await send_carousel(update, context, category=Category.ACTUS, start_index=0)
