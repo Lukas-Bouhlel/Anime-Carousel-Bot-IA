@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import textwrap
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,6 +117,30 @@ def _apply_readability_gradients(base: Image.Image) -> Image.Image:
     return Image.alpha_composite(base.convert("RGBA"), overlay)
 
 
+def _wrap_to_pixel_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> list[str]:
+    """Word-wrap text strictly by rendered pixel width so nothing is ever cut off."""
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        bbox = draw.textbbox((0, 0), candidate, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
+
+
 def _measure_lines(
     draw: ImageDraw.ImageDraw,
     lines: list[str],
@@ -188,16 +211,17 @@ class SlideRenderer:
         )
         draw.text((px1 + 20, _SAFE_TOP_Y + 10), page_text, font=badge_font, fill=(255, 255, 255, 255))
 
-        # Prepare wrapped text blocks anchored to bottom safe zone
-        title_lines = textwrap.wrap(data.title.strip(), width=23)[:3]
-        raw_desc_lines = textwrap.wrap(data.description.strip(), width=34)
-        if len(raw_desc_lines) > 5:
-            desc_lines = raw_desc_lines[:5]
-            desc_lines[-1] = desc_lines[-1].rstrip(".,;: ") + "…"
-        else:
-            desc_lines = raw_desc_lines
-        # Keep slide visual clean (sources go into the TikTok description, not on the image)
-        bullet_lines = [f"• {pt.strip()}" for pt in data.key_points[:3] if pt.strip()]
+        # Pixel-accurate wrapping so NO text or bullet ever clips or overflows
+        max_text_w = SLIDE_WIDTH - _SAFE_MARGIN_X - _SAFE_RIGHT_MARGIN
+        title_lines = _wrap_to_pixel_width(draw, data.title.strip(), title_font, max_text_w)
+        desc_lines = _wrap_to_pixel_width(draw, data.description.strip(), body_font, max_text_w)
+        bullet_lines: list[str] = []
+        for pt in data.key_points[:3]:
+            cleaned_pt = pt.strip()
+            if cleaned_pt:
+                bullet_lines.extend(
+                    _wrap_to_pixel_width(draw, f"• {cleaned_pt}", bullet_font, max_text_w)
+                )
 
         title_h = _measure_lines(draw, title_lines, title_font, 14)
         desc_h = _measure_lines(draw, desc_lines, body_font, 12)
@@ -210,7 +234,7 @@ class SlideRenderer:
             + (26 if bullet_lines else 0)
             + bullets_h
         )
-        y = max(420, _SAFE_BOTTOM_Y - block_h)
+        y = max(_SAFE_TOP_Y + 120, _SAFE_BOTTOM_Y - block_h - 46)
 
         # Accent bar above title
         draw.rounded_rectangle([_SAFE_MARGIN_X, y - 24, _SAFE_MARGIN_X + 110, y - 14], radius=5, fill=(*accent, 255))
@@ -234,13 +258,13 @@ class SlideRenderer:
                 bbox = draw.textbbox((0, 0), line, font=bullet_font)
                 y += max(0, int(bbox[3] - bbox[1])) + 12
 
-        # Clean channel watermark instead of raw source URL/credit on the image
+        # Clean channel watermark left-aligned with the paragraph block
         draw.text(
-            (SLIDE_WIDTH // 2, _SAFE_BOTTOM_Y + 46),
+            (_SAFE_MARGIN_X, y + 18),
             "@actumangaanime",
             font=credit_font,
-            fill=(255, 255, 255, 160),
-            anchor="mt",
+            fill=(255, 255, 255, 165),
+            anchor="lt",
         )
 
         buf = io.BytesIO()
