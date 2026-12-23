@@ -388,7 +388,7 @@ class TributeSlideRenderer:
             name_font = _load_font(70, "title", self._fonts_dir)
             name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 960)[:2]
 
-        med_y = 925
+        med_y = 885
         if medallions:
             overlap = 14
             total_w = sum(m.width for m in medallions) - overlap * (len(medallions) - 1)
@@ -440,17 +440,17 @@ class TributeSlideRenderer:
         draw.text((center_x, y + ph // 2), date_pill, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
         y += ph + 30
 
-        # Larger, cleaner flowing sentence (no em-dash/hyphen) with generous vertical breathing room
+        # Larger, cleaner flowing sentence (no em-dash/hyphen) with generous spacing
         if tribute_message.strip():
             clean_msg = re.sub(r"\s*[—–-]\s*", ", ", tribute_message.strip()).strip(", ")
-            msg_lines = _wrap_to_pixel_width(draw, clean_msg, sub_font, 920)[:3]
+            msg_lines = _wrap_to_pixel_width(draw, clean_msg, sub_font, 940)[:2]
             for ln in msg_lines:
                 draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 210), anchor="mt")
                 draw.text((center_x, y), ln, font=sub_font, fill=(244, 244, 248, 250), anchor="mt")
                 y += 48
 
-        # Clean centered watermark with comfortable spacing
-        wm_y = min(_SAFE_BOTTOM + 70, y + 26)
+        # Clean centered watermark strictly BELOW the paragraph (never overlaps)
+        wm_y = y + 24
         draw.text((center_x + 2, wm_y + 2), self._handle, font=wm_font, fill=(0, 0, 0, 180), anchor="mt")
         draw.text((center_x, wm_y), self._handle, font=wm_font, fill=(255, 255, 255, 205), anchor="mt")
 
