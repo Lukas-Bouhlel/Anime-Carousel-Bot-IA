@@ -340,73 +340,62 @@ class TributeSlideRenderer:
                     gray = ImageOps.grayscale(raw.convert("RGB"))
                     gray = ImageEnhance.Contrast(gray).enhance(1.16)
                     bw = gray.convert("RGB")
-                    # Keep the real portrait sharp in the upper 1120px melting smoothly into pure black
-                    hero_h = 1120
+                    # Fill the ENTIRE 1080x1920 canvas so the portrait dominates the poster
                     portrait = ImageOps.fit(
                         bw,
-                        (SLIDE_WIDTH, hero_h),
+                        (SLIDE_WIDTH, SLIDE_HEIGHT),
                         method=Image.Resampling.LANCZOS,
-                        centering=(0.5, 0.22),
+                        centering=(0.5, 0.16),
                     ).filter(ImageFilter.UnsharpMask(radius=1.0, percent=125, threshold=2))
-                    p_rgba = portrait.convert("RGBA")
-                    pmask = Image.new("L", (SLIDE_WIDTH, hero_h), 255)
-                    pmdraw = ImageDraw.Draw(pmask)
-                    fade_start = int(hero_h * 0.62)
-                    span = max(1, hero_h - fade_start)
-                    for i in range(span):
-                        t = i / span
-                        smooth = t * t * (3.0 - 2.0 * t)
-                        pmdraw.line([(0, fade_start + i), (SLIDE_WIDTH, fade_start + i)], fill=int(255 * (1.0 - smooth)))
-                    p_rgba.putalpha(pmask)
-                    canvas.alpha_composite(p_rgba, dest=(0, 0))
+                    canvas = portrait.convert("RGBA")
             except OSError:
                 pass
 
-        # Soft monochrome dark vignette so text & medallions pop cleanly
+        # Soft monochrome bottom gradient (keeps photo visible right behind the text & pill)
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(250):
-            t = 1.0 - y / 250
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 8, 10, int(130 * (t**1.3))))
-        for y in range(880, SLIDE_HEIGHT):
-            t = min(1.0, (y - 880) / 420)
+        for y in range(240):
+            t = 1.0 - y / 240
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 8, 10, int(115 * (t**1.3))))
+        for y in range(1060, SLIDE_HEIGHT):
+            t = min(1.0, (y - 1060) / 680)
             smooth = t * t * (3.0 - 2.0 * t)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(10, 10, 12, int(238 * smooth)))
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(10, 10, 12, int(205 * smooth)))
         canvas = Image.alpha_composite(canvas, vig)
         canvas = Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=19, intensity=12))
 
         draw = ImageDraw.Draw(canvas)
         center_x = SLIDE_WIDTH // 2
 
-        rip_font = _load_font(38, "title", self._fonts_dir)
-        name_font = _load_font(82, "title", self._fonts_dir)
-        pill_font = _load_font(40, "title", self._fonts_dir)
-        sub_font = _load_font(26, "body", self._fonts_dir)
-        wm_font = _load_font(24, "semibold", self._fonts_dir)
+        rip_font = _load_font(66, "title", self._fonts_dir)
+        name_font = _load_font(88, "title", self._fonts_dir)
+        pill_font = _load_font(52, "title", self._fonts_dir)
+        sub_font = _load_font(33, "semibold", self._fonts_dir)
+        wm_font = _load_font(28, "semibold", self._fonts_dir)
 
-        # Up to 3 circular color medallions showcasing their distinct iconic works (below the face!)
+        # Up to 3 large circular color medallions below the face
         medallions: list[Image.Image] = []
-        med_size = 216 if len(work_images) >= 3 else (246 if len(work_images) == 2 else 264)
+        med_size = 248 if len(work_images) >= 3 else (276 if len(work_images) == 2 else 296)
         for wb in work_images[:3]:
-            med = _make_circular_medallion(wb, size=med_size, ring=6)
+            med = _make_circular_medallion(wb, size=med_size, ring=7)
             if med is not None:
                 medallions.append(med)
 
-        # Bottom-anchored centered composition strictly inside TikTok safe zone
+        # Centered monumental composition inside TikTok safe zone
         upper_name = person_name.strip().upper()
-        name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 940)
+        name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 960)
         if len(name_lines) > 1:
-            name_font = _load_font(64, "title", self._fonts_dir)
-            name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 940)[:2]
+            name_font = _load_font(70, "title", self._fonts_dir)
+            name_lines = _wrap_to_pixel_width(draw, upper_name, name_font, 960)[:2]
 
         med_y = 925
         if medallions:
-            overlap = 12
+            overlap = 14
             total_w = sum(m.width for m in medallions) - overlap * (len(medallions) - 1)
             mx = center_x - total_w // 2
             for med in medallions:
                 sh = Image.new("RGBA", (med.width + 24, med.height + 24), (0, 0, 0, 0))
-                ImageDraw.Draw(sh).ellipse([12, 16, 12 + med.width, 16 + med.height], fill=(0, 0, 0, 145))
+                ImageDraw.Draw(sh).ellipse([12, 16, 12 + med.width, 16 + med.height], fill=(0, 0, 0, 150))
                 sh = sh.filter(ImageFilter.GaussianBlur(radius=10))
                 canvas.alpha_composite(sh, dest=(mx - 12, med_y - 12))
                 canvas.alpha_composite(med, dest=(mx, med_y))
@@ -416,52 +405,53 @@ class TributeSlideRenderer:
         else:
             y = 1040
 
-        # Tracked "REPOSE EN PAIX"
+        # Bold "REPOSE EN PAIX" almost matching the name's scale
         rip_txt = "REPOSE EN PAIX"
-        rw = _measure_tracked_width(draw, rip_txt, rip_font, tracking=4)
+        rw = _measure_tracked_width(draw, rip_txt, rip_font, tracking=2)
         _draw_tracked_text(
             draw,
             (center_x - rw // 2, y),
             rip_txt,
             rip_font,
-            (255, 255, 255, 245),
-            tracking=4,
+            (255, 255, 255, 250),
+            tracking=2,
             shadow=True,
         )
-        y += 50
+        y += 82
 
         # HUGE centered white uppercase name
         for line in name_lines:
             bbox = draw.textbbox((0, 0), line, font=name_font)
-            draw.text((center_x + 4, y + 4), line, font=name_font, fill=(0, 0, 0, 210), anchor="mt")
+            draw.text((center_x + 4, y + 4), line, font=name_font, fill=(0, 0, 0, 215), anchor="mt")
             draw.text((center_x, y), line, font=name_font, fill=(255, 255, 255, 255), anchor="mt")
-            y += int(bbox[3] - bbox[1]) + 16
+            y += int(bbox[3] - bbox[1]) + 22
 
-        # Crimson date pill: "1966 - 2021" (or "† 23 décembre 2026")
-        y += 10
+        # Large crimson date pill: "1966 - 2021"
+        y += 12
         date_pill = f"{birth_year} - {passing_date.year}" if birth_year else f"† {format_french_date(passing_date)}"
         pbox = draw.textbbox((0, 0), date_pill, font=pill_font)
-        pw = int(pbox[2] - pbox[0]) + 52
-        ph = 60
+        pw = int(pbox[2] - pbox[0]) + 62
+        ph = 76
         draw.rounded_rectangle(
             [center_x - pw // 2, y, center_x + pw // 2, y + ph],
-            radius=8,
-            fill=(*_CRIMSON_PILL, 250),
+            radius=10,
+            fill=(*_CRIMSON_PILL, 252),
         )
         draw.text((center_x, y + ph // 2), date_pill, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
-        y += ph + 20
+        y += ph + 24
 
-        # Concise 1-2 line sober tribute line (e.g. "Auteur de Berserk")
+        # Larger, bolder sober tribute line below the date pill
         if tribute_message.strip():
-            msg_lines = _wrap_to_pixel_width(draw, tribute_message.strip(), sub_font, 860)[:2]
+            msg_lines = _wrap_to_pixel_width(draw, tribute_message.strip(), sub_font, 920)[:2]
             for ln in msg_lines:
-                draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 195), anchor="mt")
-                draw.text((center_x, y), ln, font=sub_font, fill=(235, 235, 240, 245), anchor="mt")
-                y += 34
+                draw.text((center_x + 2, y + 2), ln, font=sub_font, fill=(0, 0, 0, 210), anchor="mt")
+                draw.text((center_x, y), ln, font=sub_font, fill=(242, 242, 246, 250), anchor="mt")
+                y += 42
 
-        # Subtle centered watermark cleanly tucked right beneath the tribute line
-        wm_y = min(_SAFE_BOTTOM - 8, y + 18)
-        draw.text((center_x, wm_y), self._handle, font=wm_font, fill=(255, 255, 255, 175), anchor="mt")
+        # Clean centered watermark
+        wm_y = min(_SAFE_BOTTOM + 60, y + 22)
+        draw.text((center_x + 2, wm_y + 2), self._handle, font=wm_font, fill=(0, 0, 0, 180), anchor="mt")
+        draw.text((center_x, wm_y), self._handle, font=wm_font, fill=(255, 255, 255, 205), anchor="mt")
 
         buf = io.BytesIO()
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
