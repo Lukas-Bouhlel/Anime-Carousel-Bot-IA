@@ -15,8 +15,10 @@ from bot.models.slide import Category
 
 SLIDE_WIDTH: Final[int] = 1080
 SLIDE_HEIGHT: Final[int] = 1920
-_SAFE_MARGIN_X: Final[int] = 72
-_SAFE_BOTTOM_Y: Final[int] = 1710  # Leaves room for TikTok caption/UI
+_SAFE_MARGIN_X: Final[int] = 68
+_SAFE_RIGHT_MARGIN: Final[int] = 148  # Clears TikTok right-side Like/Comment/Share HUD
+_SAFE_TOP_Y: Final[int] = 200  # Clears TikTok top search/tabs HUD
+_SAFE_BOTTOM_Y: Final[int] = 1480  # Clears TikTok bottom caption/audio HUD
 
 _ACCENT_COLORS: Final[dict[Category, tuple[int, int, int]]] = {
     Category.TOP_MOIS: (255, 196, 0),
@@ -155,35 +157,35 @@ class SlideRenderer:
         bullet_font = _load_font(34, bold=True, fonts_dir=self._fonts_dir)
         credit_font = _load_font(26, bold=False, fonts_dir=self._fonts_dir)
 
-        # Top-left category badge
+        # Top-left category badge (inside TikTok safe zone)
         badge_text = data.category.label.upper()
         b_box = draw.textbbox((0, 0), badge_text, font=badge_font)
         bw, bh = b_box[2] - b_box[0], b_box[3] - b_box[1]
         draw.rounded_rectangle(
-            [_SAFE_MARGIN_X, 76, _SAFE_MARGIN_X + bw + 44, 76 + bh + 28],
+            [_SAFE_MARGIN_X, _SAFE_TOP_Y, _SAFE_MARGIN_X + bw + 44, _SAFE_TOP_Y + bh + 28],
             radius=20,
             fill=(*accent, 235),
         )
-        draw.text((_SAFE_MARGIN_X + 22, 86), badge_text, font=badge_font, fill=(14, 16, 24, 255))
+        draw.text((_SAFE_MARGIN_X + 22, _SAFE_TOP_Y + 10), badge_text, font=badge_font, fill=(14, 16, 24, 255))
 
-        # Top-right pagination pill
+        # Top-right pagination pill (left of TikTok right-side HUD)
         page_text = f"{data.index}/{data.total}"
         p_box = draw.textbbox((0, 0), page_text, font=badge_font)
         pw, ph = p_box[2] - p_box[0], p_box[3] - p_box[1]
-        px2 = SLIDE_WIDTH - _SAFE_MARGIN_X
+        px2 = SLIDE_WIDTH - _SAFE_RIGHT_MARGIN
         px1 = px2 - (pw + 40)
         draw.rounded_rectangle(
-            [px1, 76, px2, 76 + ph + 28],
+            [px1, _SAFE_TOP_Y, px2, _SAFE_TOP_Y + ph + 28],
             radius=20,
             fill=(15, 18, 28, 200),
             outline=(255, 255, 255, 90),
             width=2,
         )
-        draw.text((px1 + 20, 86), page_text, font=badge_font, fill=(255, 255, 255, 255))
+        draw.text((px1 + 20, _SAFE_TOP_Y + 10), page_text, font=badge_font, fill=(255, 255, 255, 255))
 
         # Prepare wrapped text blocks anchored to bottom safe zone
-        title_lines = textwrap.wrap(data.title.strip(), width=26)[:3]
-        raw_desc_lines = textwrap.wrap(data.description.strip(), width=40)
+        title_lines = textwrap.wrap(data.title.strip(), width=23)[:3]
+        raw_desc_lines = textwrap.wrap(data.description.strip(), width=34)
         if len(raw_desc_lines) > 5:
             desc_lines = raw_desc_lines[:5]
             desc_lines[-1] = desc_lines[-1].rstrip(".,;: ") + "…"
