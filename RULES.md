@@ -28,3 +28,8 @@
 - After a change, **run only the unit tests impacted by the modified modules** (e.g. `pytest tests/unit/test_carousel_service.py -q`).
 - Run the full test suite only before a final commit or after a cross-cutting change (`models/` or `repositories/`).
 - Do not re-run a test file that already passed if neither its scope nor its direct dependencies changed.
+
+## TikTok Publishing Rules
+- Photo Carousel API accepts **JPEG/WebP only** (no PNG).
+- Caption length MUST NEVER exceed **4000 characters** (prompt targets `<= 2200`, code clamps at `3800`/`4000`).
+- **5 hashtags max**, targeting the 5 most popular anime in the carousel.
