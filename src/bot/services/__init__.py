@@ -28,8 +28,21 @@ from bot.services.monthly_releases import (
     paginate_releases,
 )
 from bot.services.monthly_renderer import MonthlySlideRenderer
+from bot.services.movie_announcement import (
+    MovieAnnouncement,
+    MovieSlideRenderer,
+    download_movie_images,
+    fetch_upcoming_movies,
+)
 from bot.services.slide_renderer import SlideRenderer, SlideRenderInput
 from bot.services.tiktok_client import TikTokAPIError, TikTokClient, TikTokDraftResult
+from bot.services.tribute_service import (
+    TributeCandidate,
+    TributeSlideRenderer,
+    fetch_today_tributes,
+    format_french_date,
+    parse_ann_tributes,
+)
 from bot.services.video_builder import (
     CarouselVideoBuilder,
     VideoBuildError,
@@ -51,6 +64,8 @@ __all__ = [
     "GitHubPagesHost",
     "MediaHostError",
     "MonthlySlideRenderer",
+    "MovieAnnouncement",
+    "MovieSlideRenderer",
     "RELEASES_PER_SLIDE",
     "RawAnimeItem",
     "ReleaseEntry",
@@ -60,16 +75,23 @@ __all__ = [
     "TikTokAPIError",
     "TikTokClient",
     "TikTokDraftResult",
+    "TributeCandidate",
+    "TributeSlideRenderer",
     "ValidationError",
     "VideoBuildError",
     "build_ffmpeg_command",
+    "download_movie_images",
     "enrich_and_store_from_sources",
     "fetch_all_month_releases",
     "fetch_raw_items",
+    "fetch_today_tributes",
+    "fetch_upcoming_movies",
+    "format_french_date",
     "generate_and_store_carousel",
     "list_music_tracks",
     "match_anime_music",
     "merge_and_filter_releases",
     "paginate_releases",
+    "parse_ann_tributes",
     "resolve_ffmpeg_bin",
 ]

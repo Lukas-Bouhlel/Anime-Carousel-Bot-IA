@@ -33,8 +33,20 @@ from bot.services.monthly_releases import (
     paginate_releases,
 )
 from bot.services.monthly_renderer import MonthlySlideRenderer
+from bot.services.movie_announcement import (
+    MovieAnnouncement,
+    MovieSlideRenderer,
+    download_movie_images,
+    fetch_upcoming_movies,
+)
 from bot.services.slide_renderer import SlideRenderer
 from bot.services.tiktok_client import TikTokAPIError, TikTokClient
+from bot.services.tribute_service import (
+    TributeCandidate,
+    TributeSlideRenderer,
+    fetch_today_tributes,
+    format_french_date,
+)
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 
 logger = logging.getLogger(__name__)
@@ -43,6 +55,8 @@ SLIDE_RENDERER_KEY: Final[str] = "slide_renderer"
 VIDEO_BUILDER_KEY: Final[str] = "video_builder"
 TIKTOK_CLIENT_KEY: Final[str] = "tiktok_client"
 MEDIA_HOST_KEY: Final[str] = "media_host"
+_PENDING_TRIBUTES_KEY: Final[str] = "pending_tributes"
+_PENDING_MOVIES_KEY: Final[str] = "pending_movies"
 
 _CAT_TO_CODE: Final[dict[Category, str]] = {
     Category.TOP_MOIS: "tm",
@@ -82,12 +96,12 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(
-                "🕊️ Hommages (bientôt)",
-                callback_data="s:soon:trib",
+                "🕊️ Hommages (jour)",
+                callback_data="s:trib",
             ),
             InlineKeyboardButton(
-                "📢 Annonce Film (bientôt)",
-                callback_data="s:soon:film",
+                "📢 Annonce Film (2 slides)",
+                callback_data="s:film",
             ),
         ],
     ]
@@ -189,6 +203,255 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "🎬 <b>Studio IA Anime</b>\nChoisis une catégorie :",
             build_studio_category_keyboard(),
         )
+        return
+
+    if data == "s:trib":
+        await query.answer("Vérification des sources du jour...")
+        await _safe_edit(
+            query.edit_message_text,
+            "🕊️ Vérification en cours sur <b>Anime News Network</b> (décès mangaka / seiyū du jour)...",
+            None,
+        )
+        candidates = await fetch_today_tributes(target_date=date.today(), max_age_days=2)
+        if not candidates:
+            await _safe_edit(
+                query.edit_message_text,
+                "🕊️ <b>Aucun décès signalé</b> de mangaka ou seiyū ces 48 dernières heures "
+                "sur Anime News Network.\n\nAucune slide créée (vérification quotidienne sûre).",
+                build_studio_category_keyboard(),
+            )
+            return
+
+        context.bot_data[_PENDING_TRIBUTES_KEY] = candidates
+        lines = ["🕊️ <b>Hommages détectés (validation requise) :</b>\n"]
+        rows: list[list[InlineKeyboardButton]] = []
+        for idx, cand in enumerate(candidates[:5]):
+            lines.append(
+                f"{idx + 1}. <b>{html.escape(cand.person_name)}</b> — "
+                f"{format_french_date(cand.passing_date)}\n"
+                f"<i>{html.escape(cand.headline)}</i>"
+            )
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"✅ Valider slide N&B : {cand.person_name[:26]}",
+                        callback_data=f"s:tribok:{idx}",
+                    )
+                ]
+            )
+        rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+        await _safe_edit(
+            query.edit_message_text,
+            "\n".join(lines),
+            InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if data.startswith("s:tribok:"):
+        raw_idx = data.split(":")[-1]
+        candidates_obj = context.bot_data.get(_PENDING_TRIBUTES_KEY)
+        if not raw_idx.isdigit() or not isinstance(candidates_obj, list):
+            await query.answer("Session expirée, relance 🕊️ Hommages.", show_alert=True)
+            return
+        idx = int(raw_idx)
+        if idx >= len(candidates_obj) or not isinstance(candidates_obj[idx], TributeCandidate):
+            await query.answer("Entrée introuvable.", show_alert=True)
+            return
+        cand = candidates_obj[idx]
+        service = context.bot_data.get(SERVICE_KEY)
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return
+
+        await query.answer("Génération de la slide Hommage N&B...")
+        settings = context.bot_data.get(SETTINGS_KEY)
+        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
+        tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
+        message_text = cand.summary or cand.headline
+        ai_gen = context.bot_data.get(AI_GENERATOR_KEY)
+        if isinstance(ai_gen, GeminiCarouselGenerator):
+            try:
+                resp = await ai_gen._post_json(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{ai_gen._text_model}:generateContent",
+                    {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": (
+                                            "Rédige UN court message d'hommage sobre, respectueux et factuel en français "
+                                            "(max 200 caractères, sans HTML, sans invention) mentionnant de quelles œuvres il/elle "
+                                            f"était auteur/seiyū à partir de cette actu :\nTitre : {cand.headline}\nRésumé : {cand.summary}"
+                                        )
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    timeout=20.0,
+                )
+                fr_msg = str(resp["candidates"][0]["content"]["parts"][0]["text"]).strip()
+                if fr_msg:
+                    message_text = fr_msg[:240]
+            except (AIGenerationError, KeyError, IndexError, TypeError):
+                pass
+        png_path = tribute_renderer.render_to_file(
+            person_name=cand.person_name,
+            tribute_message=message_text,
+            passing_date=cand.passing_date,
+            image_bytes=cand.image_bytes,
+        )
+        prev = service.list_slides(category=Category.ACTUS, active_only=False)
+        service.create_slide(
+            category=Category.ACTUS,
+            title=f"Hommage à {cand.person_name}",
+            description=f"{message_text}\n\n† {format_french_date(cand.passing_date)}"[:800],
+            media_url=png_path,
+            action_url=cand.source_url,
+            action_label="Source ANN" if cand.source_url else None,
+        )
+        for old in prev:
+            if old.id is not None:
+                service.delete_slide(old.id)
+
+        await _safe_edit(
+            query.edit_message_text,
+            f"🕊️ Slide <b>Hommage à {html.escape(cand.person_name)}</b> (noir & blanc) prête !",
+            build_studio_actions_keyboard(Category.ACTUS),
+        )
+        await send_carousel(update, context, category=Category.ACTUS, start_index=0)
+        return
+
+    if data == "s:film":
+        await query.answer("Recherche des films anime à venir...")
+        await _safe_edit(
+            query.edit_message_text,
+            "📢 Recherche des <b>films anime</b> à venir sur AniList...",
+            None,
+        )
+        movies = await fetch_upcoming_movies(limit=6)
+        if not movies:
+            await _safe_edit(
+                query.edit_message_text,
+                "Aucun film anime trouvé pour le moment.",
+                build_studio_category_keyboard(),
+            )
+            return
+
+        context.bot_data[_PENDING_MOVIES_KEY] = movies
+        rows = []
+        for idx, mv in enumerate(movies[:6]):
+            tag = "OFF" if mv.is_official else "LEAK"
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"🎬 [{tag}] {mv.title[:34]}",
+                        callback_data=f"s:filmok:{idx}",
+                    )
+                ]
+            )
+        rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+        await _safe_edit(
+            query.edit_message_text,
+            "📢 <b>Annonce Film (2 slides : Affiche + Date)</b>\nChoisis le film à générer :",
+            InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if data.startswith("s:filmok:"):
+        raw_idx = data.split(":")[-1]
+        movies_obj = context.bot_data.get(_PENDING_MOVIES_KEY)
+        if not raw_idx.isdigit() or not isinstance(movies_obj, list):
+            await query.answer("Session expirée, relance 📢 Annonce Film.", show_alert=True)
+            return
+        idx = int(raw_idx)
+        if idx >= len(movies_obj) or not isinstance(movies_obj[idx], MovieAnnouncement):
+            await query.answer("Film introuvable.", show_alert=True)
+            return
+        movie = movies_obj[idx]
+        service = context.bot_data.get(SERVICE_KEY)
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return
+
+        await query.answer("Génération des 2 slides Film...")
+        await _safe_edit(
+            query.edit_message_text,
+            f"📢 Génération de l'annonce <b>{html.escape(movie.title)}</b> (2 slides 1080×1920)...",
+            None,
+        )
+        movie = await download_movie_images(movie)
+        ai_gen = context.bot_data.get(AI_GENERATOR_KEY)
+        if isinstance(ai_gen, GeminiCarouselGenerator) and movie.description:
+            try:
+                resp = await ai_gen._post_json(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{ai_gen._text_model}:generateContent",
+                    {
+                        "contents": [
+                            {
+                                "parts": [
+                                    {
+                                        "text": (
+                                            "Traduis et résume en français ce synopsis de film anime en 2 phrases "
+                                            "percutantes (max 190 caractères, texte brut sans HTML) :\n"
+                                            f"{movie.description}"
+                                        )
+                                    }
+                                ]
+                            }
+                        ]
+                    },
+                    timeout=20.0,
+                )
+                fr_desc = str(resp["candidates"][0]["content"]["parts"][0]["text"]).strip()
+                if fr_desc:
+                    movie = MovieAnnouncement(
+                        title=movie.title,
+                        description=fr_desc[:220],
+                        release_date=movie.release_date,
+                        release_year=movie.release_year,
+                        is_official=movie.is_official,
+                        studio=movie.studio,
+                        has_trailer=movie.has_trailer,
+                        image_url=movie.image_url,
+                        date_cover_url=movie.date_cover_url,
+                        source_url=movie.source_url,
+                        image_bytes=movie.image_bytes,
+                        date_cover_bytes=movie.date_cover_bytes,
+                    )
+            except (AIGenerationError, KeyError, IndexError, TypeError):
+                pass
+        settings = context.bot_data.get(SETTINGS_KEY)
+        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
+        p1, p2 = MovieSlideRenderer(media_dir=media_dir).render_movie_pair_to_files(movie)
+
+        prev = service.list_slides(category=Category.ACTUS, active_only=False)
+        service.create_slide(
+            category=Category.ACTUS,
+            title=f"Annonce Film : {movie.title} (1/2)",
+            description=movie.description or "Nouvelle annonce film anime !",
+            media_url=p1,
+            action_url=movie.source_url,
+            action_label="Fiche AniList" if movie.source_url else None,
+        )
+        service.create_slide(
+            category=Category.ACTUS,
+            title=f"Date de sortie : {movie.title} (2/2)",
+            description=movie.description or "Retrouve la date et les infos du film.",
+            media_url=p2,
+            action_url=movie.source_url,
+            action_label="Fiche AniList" if movie.source_url else None,
+        )
+        for old in prev:
+            if old.id is not None:
+                service.delete_slide(old.id)
+
+        await _safe_edit(
+            query.edit_message_text,
+            f"✅ <b>2 slides Annonce Film</b> prêtes pour <b>{html.escape(movie.title)}</b> !",
+            build_studio_actions_keyboard(Category.ACTUS),
+        )
+        await send_carousel(update, context, category=Category.ACTUS, start_index=0)
         return
 
     if data == "s:month":
