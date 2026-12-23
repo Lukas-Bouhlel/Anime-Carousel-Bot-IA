@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import subprocess
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 
 class MediaHostError(RuntimeError):
@@ -92,8 +92,11 @@ class GitHubPagesHost:
 
         urls: list[str] = []
         for idx, src in enumerate(sources, start=1):
-            filename = f"slide_{idx}.png"
-            shutil.copy2(src, target_dir / filename)
+            # TikTok Photo Carousel API accepts JPEG/WebP only (PNG fails file_format_check_failed)
+            filename = f"slide_{idx}.jpg"
+            dest = target_dir / filename
+            with Image.open(src) as img:
+                img.convert("RGB").save(dest, format="JPEG", quality=92, optimize=True)
             urls.append(f"{self._base_url}/slides/{batch_id}/{filename}")
 
         await asyncio.to_thread(self._git_publish, rel_dir, batch_id)
