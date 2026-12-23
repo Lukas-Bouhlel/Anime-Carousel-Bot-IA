@@ -1,4 +1,4 @@
-"""Modern 1080x1920 vertical renderer for monthly anime releases (6 cards per slide)."""
+"""Modern 3-column edge-to-edge anime releases renderer (1080x1920, 6 rows/slide)."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
 from bot.services.monthly_releases import ReleaseEntry
-from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH, _load_font
+from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH
 
 _FR_MONTHS: Final[dict[int, str]] = {
     1: "JANVIER",
@@ -30,40 +30,81 @@ _FR_MONTHS: Final[dict[int, str]] = {
 }
 
 _FR_MONTH_SHORT: Final[dict[int, str]] = {
-    1: "JAN",
-    2: "FÉV",
-    3: "MAR",
-    4: "AVR",
+    1: "JANV.",
+    2: "FÉVR.",
+    3: "MARS",
+    4: "AVR.",
     5: "MAI",
     6: "JUIN",
-    7: "JUIL",
-    8: "AOÛ",
-    9: "SEP",
-    10: "OCT",
-    11: "NOV",
-    12: "DÉC",
+    7: "JUIL.",
+    8: "AOÛT",
+    9: "SEPT.",
+    10: "OCT.",
+    11: "NOV.",
+    12: "DÉC.",
 }
 
-_BG_TOP: Final[tuple[int, int, int]] = (12, 16, 28)
-_BG_BOTTOM: Final[tuple[int, int, int]] = (18, 12, 34)
 _ACCENT_CYAN: Final[tuple[int, int, int]] = (56, 189, 248)
 _ACCENT_AMBER: Final[tuple[int, int, int]] = (251, 191, 36)
-_CARD_BG: Final[tuple[int, int, int, int]] = (20, 26, 44, 245)
+_ACCENT_GREEN: Final[tuple[int, int, int]] = (52, 211, 153)
 
 
-def _create_backdrop() -> Image.Image:
-    bg = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), _BG_TOP)
-    draw = ImageDraw.Draw(bg)
-    for y in range(SLIDE_HEIGHT):
-        t = y / SLIDE_HEIGHT
-        r = int(_BG_TOP[0] + (_BG_BOTTOM[0] - _BG_TOP[0]) * t)
-        g = int(_BG_TOP[1] + (_BG_BOTTOM[1] - _BG_TOP[1]) * t)
-        b = int(_BG_TOP[2] + (_BG_BOTTOM[2] - _BG_TOP[2]) * t)
-        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b))
-    return bg.convert("RGBA")
+def _load_styled_font(
+    size: int,
+    style: str,
+    fonts_dir: Path | None = None,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load anime/manga-inspired bold condensed or slanted display fonts."""
+    candidates: list[Path] = []
+    if fonts_dir is not None and fonts_dir.is_dir():
+        candidates.extend(sorted(fonts_dir.glob("*.ttf")))
+
+    if style == "title":
+        names = ["impact.ttf", "seguibl.ttf", "ariblk.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+    elif style == "date":
+        names = ["seguibli.ttf", "arialbi.ttf", "impact.ttf", "ariblk.ttf", "DejaVuSans-Bold.ttf"]
+    elif style == "badge":
+        names = ["ariblk.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+    else:
+        names = ["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"]
+
+    for name in names:
+        candidates.append(Path("C:/Windows/Fonts") / name)
+        candidates.append(Path("/usr/share/fonts/truetype/dejavu") / name)
+
+    for path in candidates:
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
 
 
-def _render_card_artwork(image_bytes: bytes | None, width: int, height: int) -> Image.Image | None:
+def _extract_dominant_tint(image_bytes: bytes | None, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Compute a rich darkened atmospheric tint from the anime artwork."""
+    if not image_bytes:
+        return fallback
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((48, 48))
+            mean = ImageStat.Stat(rgb).mean
+            # Keep hue vivid while dark enough for white manga typography
+            r = max(14, min(72, int(mean[0] * 0.42)))
+            g = max(16, min(68, int(mean[1] * 0.40)))
+            b = max(24, min(88, int(mean[2] * 0.48)))
+            return (r, g, b)
+    except OSError:
+        return fallback
+
+
+def _render_feathered_center_art(
+    image_bytes: bytes | None,
+    width: int,
+    height: int,
+) -> Image.Image | None:
+    """Fit anime artwork into the center column and feather BOTH edges smoothly."""
     if not image_bytes:
         return None
     try:
@@ -72,122 +113,128 @@ def _render_card_artwork(image_bytes: bytes | None, width: int, height: int) -> 
                 raw.convert("RGB"),
                 (width, height),
                 method=Image.Resampling.LANCZOS,
-                centering=(0.5, 0.25),
+                centering=(0.5, 0.22),
             ).convert("RGBA")
     except OSError:
         return None
 
-    # Smooth left-to-right fade so art blends seamlessly into dark card
-    mask = Image.new("L", (width, height), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    for x in range(width):
-        t = x / max(1, width - 1)
-        alpha = int(235 * (t**0.85))
-        mask_draw.line([(x, 0), (x, height)], fill=alpha)
+    mask = Image.new("L", (width, height), 255)
+    mdraw = ImageDraw.Draw(mask)
+    feather = int(width * 0.24)
+    for x in range(feather):
+        alpha = int(255 * ((x / max(1, feather)) ** 1.35))
+        mdraw.line([(x, 0), (x, height)], fill=alpha)
+        mdraw.line([(width - 1 - x, 0), (width - 1 - x, height)], fill=alpha)
     fitted.putalpha(mask)
     return fitted
 
 
-def _draw_release_card(
+def _draw_shadow_text(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: tuple[int, int, int, int] = (255, 255, 255, 255),
+    anchor: str | None = None,
+) -> None:
+    x, y = xy
+    shadow_xy = (x + 3, y + 3)
+    draw.text(shadow_xy, text, font=font, fill=(0, 0, 0, 200), anchor=anchor)
+    draw.text(xy, text, font=font, fill=fill, anchor=anchor)
+
+
+def _draw_banner_row(
     canvas: Image.Image,
     entry: ReleaseEntry,
     *,
-    x: int,
     y: int,
-    width: int,
     height: int,
     title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    sub_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     badge_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    day_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    meta_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    date_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    note_font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
 ) -> None:
-    card = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    cdraw = ImageDraw.Draw(card)
+    """Render one edge-to-edge 3-column banner: [Title | Clear Anime Art | Date]."""
+    fallback_tint = (20, 26, 46) if entry.is_official else (44, 30, 14)
+    tint = _extract_dominant_tint(entry.image_bytes, fallback_tint)
 
-    border_col = (*_ACCENT_CYAN, 120) if entry.is_official else (*_ACCENT_AMBER, 160)
-    cdraw.rounded_rectangle(
-        [0, 0, width - 1, height - 1],
-        radius=24,
-        fill=_CARD_BG,
-        outline=border_col,
-        width=2,
-    )
+    banner = Image.new("RGBA", (SLIDE_WIDTH, height), (*tint, 255))
+    bdraw = ImageDraw.Draw(banner)
 
-    # Rounded clipping mask for the artwork on the right side
-    art_w = int(width * 0.54)
-    art = _render_card_artwork(entry.image_bytes, art_w, height)
-    if art is not None:
-        clip = Image.new("L", (width, height), 0)
-        ImageDraw.Draw(clip).rounded_rectangle([0, 0, width - 1, height - 1], radius=24, fill=255)
-        art_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-        art_layer.paste(art, (width - art_w, 0), art)
-        art_layer.putalpha(
-            Image.composite(
-                art_layer.getchannel("A"),
-                Image.new("L", (width, height), 0),
-                clip,
-            )
+    # Subtle vertical sheen across the dark panel
+    for row_y in range(height):
+        shift = int(10 * (1 - abs((row_y / max(1, height - 1)) - 0.5) * 2))
+        bdraw.line(
+            [(0, row_y), (SLIDE_WIDTH, row_y)],
+            fill=(min(255, tint[0] + shift), min(255, tint[1] + shift), min(255, tint[2] + shift), 255),
         )
-        card = Image.alpha_composite(card, art_layer)
-        cdraw = ImageDraw.Draw(card)
 
-    # Subtle right dark panel for crisp date legibility
-    date_w = 158
-    cdraw.rounded_rectangle(
-        [width - date_w - 14, 14, width - 14, height - 14],
-        radius=18,
-        fill=(10, 14, 24, 210),
-        outline=(255, 255, 255, 45),
-        width=1,
-    )
+    # CENTER COLUMN: completely unobstructed, bright anime artwork
+    art_w = 450
+    art_x = 305
+    art = _render_feathered_center_art(entry.image_bytes, art_w, height)
+    if art is not None:
+        banner.alpha_composite(art, dest=(art_x, 0))
+    bdraw = ImageDraw.Draw(banner)
 
-    # Left vertical accent bar
-    bar_col = (*_ACCENT_CYAN, 255) if entry.is_official else (*_ACCENT_AMBER, 255)
-    cdraw.rounded_rectangle([14, 28, 22, height - 28], radius=4, fill=bar_col)
+    # Crisp thin top/bottom separator line
+    bdraw.line([(0, height - 2), (SLIDE_WIDTH, height - 2)], fill=(255, 255, 255, 40), width=2)
 
-    # Title (max 2 lines)
-    text_x = 40
-    lines = textwrap.wrap(entry.title.strip(), width=26)[:2]
-    ty = 34 if len(lines) == 2 else 54
-    for line in lines:
-        cdraw.text((text_x, ty), line, font=title_font, fill=(255, 255, 255, 255))
-        bbox = cdraw.textbbox((0, 0), line, font=title_font)
-        ty += max(0, int(bbox[3] - bbox[1])) + 8
+    # LEFT COLUMN (x: 34..325): Manga/anime display title + season + pill
+    left_x = 34
+    upper_title = entry.title.strip().upper()
+    title_lines = textwrap.wrap(upper_title, width=14)[:3]
+    if len(title_lines) == 3 and len(upper_title) > 42:
+        title_lines[-1] = title_lines[-1].rstrip(".,;: ") + "…"
 
-    # Season badge + Official/Leak pill
-    badge_y = height - 62
-    season_text = entry.season_label.upper()
-    sbox = cdraw.textbbox((0, 0), season_text, font=badge_font)
-    sw = int(sbox[2] - sbox[0]) + 28
-    cdraw.rounded_rectangle([text_x, badge_y, text_x + sw, badge_y + 38], radius=12, fill=(*_ACCENT_CYAN, 235))
-    cdraw.text((text_x + 14, badge_y + 7), season_text, font=badge_font, fill=(10, 14, 24, 255))
+    total_title_h = len(title_lines) * 44
+    ty = max(24, (height - total_title_h - 62) // 2)
+    for line in title_lines:
+        _draw_shadow_text(bdraw, (left_x, ty), line, font=title_font)
+        ty += 44
 
-    status_text = "OFFICIEL" if entry.is_official else "LEAK"
-    status_bg = (34, 197, 94, 235) if entry.is_official else (*_ACCENT_AMBER, 240)
-    st_x = text_x + sw + 12
-    st_box = cdraw.textbbox((0, 0), status_text, font=badge_font)
-    st_w = int(st_box[2] - st_box[0]) + 26
-    cdraw.rounded_rectangle([st_x, badge_y, st_x + st_w, badge_y + 38], radius=12, fill=status_bg)
-    cdraw.text((st_x + 13, badge_y + 7), status_text, font=badge_font, fill=(10, 14, 24, 255))
+    # Season subtitle + compact status pill
+    sub_y = min(height - 54, ty + 8)
+    _draw_shadow_text(bdraw, (left_x, sub_y), entry.season_label.capitalize(), font=sub_font, fill=(235, 240, 252, 255))
 
-    # Right-side date block
-    dx_center = width - date_w // 2 - 14
+    pill_text = "OFFICIEL" if entry.is_official else "LEAK"
+    pill_color = (*_ACCENT_GREEN, 245) if entry.is_official else (*_ACCENT_AMBER, 245)
+    pbox = bdraw.textbbox((0, 0), pill_text, font=badge_font)
+    pw = int(pbox[2] - pbox[0]) + 18
+    sub_box = bdraw.textbbox((0, 0), entry.season_label.capitalize(), font=sub_font)
+    pill_x = left_x + int(sub_box[2] - sub_box[0]) + 14
+    bdraw.rounded_rectangle([pill_x, sub_y + 1, pill_x + pw, sub_y + 27], radius=8, fill=pill_color)
+    bdraw.text((pill_x + 9, sub_y + 4), pill_text, font=badge_font, fill=(10, 14, 22, 255))
+
+    # RIGHT COLUMN (center x: 910): HUGE slanted date + status note
+    right_cx = 905
     if entry.release_date is not None:
         day_str = f"{entry.release_date.day:02d}"
-        month_str = _FR_MONTH_SHORT.get(entry.release_date.month, "")
-        year_str = str(entry.release_date.year)
-        cdraw.text((dx_center, 44), day_str, font=day_font, fill=(255, 255, 255, 255), anchor="mt")
-        cdraw.text((dx_center, 118), month_str, font=meta_font, fill=(*_ACCENT_CYAN, 255), anchor="mt")
-        cdraw.text((dx_center, 152), year_str, font=meta_font, fill=(205, 213, 228, 255), anchor="mt")
+        mon_str = _FR_MONTH_SHORT.get(entry.release_date.month, "")
+        date_text = f"{day_str} {mon_str}"
+        date_color = (255, 255, 255, 255) if entry.is_official else (*_ACCENT_AMBER, 255)
+        note_text = "Sortie officielle" if entry.is_official else "Leak à confirmer"
     else:
-        cdraw.text((dx_center, 82), "À", font=meta_font, fill=(*_ACCENT_AMBER, 255), anchor="mt")
-        cdraw.text((dx_center, 118), "VENIR", font=meta_font, fill=(*_ACCENT_AMBER, 255), anchor="mt")
+        date_text = "À VENIR"
+        date_color = (*_ACCENT_AMBER, 255)
+        note_text = "Date non confirmée"
 
-    canvas.alpha_composite(card, dest=(x, y))
+    _draw_shadow_text(bdraw, (right_cx, height // 2 - 22), date_text, font=date_font, fill=date_color, anchor="mm")
+    _draw_shadow_text(
+        bdraw,
+        (right_cx, height // 2 + 34),
+        note_text,
+        font=note_font,
+        fill=(220, 228, 245, 255),
+        anchor="mm",
+    )
+
+    canvas.alpha_composite(banner, dest=(0, y))
 
 
 class MonthlySlideRenderer:
-    """Renders sleek 1080x1920 PNG slides containing up to 6 anime releases per page."""
+    """Renders edge-to-edge 3-column 1080x1920 PNG slides (6 anime banners/page)."""
 
     def __init__(
         self,
@@ -209,65 +256,60 @@ class MonthlySlideRenderer:
         page_index: int,
         total_pages: int,
     ) -> bytes:
-        """Render one page of up to 6 anime release rows as PNG bytes."""
-        canvas = _create_backdrop()
+        """Render one page of up to 6 edge-to-edge anime banners as PNG bytes."""
+        canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 10, 18, 255))
         draw = ImageDraw.Draw(canvas)
 
-        kicker_font = _load_font(28, bold=True, fonts_dir=self._fonts_dir)
-        header_font = _load_font(62, bold=True, fonts_dir=self._fonts_dir)
-        pill_font = _load_font(32, bold=True, fonts_dir=self._fonts_dir)
-        title_font = _load_font(36, bold=True, fonts_dir=self._fonts_dir)
-        badge_font = _load_font(21, bold=True, fonts_dir=self._fonts_dir)
-        day_font = _load_font(56, bold=True, fonts_dir=self._fonts_dir)
-        meta_font = _load_font(26, bold=True, fonts_dir=self._fonts_dir)
-        footer_font = _load_font(26, bold=False, fonts_dir=self._fonts_dir)
+        kicker_font = _load_styled_font(26, "badge", self._fonts_dir)
+        header_font = _load_styled_font(66, "date", self._fonts_dir)
+        pill_font = _load_styled_font(32, "date", self._fonts_dir)
+        title_font = _load_styled_font(40, "title", self._fonts_dir)
+        sub_font = _load_styled_font(24, "sub", self._fonts_dir)
+        badge_font = _load_styled_font(17, "badge", self._fonts_dir)
+        date_font = _load_styled_font(56, "date", self._fonts_dir)
+        note_font = _load_styled_font(23, "sub", self._fonts_dir)
+        footer_font = _load_styled_font(24, "sub", self._fonts_dir)
 
-        margin_x = 46
-        # Header
-        draw.text((margin_x, 56), "ACTUS & SORTIES ANIME", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
+        # Compact sleek header
+        _draw_shadow_text(draw, (38, 46), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
         month_title = f"{_FR_MONTHS.get(month, str(month))} {year}"
-        draw.text((margin_x, 92), month_title, font=header_font, fill=(255, 255, 255, 255))
+        _draw_shadow_text(draw, (38, 78), month_title, font=header_font)
 
         page_label = f"{page_index}/{total_pages}"
         pbox = draw.textbbox((0, 0), page_label, font=pill_font)
-        pw = int(pbox[2] - pbox[0]) + 44
-        px2 = SLIDE_WIDTH - margin_x
+        pw = int(pbox[2] - pbox[0]) + 42
         draw.rounded_rectangle(
-            [px2 - pw, 86, px2, 146],
-            radius=22,
-            fill=(24, 32, 54, 240),
-            outline=(*_ACCENT_CYAN, 180),
+            [SLIDE_WIDTH - 38 - pw, 88, SLIDE_WIDTH - 38, 148],
+            radius=18,
+            fill=(20, 26, 46, 255),
+            outline=(*_ACCENT_CYAN, 200),
             width=2,
         )
-        draw.text((px2 - pw // 2, 100), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mt")
+        draw.text((SLIDE_WIDTH - 38 - pw // 2, 118), page_label, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
 
-        # 6 stacked cards
-        card_w = SLIDE_WIDTH - margin_x * 2
-        card_h = 228
-        gap_y = 22
-        start_y = 198
+        # 6 full-width edge-to-edge banners
+        start_y = 186
+        banner_h = 266
         for idx, entry in enumerate(entries[:6]):
-            cy = start_y + idx * (card_h + gap_y)
-            _draw_release_card(
+            _draw_banner_row(
                 canvas,
                 entry,
-                x=margin_x,
-                y=cy,
-                width=card_w,
-                height=card_h,
+                y=start_y + idx * banner_h,
+                height=banner_h,
                 title_font=title_font,
+                sub_font=sub_font,
                 badge_font=badge_font,
-                day_font=day_font,
-                meta_font=meta_font,
+                date_font=date_font,
+                note_font=note_font,
             )
 
-        # Footer
+        # Clean bottom footer
         draw.text(
-            (SLIDE_WIDTH // 2, 1790),
-            f"{self._handle}  •  Swipe pour la suite →",
+            (SLIDE_WIDTH // 2, 1844),
+            f"{self._handle}  •  SWIPE →",
             font=footer_font,
-            fill=(190, 200, 222, 230),
-            anchor="mt",
+            fill=(195, 205, 225, 235),
+            anchor="mm",
         )
 
         buf = io.BytesIO()
