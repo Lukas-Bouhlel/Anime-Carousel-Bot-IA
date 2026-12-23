@@ -271,6 +271,94 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
     return work_urls, work_titles
 
 
+_BLOCKED_PORTRAIT_HOSTS: Final[tuple[str, ...]] = ("fbsbx.com", "facebook.com", "instagram.com")
+
+
+def _search_hd_portrait_urls(person_name: str, max_results: int = 6) -> list[str]:
+    """Search the web for a high-resolution real portrait photo (skips blocked hosts & SVGs)."""
+    try:
+        from ddgs import DDGS  # type: ignore[import-not-found]
+    except ImportError:
+        return []
+    try:
+        results = list(DDGS().images(f"{person_name} japanese photo portrait", max_results=max_results))
+    except Exception as exc:
+        logger.debug("HD portrait search failed for %r: %s", person_name, exc)
+        return []
+
+    urls: list[str] = []
+    for entry in results:
+        if not isinstance(entry, dict):
+            continue
+        raw = entry.get("image")
+        if not isinstance(raw, str) or not raw.startswith(("http://", "https://")):
+            continue
+        lowered = raw.lower()
+        if ".svg" in lowered or any(h in lowered for h in _BLOCKED_PORTRAIT_HOSTS):
+            continue
+        w = entry.get("width")
+        h = entry.get("height")
+        if isinstance(w, int) and isinstance(h, int) and (w < 450 or h < 400):
+            continue
+        urls.append(raw.strip())
+    return urls
+
+
+async def _pick_highest_res_portrait(
+    person_name: str,
+    anilist_bytes: bytes | None,
+    client: httpx.AsyncClient,
+) -> bytes | None:
+    """Compare AniList Staff portrait with Wikipedia/web HD photos and keep the sharpest real photo."""
+    def _pixel_score(raw: bytes) -> tuple[int, int]:
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                w, h = im.size
+                # Prefer portrait/square photos with higher real pixel resolution
+                bonus = 1 if h >= w * 0.75 else 0
+                return (bonus, w * h)
+        except OSError:
+            return (0, 0)
+
+    best_bytes = anilist_bytes
+    best_score = _pixel_score(anilist_bytes) if anilist_bytes else (0, 0)
+
+    # Skip extra web requests if AniList already gave a genuinely HD portrait (>= 800x800)
+    if best_score[1] >= 640_000:
+        return best_bytes
+
+    candidates: list[str] = []
+    # 1. Wikipedia REST originalimage (fast, clean, never hallucinated)
+    try:
+        wiki_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{person_name.strip().replace(' ', '_')}"
+        wr = await client.get(
+            wiki_url,
+            headers={"User-Agent": "AnimeCarouselBotIA/1.0"},
+            timeout=10.0,
+        )
+        if wr.status_code == 200:
+            orig = wr.json().get("originalimage") or {}
+            src = str(orig.get("source") or "").strip()
+            if src.startswith("https://") and ".svg" not in src.lower() and "signature" not in src.lower():
+                candidates.append(src)
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    # 2. High-res web portrait search via ddgs
+    web_urls = await asyncio.to_thread(_search_hd_portrait_urls, person_name, 5)
+    candidates.extend(web_urls[:3])
+
+    for url in candidates:
+        raw = await _download_bytes(client, url)
+        if not raw:
+            continue
+        score = _pixel_score(raw)
+        if score[1] > best_score[1] and score[1] >= 120_000:
+            best_bytes = raw
+            best_score = score
+    return best_bytes
+
+
 async def fetch_staff_tribute_assets(
     person_name: str,
     *,
@@ -316,6 +404,8 @@ async def fetch_staff_tribute_assets(
         results = await asyncio.gather(portrait_task, *work_tasks)
 
     portrait_bytes = results[0] if isinstance(results[0], bytes) else None
+    async with httpx.AsyncClient(follow_redirects=True) as hd_client:
+        portrait_bytes = await _pick_highest_res_portrait(person_name, portrait_bytes, hd_client)
     work_bytes = tuple(b for b in results[1:] if isinstance(b, bytes))
     return portrait_bytes, birth_year, death_date, work_bytes, tuple(work_titles)
 
@@ -475,6 +565,7 @@ async def fetch_period_tributes(
             w_tasks = [_download_bytes(dl_client, u) for u in work_urls]
             dl_res = await asyncio.gather(p_task, *w_tasks)
             p_bytes = dl_res[0] if isinstance(dl_res[0], bytes) else None
+            p_bytes = await _pick_highest_res_portrait(full_name, p_bytes, dl_client)
             w_bytes = tuple(b for b in dl_res[1:] if isinstance(b, bytes))
 
             summary = (
@@ -596,17 +687,56 @@ class TributeSlideRenderer:
         if image_bytes:
             try:
                 with Image.open(io.BytesIO(image_bytes)) as raw:
+                    orig_w, _orig_h = raw.size
                     gray = ImageOps.grayscale(raw.convert("RGB"))
-                    gray = ImageEnhance.Contrast(gray).enhance(1.16)
+                    gray = ImageEnhance.Contrast(gray).enhance(1.18)
+                    gray = ImageEnhance.Sharpness(gray).enhance(1.38)
                     bw = gray.convert("RGB")
-                    # Fill the ENTIRE 1080x1920 canvas so the portrait dominates the poster
-                    portrait = ImageOps.fit(
-                        bw,
-                        (SLIDE_WIDTH, SLIDE_HEIGHT),
-                        method=Image.Resampling.LANCZOS,
-                        centering=(0.5, 0.16),
-                    ).filter(ImageFilter.UnsharpMask(radius=1.0, percent=125, threshold=2))
-                    canvas = portrait.convert("RGBA")
+
+                    if orig_w >= 520:
+                        # True HD portrait: crisp full-frame 1080x1920!
+                        portrait = ImageOps.fit(
+                            bw,
+                            (SLIDE_WIDTH, SLIDE_HEIGHT),
+                            method=Image.Resampling.LANCZOS,
+                            centering=(0.5, 0.16),
+                        ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=138, threshold=2))
+                        canvas = portrait.convert("RGBA")
+                    else:
+                        # Small archival photo (< 520px): soft blurred B&W backdrop + crisp bounded portrait
+                        # (avoids blurry 4x–5x stretching while keeping the portrait commanding & ultra-sharp)
+                        ambient = ImageOps.fit(
+                            bw,
+                            (SLIDE_WIDTH, SLIDE_HEIGHT),
+                            method=Image.Resampling.BILINEAR,
+                            centering=(0.5, 0.25),
+                        ).filter(ImageFilter.GaussianBlur(radius=34))
+                        canvas = Image.alpha_composite(
+                            ambient.convert("RGBA"),
+                            Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 8, 10, 145)),
+                        )
+                        target_w = min(SLIDE_WIDTH, max(680, orig_w * 3))
+                        target_h = 1120
+                        sharp_hero = ImageOps.fit(
+                            bw,
+                            (target_w, target_h),
+                            method=Image.Resampling.LANCZOS,
+                            centering=(0.5, 0.18),
+                        ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=145, threshold=2))
+                        # Feather side & bottom edges softly into the ambient backdrop
+                        hmask = Image.new("L", (target_w, target_h), 255)
+                        hmd = ImageDraw.Draw(hmask)
+                        edge = 110
+                        for x in range(edge):
+                            a = int(255 * ((x / edge) ** 1.3))
+                            hmd.line([(x, 0), (x, target_h)], fill=a)
+                            hmd.line([(target_w - 1 - x, 0), (target_w - 1 - x, target_h)], fill=a)
+                        for y_i in range(280):
+                            a = int(255 * ((y_i / 280) ** 1.4))
+                            hmd.line([(0, target_h - 1 - y_i), (target_w, target_h - 1 - y_i)], fill=min(a, 255))
+                        sh_rgba = sharp_hero.convert("RGBA")
+                        sh_rgba.putalpha(Image.composite(sh_rgba.getchannel("A"), Image.new("L", (target_w, target_h), 0), hmask))
+                        canvas.alpha_composite(sh_rgba, dest=((SLIDE_WIDTH - target_w) // 2, 120))
             except OSError:
                 pass
 
