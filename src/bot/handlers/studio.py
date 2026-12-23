@@ -437,7 +437,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         img_model = settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image"
         for cand in chosen:
             final_portrait = cand.image_bytes
-            if final_portrait and gemini_key:
+            if final_portrait:
                 final_portrait = await restore_portrait_with_ai(
                     final_portrait,
                     api_key=gemini_key,
@@ -523,11 +523,17 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
         tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
         raw_portrait = portrait_bytes or cand.image_bytes
-        if raw_portrait and isinstance(settings, Settings) and settings.gemini_api_key:
+        if raw_portrait:
+            gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
+            img_model = (
+                settings.gemini_image_model
+                if isinstance(settings, Settings)
+                else "gemini-3.1-flash-image"
+            )
             raw_portrait = await restore_portrait_with_ai(
                 raw_portrait,
-                api_key=settings.gemini_api_key,
-                model=settings.gemini_image_model,
+                api_key=gemini_key,
+                model=img_model,
             )
         png_path = tribute_renderer.render_to_file(
             person_name=cand.person_name,

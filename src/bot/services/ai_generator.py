@@ -16,6 +16,7 @@ import httpx
 from bot.models.slide import Category, Slide
 from bot.services.anime_sources import AniListClient, AnimeSourceError, RawAnimeItem, fetch_raw_items
 from bot.services.carousel_service import CarouselService
+from bot.services.image_enhancer import enhance_image_bytes
 from bot.services.slide_renderer import SlideRenderer, SlideRenderInput
 
 logger = logging.getLogger(__name__)
@@ -348,6 +349,7 @@ async def enrich_and_store_from_sources(
     created: list[Slide] = []
     for idx, (_item, image_bytes, mime_type, enriched) in enumerate(prepared, start=1):
         if renderer is not None:
+            hd_bytes, _ = await enhance_image_bytes(image_bytes, mode="anime", min_width=1080)
             media_path = renderer.render_to_file(
                 SlideRenderInput(
                     category=category,
@@ -357,7 +359,7 @@ async def enrich_and_store_from_sources(
                     total=total,
                     key_points=enriched.key_points,
                     credit=enriched.credit,
-                    image_bytes=image_bytes,
+                    image_bytes=hd_bytes,
                 )
             )
         else:

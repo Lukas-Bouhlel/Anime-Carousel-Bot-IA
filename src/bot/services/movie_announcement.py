@@ -15,7 +15,8 @@ from typing import Any, Final
 import httpx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
-from bot.services.anime_sources import ANILIST_GRAPHQL_URL, MAX_IMAGE_BYTES
+from bot.services.anime_sources import ANILIST_GRAPHQL_URL, MAX_IMAGE_BYTES, fetch_kitsu_poster_url
+from bot.services.image_enhancer import enhance_image_bytes
 from bot.services.slide_renderer import (
     SLIDE_HEIGHT,
     SLIDE_WIDTH,
@@ -197,7 +198,7 @@ async def fetch_upcoming_movies(
 
 
 async def download_movie_images(movie: MovieAnnouncement) -> MovieAnnouncement:
-    """Download cover & date-slide artwork bytes safely."""
+    """Download cover & date-slide artwork bytes, keeping clean AniList art + Real-ESRGAN upscale."""
     img_bytes: bytes | None = None
     date_bytes: bytes | None = None
     async with httpx.AsyncClient(follow_redirects=True) as client:
@@ -208,6 +209,21 @@ async def download_movie_images(movie: MovieAnnouncement) -> MovieAnnouncement:
                     img_bytes = r.content
             except httpx.HTTPError:
                 pass
+        # Only fall back to Kitsu movie poster when AniList cover is missing
+        # (Kitsu movie posters often bake large Japanese title logos across the top edge).
+        if not img_bytes:
+            kitsu_url = await fetch_kitsu_poster_url(
+                movie.title,
+                year=movie.release_year,
+                http_client=client,
+            )
+            if kitsu_url:
+                try:
+                    rk = await client.get(kitsu_url, timeout=15.0)
+                    if rk.status_code == 200 and len(rk.content) <= MAX_IMAGE_BYTES:
+                        img_bytes = rk.content
+                except httpx.HTTPError:
+                    pass
         if movie.date_cover_url and movie.date_cover_url != movie.image_url:
             try:
                 r2 = await client.get(movie.date_cover_url, timeout=15.0)
@@ -215,6 +231,11 @@ async def download_movie_images(movie: MovieAnnouncement) -> MovieAnnouncement:
                     date_bytes = r2.content
             except httpx.HTTPError:
                 pass
+
+    if img_bytes:
+        img_bytes, _ = await enhance_image_bytes(img_bytes, mode="anime", min_width=1080)
+    if date_bytes:
+        date_bytes, _ = await enhance_image_bytes(date_bytes, mode="anime", min_width=1080)
     return MovieAnnouncement(
         title=movie.title,
         description=movie.description,
@@ -250,9 +271,9 @@ def _full_bleed_bg(image_bytes: bytes | None, *, dark_overlay: int) -> Image.Ima
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.25),
                 )
-                fitted = ImageEnhance.Color(fitted).enhance(1.14)
-                fitted = ImageEnhance.Contrast(fitted).enhance(1.08)
-                fitted = fitted.filter(ImageFilter.UnsharpMask(radius=1.1, percent=130, threshold=2))
+                fitted = ImageEnhance.Color(fitted).enhance(1.12)
+                fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
+                fitted = fitted.filter(ImageFilter.UnsharpMask(radius=0.8, percent=70, threshold=2))
                 canvas = fitted.convert("RGBA")
         except OSError:
             pass
@@ -260,7 +281,7 @@ def _full_bleed_bg(image_bytes: bytes | None, *, dark_overlay: int) -> Image.Ima
     if dark_overlay > 0:
         wash = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (*_BG_OBSIDIAN, dark_overlay))
         canvas = Image.alpha_composite(canvas, wash)
-    return Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=31, intensity=12))
+    return Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=31, intensity=6))
 
 
 class MovieSlideRenderer:

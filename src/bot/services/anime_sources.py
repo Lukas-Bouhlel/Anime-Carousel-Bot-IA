@@ -121,11 +121,22 @@ class RawAnimeItem:
     main_character_name: str | None = None
 
 
+_TMDB_SIZE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(https://image\.tmdb\.org/t/p/)w\d+(/)",
+    re.IGNORECASE,
+)
+
+
+def upgrade_tmdb_url(url: str) -> str:
+    """Rewrite resized TMDB URLs (e.g. `/w500/`) to full-resolution `/original/`."""
+    return _TMDB_SIZE_RE.sub(r"\1original\2", url)
+
+
 def _dedupe_urls(urls: list[str]) -> tuple[str, ...]:
     seen: set[str] = set()
     ordered: list[str] = []
     for url in urls:
-        cleaned = url.strip()
+        cleaned = upgrade_tmdb_url(url.strip())
         if cleaned and cleaned.startswith(("http://", "https://")) and cleaned not in seen:
             seen.add(cleaned)
             ordered.append(cleaned)
@@ -206,8 +217,13 @@ def score_image_quality(width: int, height: int) -> float:
     else:
         aspect_score = max(0.0, 10.0 - (ratio - 1.1) * 15.0)
 
-    # Penalize low-res thumbnails so they never beat crisp HD banners
-    penalty = 90.0 if (width < 400 or height < 350) else 0.0
+    # Penalize low-res thumbnails (460px AniList covers lose clarity in full-screen 1080x1920)
+    if width < 400 or height < 350:
+        penalty = 90.0
+    elif width < 650:
+        penalty = 20.0
+    else:
+        penalty = 0.0
     return res_score + aspect_score - penalty
 
 
@@ -363,17 +379,77 @@ def build_key_visual_query(item: RawAnimeItem) -> str:
     return f"{item.title} key visual anime official"
 
 
+async def fetch_kitsu_poster_url(
+    title: str,
+    *,
+    year: int | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> str | None:
+    """Look up a matching official high-resolution Kitsu `posterImage.original` URL."""
+    cleaned = title.strip()
+    if not cleaned:
+        return None
+    target_key = _franchise_key(cleaned) or cleaned.lower()
+    params = {"filter[text]": cleaned, "page[limit]": "5"}
+    try:
+        if http_client is not None:
+            resp = await http_client.get("https://kitsu.io/api/edge/anime", params=params, timeout=12.0)
+        else:
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                resp = await client.get("https://kitsu.io/api/edge/anime", params=params, timeout=12.0)
+        resp.raise_for_status()
+        data = resp.json().get("data") or []
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.debug("Kitsu HD poster lookup skipped for %r: %s", title, exc)
+        return None
+
+    best_url: str | None = None
+    best_rank = -1
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        attrs = entry.get("attributes") or {}
+        titles = attrs.get("titles") or {}
+        candidates = [
+            str(attrs.get("canonicalTitle") or ""),
+            str(titles.get("en") or ""),
+            str(titles.get("en_jp") or ""),
+        ]
+        if not any((_franchise_key(c) or c.lower()) == target_key for c in candidates if c.strip()):
+            continue
+        orig = str(((attrs.get("posterImage") or {}).get("original")) or "").strip()
+        if not orig.startswith(("http://", "https://")):
+            continue
+        rank = 1
+        start_str = str(attrs.get("startDate") or "")
+        if year is not None and len(start_str) >= 4 and start_str[:4].isdigit():
+            diff = abs(int(start_str[:4]) - year)
+            if diff == 0:
+                rank = 4
+            elif diff == 1:
+                rank = 2
+        if cleaned.lower() in {c.lower().strip() for c in candidates if c.strip()}:
+            rank += 2
+        if rank > best_rank:
+            best_rank = rank
+            best_url = orig
+    return best_url
+
+
 class AniListClient:
-    """Lightweight async AniList GraphQL client + optional web key visual search."""
+    """Lightweight async AniList GraphQL client + Kitsu HD poster + web key visual search."""
 
     def __init__(
         self,
         *,
         http_client: httpx.AsyncClient | None = None,
         key_visual_search: Callable[[str, int], list[str]] | None = None,
+        enable_kitsu_hd: bool | None = None,
     ) -> None:
         self._external_client = http_client
         self._key_visual_search = key_visual_search or search_key_visual_urls
+        # Enabled automatically in production; off by default when mock http_client is injected.
+        self._enable_kitsu_hd = (http_client is None) if enable_kitsu_hd is None else enable_kitsu_hd
 
     async def _post_graphql(self, variables: dict[str, Any]) -> dict[str, Any]:
         body = {"query": _MEDIA_QUERY, "variables": variables}
@@ -452,6 +528,10 @@ class AniListClient:
         is_long_running = item.year is not None and item.year < current_year - 2
 
         base_urls = list(item.candidate_image_urls) or ([item.image_url] if item.image_url else [])
+        if self._enable_kitsu_hd:
+            kitsu_url = await fetch_kitsu_poster_url(item.title, year=item.year)
+            if kitsu_url:
+                base_urls = [kitsu_url, *base_urls]
         best_score = -999.0
         best_result: tuple[bytes, str] | None = None
         last_error: AnimeSourceError | None = None

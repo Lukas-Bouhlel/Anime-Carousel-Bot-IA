@@ -18,6 +18,7 @@ from bot.services.anime_sources import (
     MAX_IMAGE_BYTES,
     _franchise_key,
 )
+from bot.services.image_enhancer import enhance_image_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +362,12 @@ async def download_release_images(
                         resp = await client.get(entry.image_url, timeout=15.0)
                 resp.raise_for_status()
                 if len(resp.content) <= MAX_IMAGE_BYTES:
-                    return replace(entry, image_bytes=resp.content)
+                    hd_bytes, _ = await enhance_image_bytes(
+                        resp.content,
+                        mode="anime",
+                        min_width=460,
+                    )
+                    return replace(entry, image_bytes=hd_bytes)
             except httpx.HTTPError as exc:
                 logger.debug("Release image skipped (%s): %s", entry.title, exc)
             return entry

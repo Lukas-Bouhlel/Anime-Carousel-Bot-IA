@@ -133,9 +133,9 @@ def _build_full_bleed_poster(
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.20),
                 )
-                hero = ImageEnhance.Color(hero).enhance(1.16)
-                hero = ImageEnhance.Contrast(hero).enhance(1.09)
-                hero = hero.filter(ImageFilter.UnsharpMask(radius=1.15, percent=130, threshold=2))
+                hero = ImageEnhance.Color(hero).enhance(1.13)
+                hero = ImageEnhance.Contrast(hero).enhance(1.07)
+                hero = hero.filter(ImageFilter.UnsharpMask(radius=0.8, percent=70, threshold=2))
 
                 # Subtle lower ambient glow bleed using heavily blurred copy of the art
                 ambient = ImageOps.fit(
@@ -349,7 +349,7 @@ class SlideRenderer:
 
         # Build full-bleed atmospheric poster background + subtle analog film grain
         canvas = _build_full_bleed_poster(data.image_bytes, accent, art_bottom_y=art_bottom_y)
-        grain = _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=data.index * 97 + 13, intensity=12)
+        grain = _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=data.index * 97 + 13, intensity=6)
         canvas = Image.alpha_composite(canvas, grain)
         draw = ImageDraw.Draw(canvas)
 

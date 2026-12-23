@@ -20,6 +20,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from bot.services.anime_sources import ANILIST_GRAPHQL_URL, MAX_IMAGE_BYTES, _franchise_key
+from bot.services.image_enhancer import enhance_image_bytes
 from bot.services.slide_renderer import (
     SLIDE_HEIGHT,
     SLIDE_WIDTH,
@@ -316,11 +317,17 @@ async def _pick_highest_res_portrait(
 async def restore_portrait_with_ai(
     image_bytes: bytes,
     *,
-    api_key: str | None,
+    api_key: str | None = None,
     model: str = "gemini-3.1-flash-image",
     http_client: httpx.AsyncClient | None = None,
 ) -> bytes:
-    """Optionally upscale/restore a low-res verified portrait via Gemini (graceful fallback on 429/error)."""
+    """Upscale verified archival portrait locally via Real-ESRGAN photo (preserves exact identity).
+
+    Falls back to Gemini image restoration only if the local binary is unavailable.
+    """
+    enhanced, new_mime = await enhance_image_bytes(image_bytes, mode="photo", min_width=1000)
+    if new_mime is not None:
+        return enhanced
     if not api_key or not api_key.strip():
         return image_bytes
     prompt = (
@@ -684,8 +691,8 @@ class TributeSlideRenderer:
             try:
                 with Image.open(io.BytesIO(image_bytes)) as raw:
                     gray = ImageOps.grayscale(raw.convert("RGB"))
-                    gray = ImageEnhance.Contrast(gray).enhance(1.18)
-                    gray = ImageEnhance.Sharpness(gray).enhance(1.42)
+                    gray = ImageEnhance.Contrast(gray).enhance(1.16)
+                    gray = ImageEnhance.Sharpness(gray).enhance(1.22)
                     bw = gray.convert("RGB")
                     # ALWAYS fill the full 1080x1920 background with the verified portrait
                     portrait = ImageOps.fit(
@@ -693,7 +700,7 @@ class TributeSlideRenderer:
                         (SLIDE_WIDTH, SLIDE_HEIGHT),
                         method=Image.Resampling.LANCZOS,
                         centering=(0.5, 0.16),
-                    ).filter(ImageFilter.UnsharpMask(radius=1.15, percent=140, threshold=2))
+                    ).filter(ImageFilter.UnsharpMask(radius=0.85, percent=80, threshold=2))
                     canvas = portrait.convert("RGBA")
             except OSError:
                 pass
@@ -709,7 +716,7 @@ class TributeSlideRenderer:
             smooth = t * t * (3.0 - 2.0 * t)
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(10, 10, 12, int(205 * smooth)))
         canvas = Image.alpha_composite(canvas, vig)
-        canvas = Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=19, intensity=12))
+        canvas = Image.alpha_composite(canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=19, intensity=8))
 
         draw = ImageDraw.Draw(canvas)
         center_x = SLIDE_WIDTH // 2
