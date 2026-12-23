@@ -1,0 +1,353 @@
+"""Google Gemini AI generator for anime carousel slides (text + images)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+
+from bot.models.slide import Category, Slide
+from bot.services.anime_sources import AniListClient, AnimeSourceError, RawAnimeItem, fetch_raw_items
+from bot.services.carousel_service import CarouselService
+from bot.services.slide_renderer import SlideRenderer, SlideRenderInput
+
+logger = logging.getLogger(__name__)
+
+GEMINI_API_BASE: Final[str] = "https://generativelanguage.googleapis.com/v1beta/models"
+MAX_GENERATED_SLIDES: Final[int] = 5
+
+
+class AIGenerationError(RuntimeError):
+    """Raised when AI slide text generation fails or returns invalid data."""
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedSlideDraft:
+    """Structured draft returned by the text model."""
+
+    title: str
+    description: str
+    image_prompt: str
+
+
+@dataclass(frozen=True, slots=True)
+class EnrichedSlideDraft:
+    """Multimodal enrichment output from raw anime data + raw cover image."""
+
+    title: str
+    description: str
+    key_points: tuple[str, ...]
+    image_prompt: str
+    source_url: str | None = None
+    credit: str | None = None
+
+
+def _clamp_count(count: int) -> int:
+    return max(1, min(count, MAX_GENERATED_SLIDES))
+
+
+def _build_text_prompt(category: Category, topic: str | None, count: int) -> str:
+    topic_line = f"Thème précis : {topic.strip()}." if topic and topic.strip() else "Thème : au choix, actuel et captivant."
+    return (
+        f"Tu es un rédacteur expert en anime et manga.\n"
+        f"Génère exactement {count} slide(s) de carrousel Telegram en français.\n"
+        f"Catégorie : {category.label} ({category.value}).\n"
+        f"{topic_line}\n"
+        "Contraintes :\n"
+        "- Réponds uniquement en JSON valide sous forme de liste d'objets.\n"
+        "- Chaque objet doit contenir exactement les clés :\n"
+        '  - "title" : titre court et accrocheur (max 80 caractères)\n'
+        '  - "description" : texte concis et engageant (max 320 caractères, sans HTML)\n'
+        '  - "image_prompt" : prompt visuel en anglais pour générer une illustration anime (style éditorial vibrant, sans texte dans l\'image)\n'
+    )
+
+
+def _parse_drafts(raw_text: str) -> list[GeneratedSlideDraft]:
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise AIGenerationError(f"Invalid JSON returned by Gemini: {exc}") from exc
+
+    if not isinstance(payload, list) or not payload:
+        raise AIGenerationError("Gemini did not return a non-empty JSON array of slides.")
+
+    drafts: list[GeneratedSlideDraft] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title", "")).strip()
+        description = str(item.get("description", "")).strip()
+        image_prompt = str(item.get("image_prompt", "")).strip()
+        if title and description:
+            drafts.append(
+                GeneratedSlideDraft(
+                    title=title[:120],
+                    description=description[:800],
+                    image_prompt=image_prompt or f"Vibrant anime illustration of {title}, no text",
+                )
+            )
+    if not drafts:
+        raise AIGenerationError("No valid slide drafts could be parsed from Gemini response.")
+    return drafts
+
+
+class GeminiCarouselGenerator:
+    """Async Google Gemini REST client for carousel text and image generation."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        text_model: str = "gemini-3.1-flash-lite",
+        image_model: str = "gemini-3.1-flash-image",
+        media_dir: str | Path = "data/media",
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("GEMINI_API_KEY must not be empty.")
+        self._api_key = api_key.strip()
+        self._text_model = text_model
+        self._image_model = image_model
+        self._media_dir = Path(media_dir)
+        self._external_client = http_client
+
+    async def _post_json(self, url: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+        headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
+        if self._external_client is not None:
+            response = await self._external_client.post(url, json=body, headers=headers, timeout=timeout)
+        else:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(url, json=body, headers=headers, timeout=timeout)
+        try:
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise AIGenerationError(f"Gemini HTTP error: {exc}") from exc
+        data = response.json()
+        if not isinstance(data, dict):
+            raise AIGenerationError("Unexpected non-object JSON payload from Gemini.")
+        return data
+
+    async def generate_slides(
+        self,
+        category: Category,
+        topic: str | None = None,
+        count: int = 3,
+    ) -> list[GeneratedSlideDraft]:
+        """Generate structured slide drafts via Gemini text model."""
+        safe_count = _clamp_count(count)
+        url = f"{GEMINI_API_BASE}/{self._text_model}:generateContent"
+        body: dict[str, Any] = {
+            "contents": [{"parts": [{"text": _build_text_prompt(category, topic, safe_count)}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.8,
+            },
+        }
+        data = await self._post_json(url, body, timeout=45.0)
+        try:
+            raw_text = str(data["candidates"][0]["content"]["parts"][0]["text"])
+        except (KeyError, IndexError, TypeError) as exc:
+            raise AIGenerationError("Gemini response missing generated text content.") from exc
+        return _parse_drafts(raw_text)[:safe_count]
+
+    async def generate_image(self, prompt: str) -> str | None:
+        """Generate an anime illustration and save it as PNG in `media_dir`."""
+        url = f"{GEMINI_API_BASE}/{self._image_model}:predict"
+        body: dict[str, Any] = {
+            "instances": [{"prompt": prompt}],
+            "parameters": {"sampleCount": 1, "aspectRatio": "16:9"},
+        }
+        try:
+            data = await self._post_json(url, body, timeout=60.0)
+            b64_bytes = str(data["predictions"][0]["bytesBase64Encoded"])
+            image_bytes = base64.b64decode(b64_bytes)
+        except (AIGenerationError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("Image generation failed, continuing without image: %s", exc)
+            return None
+
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._media_dir / f"{uuid.uuid4().hex}.png"
+        out_path.write_bytes(image_bytes)
+        return str(out_path)
+
+    def save_media_bytes(self, image_bytes: bytes, mime_type: str = "image/jpeg") -> str:
+        """Persist downloaded image bytes inside `media_dir` and return the path."""
+        ext_map = {
+            "image/png": ".png",
+            "image/webp": ".webp",
+            "image/jpeg": ".jpg",
+            "image/jpg": ".jpg",
+        }
+        ext = ext_map.get(mime_type.lower(), ".jpg")
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._media_dir / f"{uuid.uuid4().hex}{ext}"
+        out_path.write_bytes(image_bytes)
+        return str(out_path)
+
+    async def enrich_with_image(
+        self,
+        item: RawAnimeItem,
+        category: Category,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+    ) -> EnrichedSlideDraft:
+        """Send raw image + raw text to Gemini multimodal for enrichment."""
+        prompt = (
+            "Tu es un directeur éditorial expert en anime/manga pour Telegram et TikTok.\n"
+            "Analyse l'image jointe ET les informations brutes ci-dessous.\n"
+            f"Catégorie cible : {category.label} ({category.value}).\n"
+            f"Titre source : {item.title}\n"
+            f"Personnage principal : {item.main_character_name or 'N/A'}\n"
+            f"Description brute : {item.raw_description[:700]}\n"
+            f"Note moyenne : {item.score if item.score is not None else 'N/A'}\n"
+            f"Année : {item.year if item.year is not None else 'N/A'}\n\n"
+            "Réponds UNIQUEMENT en JSON valide (objet) avec les clés :\n"
+            '- "title" : titre court et percutant en français (max 70 caractères)\n'
+            '- "description" : accroche reformulée en français (max 260 caractères, sans HTML)\n'
+            '- "key_points" : liste de 2 à 3 points clés très courts en français\n'
+            '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
+        )
+        encoded_img = base64.b64encode(image_bytes).decode("ascii")
+        url = f"{GEMINI_API_BASE}/{self._text_model}:generateContent"
+        body: dict[str, Any] = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": mime_type, "data": encoded_img}},
+                    ]
+                }
+            ],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.7,
+            },
+        }
+        data = await self._post_json(url, body, timeout=45.0)
+        try:
+            raw_text = str(data["candidates"][0]["content"]["parts"][0]["text"])
+            parsed = json.loads(raw_text)
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            raise AIGenerationError(f"Invalid multimodal JSON returned by Gemini: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise AIGenerationError("Gemini multimodal response must be a JSON object.")
+
+        title = str(parsed.get("title", item.title)).strip()[:120] or item.title
+        description = str(parsed.get("description", item.raw_description)).strip()[:800]
+        raw_points = parsed.get("key_points")
+        key_points: tuple[str, ...] = (
+            tuple(str(p).strip()[:80] for p in raw_points if str(p).strip())[:3]
+            if isinstance(raw_points, list)
+            else ()
+        )
+        image_prompt = (
+            str(parsed.get("image_prompt", "")).strip()
+            or f"Enhanced vertical 9:16 anime visual based on {item.title}, vibrant lighting, no text"
+        )
+        return EnrichedSlideDraft(
+            title=title,
+            description=description or item.raw_description[:260],
+            key_points=key_points,
+            image_prompt=image_prompt,
+            source_url=item.source_url,
+            credit=f"Source : {item.title} ({item.source})",
+        )
+
+
+async def enrich_and_store_from_sources(
+    service: CarouselService,
+    generator: GeminiCarouselGenerator,
+    *,
+    category: Category,
+    count: int = 3,
+    source_client: AniListClient | None = None,
+    renderer: SlideRenderer | None = None,
+) -> list[Slide]:
+    """AI-First orchestrator: AniList real image + text -> Gemini multimodal -> Pillow 9:16 -> SQLite."""
+    anilist = source_client or AniListClient()
+    items = await fetch_raw_items(category, limit=count, client=anilist)
+    prepared: list[tuple[RawAnimeItem, bytes, str, EnrichedSlideDraft]] = []
+
+    for item in items:
+        if not item.image_url and not item.candidate_image_urls:
+            continue
+        try:
+            image_bytes, mime_type = await anilist.select_best_image(item)
+        except AnimeSourceError as exc:
+            logger.warning("Skipping %s (image download failed): %s", item.title, exc)
+            continue
+
+        enriched = await generator.enrich_with_image(
+            item=item,
+            category=category,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+        )
+        prepared.append((item, image_bytes, mime_type, enriched))
+
+    total = len(prepared)
+    created: list[Slide] = []
+    for idx, (_item, image_bytes, mime_type, enriched) in enumerate(prepared, start=1):
+        if renderer is not None:
+            media_path = renderer.render_to_file(
+                SlideRenderInput(
+                    category=category,
+                    title=enriched.title,
+                    description=enriched.description,
+                    index=idx,
+                    total=total,
+                    key_points=enriched.key_points,
+                    credit=enriched.credit,
+                    image_bytes=image_bytes,
+                )
+            )
+        else:
+            media_path = generator.save_media_bytes(image_bytes, mime_type=mime_type)
+
+        bullets = "\n".join(f"• {pt}" for pt in enriched.key_points)
+        full_desc = f"{enriched.description}\n\n{bullets}" if bullets else enriched.description
+        if enriched.credit:
+            full_desc = f"{full_desc}\n\n{enriched.credit}"
+
+        slide = service.create_slide(
+            category=category,
+            title=enriched.title,
+            description=full_desc[:800],
+            media_url=media_path,
+            action_url=enriched.source_url,
+            action_label="Fiche AniList" if enriched.source_url else None,
+        )
+        created.append(slide)
+    return created
+
+
+async def generate_and_store_carousel(
+    service: CarouselService,
+    generator: GeminiCarouselGenerator,
+    *,
+    category: Category,
+    topic: str | None = None,
+    count: int = 3,
+    with_images: bool = True,
+) -> list[Slide]:
+    """Generate slides (text + optional images) and persist them via CarouselService."""
+    drafts = await generator.generate_slides(category=category, topic=topic, count=count)
+    created: list[Slide] = []
+    for draft in drafts:
+        media_url: str | None = None
+        if with_images:
+            media_url = await generator.generate_image(draft.image_prompt)
+        slide = service.create_slide(
+            category=category,
+            title=draft.title,
+            description=draft.description,
+            media_url=media_url,
+        )
+        created.append(slide)
+    return created

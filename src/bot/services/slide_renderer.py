@@ -1,0 +1,247 @@
+"""Pillow-based 1080x1920 vertical slide composer for Telegram & TikTok."""
+
+from __future__ import annotations
+
+import io
+import textwrap
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from bot.models.slide import Category
+
+SLIDE_WIDTH: Final[int] = 1080
+SLIDE_HEIGHT: Final[int] = 1920
+_SAFE_MARGIN_X: Final[int] = 72
+_SAFE_BOTTOM_Y: Final[int] = 1710  # Leaves room for TikTok caption/UI
+
+_ACCENT_COLORS: Final[dict[Category, tuple[int, int, int]]] = {
+    Category.TOP_MOIS: (255, 196, 0),
+    Category.ACTUS: (64, 196, 255),
+    Category.POWER_LEVEL: (255, 82, 82),
+    Category.ANECDOTE: (105, 240, 174),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SlideRenderInput:
+    """Data required to render a single vertical carousel slide."""
+
+    category: Category
+    title: str
+    description: str
+    index: int  # 1-based display index
+    total: int
+    key_points: tuple[str, ...] = ()
+    credit: str | None = None
+    image_bytes: bytes | None = None
+
+
+def _load_font(size: int, *, bold: bool = False, fonts_dir: Path | None = None) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates: list[Path] = []
+    if fonts_dir is not None and fonts_dir.is_dir():
+        if bold:
+            candidates.extend(sorted(fonts_dir.glob("*Bold*.ttf")))
+            candidates.extend(sorted(fonts_dir.glob("*.ttf")))
+        else:
+            candidates.extend(sorted(fonts_dir.glob("*Regular*.ttf")))
+            candidates.extend(sorted(fonts_dir.glob("*.ttf")))
+
+    system_names = (
+        ["arialbd.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"]
+        if bold
+        else ["arial.ttf", "segoeui.ttf", "DejaVuSans.ttf"]
+    )
+    for name in system_names:
+        candidates.append(Path("C:/Windows/Fonts") / name)
+        candidates.append(Path("/usr/share/fonts/truetype/dejavu") / name)
+
+    for path in candidates:
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def _make_background(image_bytes: bytes | None, accent: tuple[int, int, int]) -> Image.Image:
+    if image_bytes:
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as raw:
+                rgb = raw.convert("RGB")
+                return ImageOps.fit(
+                    rgb,
+                    (SLIDE_WIDTH, SLIDE_HEIGHT),
+                    method=Image.Resampling.LANCZOS,
+                    centering=(0.5, 0.35),
+                )
+        except OSError:
+            pass
+
+    # Clean dark gradient fallback when no image is supplied
+    bg = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), (18, 20, 32))
+    draw = ImageDraw.Draw(bg)
+    for y in range(SLIDE_HEIGHT):
+        ratio = y / SLIDE_HEIGHT
+        r = int(18 + accent[0] * 0.14 * (1 - ratio))
+        g = int(20 + accent[1] * 0.14 * (1 - ratio))
+        b = int(32 + accent[2] * 0.18 * (1 - ratio))
+        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(r, g, b))
+    return bg
+
+
+def _apply_readability_gradients(base: Image.Image) -> Image.Image:
+    overlay = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Light top vignette keeping the original key visual vibrant
+    top_h = 200
+    for y in range(top_h):
+        alpha = int(125 * (1 - y / top_h))
+        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 10, 18, alpha))
+
+    # Minimal lower gradient so the center artwork stays bright and faithful
+    bot_start = int(SLIDE_HEIGHT * 0.56)
+    bot_span = SLIDE_HEIGHT - bot_start
+    for i in range(bot_span):
+        ratio = i / bot_span
+        alpha = int(215 * (ratio**1.4))
+        draw.line([(0, bot_start + i), (SLIDE_WIDTH, bot_start + i)], fill=(8, 10, 18, alpha))
+
+    return Image.alpha_composite(base.convert("RGBA"), overlay)
+
+
+def _measure_lines(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    line_gap: int,
+) -> int:
+    total = 0
+    for idx, line in enumerate(lines):
+        bbox = draw.textbbox((0, 0), line, font=font)
+        total += max(0, int(bbox[3] - bbox[1]))
+        if idx < len(lines) - 1:
+            total += line_gap
+    return total
+
+
+class SlideRenderer:
+    """Renders crisp 1080x1920 PNG slides with consistent typography and safe margins."""
+
+    def __init__(
+        self,
+        *,
+        media_dir: str | Path = "data/media",
+        fonts_dir: str | Path | None = "assets/fonts",
+    ) -> None:
+        self._media_dir = Path(media_dir)
+        self._fonts_dir = Path(fonts_dir) if fonts_dir is not None else None
+
+    def render_bytes(self, data: SlideRenderInput) -> bytes:
+        """Compose a single slide and return PNG bytes."""
+        accent = _ACCENT_COLORS[data.category]
+        base = _make_background(data.image_bytes, accent)
+        canvas = _apply_readability_gradients(base)
+        draw = ImageDraw.Draw(canvas)
+
+        badge_font = _load_font(34, bold=True, fonts_dir=self._fonts_dir)
+        title_font = _load_font(62, bold=True, fonts_dir=self._fonts_dir)
+        body_font = _load_font(38, bold=False, fonts_dir=self._fonts_dir)
+        bullet_font = _load_font(34, bold=True, fonts_dir=self._fonts_dir)
+        credit_font = _load_font(26, bold=False, fonts_dir=self._fonts_dir)
+
+        # Top-left category badge
+        badge_text = data.category.label.upper()
+        b_box = draw.textbbox((0, 0), badge_text, font=badge_font)
+        bw, bh = b_box[2] - b_box[0], b_box[3] - b_box[1]
+        draw.rounded_rectangle(
+            [_SAFE_MARGIN_X, 76, _SAFE_MARGIN_X + bw + 44, 76 + bh + 28],
+            radius=20,
+            fill=(*accent, 235),
+        )
+        draw.text((_SAFE_MARGIN_X + 22, 86), badge_text, font=badge_font, fill=(14, 16, 24, 255))
+
+        # Top-right pagination pill
+        page_text = f"{data.index}/{data.total}"
+        p_box = draw.textbbox((0, 0), page_text, font=badge_font)
+        pw, ph = p_box[2] - p_box[0], p_box[3] - p_box[1]
+        px2 = SLIDE_WIDTH - _SAFE_MARGIN_X
+        px1 = px2 - (pw + 40)
+        draw.rounded_rectangle(
+            [px1, 76, px2, 76 + ph + 28],
+            radius=20,
+            fill=(15, 18, 28, 200),
+            outline=(255, 255, 255, 90),
+            width=2,
+        )
+        draw.text((px1 + 20, 86), page_text, font=badge_font, fill=(255, 255, 255, 255))
+
+        # Prepare wrapped text blocks anchored to bottom safe zone
+        title_lines = textwrap.wrap(data.title.strip(), width=26)[:3]
+        raw_desc_lines = textwrap.wrap(data.description.strip(), width=40)
+        if len(raw_desc_lines) > 5:
+            desc_lines = raw_desc_lines[:5]
+            desc_lines[-1] = desc_lines[-1].rstrip(".,;: ") + "…"
+        else:
+            desc_lines = raw_desc_lines
+        bullet_lines = [f"• {pt.strip()}" for pt in data.key_points[:3] if pt.strip()]
+        credit_line = data.credit.strip() if data.credit else ""
+
+        title_h = _measure_lines(draw, title_lines, title_font, 14)
+        desc_h = _measure_lines(draw, desc_lines, body_font, 12)
+        bullets_h = _measure_lines(draw, bullet_lines, bullet_font, 12)
+        credit_h = 38 if credit_line else 0
+
+        block_h = (
+            title_h
+            + (26 if desc_lines else 0)
+            + desc_h
+            + (26 if bullet_lines else 0)
+            + bullets_h
+            + (28 if credit_line else 0)
+            + credit_h
+        )
+        y = max(420, _SAFE_BOTTOM_Y - block_h)
+
+        # Accent bar above title
+        draw.rounded_rectangle([_SAFE_MARGIN_X, y - 24, _SAFE_MARGIN_X + 110, y - 14], radius=5, fill=(*accent, 255))
+
+        for line in title_lines:
+            draw.text((_SAFE_MARGIN_X, y), line, font=title_font, fill=(255, 255, 255, 255))
+            bbox = draw.textbbox((0, 0), line, font=title_font)
+            y += max(0, int(bbox[3] - bbox[1])) + 14
+
+        if desc_lines:
+            y += 12
+            for line in desc_lines:
+                draw.text((_SAFE_MARGIN_X, y), line, font=body_font, fill=(230, 234, 244, 255))
+                bbox = draw.textbbox((0, 0), line, font=body_font)
+                y += max(0, int(bbox[3] - bbox[1])) + 12
+
+        if bullet_lines:
+            y += 14
+            for line in bullet_lines:
+                draw.text((_SAFE_MARGIN_X, y), line, font=bullet_font, fill=(*accent, 255))
+                bbox = draw.textbbox((0, 0), line, font=bullet_font)
+                y += max(0, int(bbox[3] - bbox[1])) + 12
+
+        if credit_line:
+            y += 16
+            draw.text((_SAFE_MARGIN_X, y), credit_line, font=credit_font, fill=(185, 192, 210, 220))
+
+        buf = io.BytesIO()
+        canvas.convert("RGB").save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    def render_to_file(self, data: SlideRenderInput) -> str:
+        """Render a slide and save it as a PNG under `media_dir`."""
+        png_bytes = self.render_bytes(data)
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._media_dir / f"slide_{uuid.uuid4().hex}.png"
+        out_path.write_bytes(png_bytes)
+        return str(out_path)
