@@ -296,6 +296,13 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     )
                 ]
             )
+        today = date.today()
+        rows.append(
+            [
+                InlineKeyboardButton("📅 Ce mois-ci", callback_data="s:tribm"),
+                InlineKeyboardButton(f"🕯️ Toute l'année {today.year}", callback_data="s:triby"),
+            ]
+        )
         rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
         await _safe_edit(
             query.edit_message_text,
