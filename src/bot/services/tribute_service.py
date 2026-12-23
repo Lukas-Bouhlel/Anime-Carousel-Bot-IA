@@ -72,6 +72,28 @@ query ($search: String) {
         }
       }
     }
+    characters(sort: [FAVOURITES_DESC], perPage: 8) {
+      nodes {
+        name {
+          full
+        }
+        image {
+          large
+        }
+        media(sort: [POPULARITY_DESC], perPage: 1) {
+          nodes {
+            title {
+              english
+              romaji
+            }
+            coverImage {
+              large
+              extraLarge
+            }
+          }
+        }
+      }
+    }
   }
 }
 """
@@ -191,6 +213,64 @@ async def _download_bytes(client: httpx.AsyncClient, url: str) -> bytes | None:
     return None
 
 
+def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], list[str]]:
+    """Extract up to 3 distinct iconic work/character images for mangaka AND seiyū."""
+    work_urls: list[str] = []
+    work_titles: list[str] = []
+    seen_keys: set[str] = set()
+
+    # 1. Mangaka / directors / composers -> staffMedia covers
+    staff_media = staff.get("staffMedia")
+    media_nodes = staff_media.get("nodes") if isinstance(staff_media, dict) else []
+    if isinstance(media_nodes, list):
+        for node in media_nodes:
+            if not isinstance(node, dict):
+                continue
+            titles = node.get("title") or {}
+            t = str(titles.get("english") or titles.get("romaji") or "").strip()
+            cover = node.get("coverImage") or {}
+            c_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
+            fkey = _franchise_key(t) or t.lower()
+            if not t or not c_url or fkey in seen_keys:
+                continue
+            seen_keys.add(fkey)
+            work_titles.append(t)
+            work_urls.append(c_url)
+            if len(work_urls) >= 3:
+                return work_urls, work_titles
+
+    # 2. Voice actors (seiyū) -> fallback to iconic voiced character portraits/covers
+    chars_obj = staff.get("characters")
+    char_nodes = chars_obj.get("nodes") if isinstance(chars_obj, dict) else []
+    if isinstance(char_nodes, list):
+        for cnode in char_nodes:
+            if not isinstance(cnode, dict):
+                continue
+            c_name = str(((cnode.get("name") or {}).get("full")) or "").strip()
+            if c_name.lower() in {"narrator", "announcer", "extra", "background"}:
+                continue
+            c_img = str(((cnode.get("image") or {}).get("large")) or "").strip()
+            c_media_nodes = ((cnode.get("media") or {}).get("nodes")) or []
+            media_title = ""
+            media_cover = ""
+            if isinstance(c_media_nodes, list) and c_media_nodes and isinstance(c_media_nodes[0], dict):
+                mt = c_media_nodes[0].get("title") or {}
+                media_title = str(mt.get("english") or mt.get("romaji") or "").strip()
+                mc = c_media_nodes[0].get("coverImage") or {}
+                media_cover = str(mc.get("extraLarge") or mc.get("large") or "").strip()
+            label = media_title or c_name
+            url = c_img or media_cover
+            fkey = _franchise_key(label) or label.lower()
+            if not label or not url or fkey in seen_keys:
+                continue
+            seen_keys.add(fkey)
+            work_titles.append(label)
+            work_urls.append(url)
+            if len(work_urls) >= 3:
+                break
+    return work_urls, work_titles
+
+
 async def fetch_staff_tribute_assets(
     person_name: str,
     *,
@@ -228,27 +308,7 @@ async def fetch_staff_tribute_assets(
             death_date = None
 
     portrait_url = str(((staff.get("image") or {}).get("large")) or "").strip() or None
-    media_nodes = ((staff.get("staffMedia") or {}).get("nodes")) or []
-
-    # Collect up to 3 distinct franchises (deduped with _franchise_key)
-    work_urls: list[str] = []
-    work_titles: list[str] = []
-    seen_keys: set[str] = set()
-    for node in media_nodes:
-        if not isinstance(node, dict):
-            continue
-        titles = node.get("title") or {}
-        t = str(titles.get("english") or titles.get("romaji") or "").strip()
-        cover = node.get("coverImage") or {}
-        c_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
-        fkey = _franchise_key(t) or t.lower()
-        if not t or not c_url or fkey in seen_keys:
-            continue
-        seen_keys.add(fkey)
-        work_titles.append(t)
-        work_urls.append(c_url)
-        if len(work_urls) >= 3:
-            break
+    work_urls, work_titles = _extract_staff_works_and_urls(staff)
 
     async with httpx.AsyncClient(follow_redirects=True) as dl_client:
         portrait_task = _download_bytes(dl_client, portrait_url) if portrait_url else asyncio.sleep(0, result=None)
@@ -310,6 +370,28 @@ query ($page: Int) {
           coverImage {
             large
             extraLarge
+          }
+        }
+      }
+      characters(sort: [FAVOURITES_DESC], perPage: 8) {
+        nodes {
+          name {
+            full
+          }
+          image {
+            large
+          }
+          media(sort: [POPULARITY_DESC], perPage: 1) {
+            nodes {
+              title {
+                english
+                romaji
+              }
+              coverImage {
+                large
+                extraLarge
+              }
+            }
           }
         }
       }
@@ -387,27 +469,7 @@ async def fetch_period_tributes(
             img_obj = node.get("image")
             portrait_url = str(img_obj.get("large") or "").strip() if isinstance(img_obj, dict) else ""
 
-            media_obj = node.get("staffMedia")
-            media_nodes = media_obj.get("nodes") if isinstance(media_obj, dict) else []
-            work_urls: list[str] = []
-            work_titles: list[str] = []
-            seen_keys: set[str] = set()
-            if isinstance(media_nodes, list):
-                for mnode in media_nodes:
-                    if not isinstance(mnode, dict):
-                        continue
-                    mtitles = mnode.get("title") or {}
-                    t = str(mtitles.get("english") or mtitles.get("romaji") or "").strip()
-                    mcover = mnode.get("coverImage") or {}
-                    c_url = str(mcover.get("extraLarge") or mcover.get("large") or "").strip()
-                    fkey = _franchise_key(t) or t.lower()
-                    if not t or not c_url or fkey in seen_keys:
-                        continue
-                    seen_keys.add(fkey)
-                    work_titles.append(t)
-                    work_urls.append(c_url)
-                    if len(work_urls) >= 3:
-                        break
+            work_urls, work_titles = _extract_staff_works_and_urls(node)
 
             p_task = _download_bytes(dl_client, portrait_url) if portrait_url else asyncio.sleep(0, result=None)
             w_tasks = [_download_bytes(dl_client, u) for u in work_urls]
