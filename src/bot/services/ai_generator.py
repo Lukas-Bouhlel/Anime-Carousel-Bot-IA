@@ -198,6 +198,22 @@ class GeminiCarouselGenerator:
         mime_type: str = "image/jpeg",
     ) -> EnrichedSlideDraft:
         """Send raw image + raw text to Gemini multimodal for enrichment."""
+        if category is Category.ANECDOTE:
+            editorial_rules = (
+                "Format spécial : « LE SAVAIS-TU DANS... ? » (anecdote réelle, vérifiée et surprenante).\n"
+                '- "title" : « Le savais-tu dans <anime> ? » (max 70 caractères)\n'
+                '- "description" : raconte UNE vraie anecdote culte et vérifiée (coulisses, inspiration, record, détail caché de l\'auteur/studio) en français fluide et captivant (max 260 caractères, sans HTML, n\'invente rien)\n'
+                '- "key_points" : 2 faits courts qui résument ou complètent l\'anecdote\n'
+                '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
+            )
+        else:
+            editorial_rules = (
+                "Réponds UNIQUEMENT en JSON valide (objet) avec les clés :\n"
+                '- "title" : titre court et percutant en français (max 70 caractères)\n'
+                '- "description" : accroche reformulée en français (max 260 caractères, sans HTML)\n'
+                '- "key_points" : liste de 2 à 3 points clés très courts en français\n'
+                '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
+            )
         prompt = (
             "Tu es un directeur éditorial expert en anime/manga pour Telegram et TikTok.\n"
             "Analyse l'image jointe ET les informations brutes ci-dessous.\n"
@@ -207,11 +223,8 @@ class GeminiCarouselGenerator:
             f"Description brute : {item.raw_description[:700]}\n"
             f"Note moyenne : {item.score if item.score is not None else 'N/A'}\n"
             f"Année : {item.year if item.year is not None else 'N/A'}\n\n"
-            "Réponds UNIQUEMENT en JSON valide (objet) avec les clés :\n"
-            '- "title" : titre court et percutant en français (max 70 caractères)\n'
-            '- "description" : accroche reformulée en français (max 260 caractères, sans HTML)\n'
-            '- "key_points" : liste de 2 à 3 points clés très courts en français\n'
-            '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
+            "Réponds UNIQUEMENT en JSON valide (objet).\n"
+            f"{editorial_rules}"
         )
         encoded_img = base64.b64encode(image_bytes).decode("ascii")
         url = f"{GEMINI_API_BASE}/{self._text_model}:generateContent"

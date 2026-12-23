@@ -62,28 +62,33 @@ def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 def build_studio_category_keyboard() -> InlineKeyboardMarkup:
-    """Build the initial /studio category selection keyboard."""
-    cats = list(Category)
+    """Build the streamlined /studio editorial menu (no redundant Top 5)."""
     rows = [
         [
             InlineKeyboardButton(
-                "📅 Actus du mois (4/page • multi-sources)",
+                "📅 Actualité du mois (4/page)",
                 callback_data="s:month",
             )
         ],
         [
             InlineKeyboardButton(
-                f"{cat.emoji} {cat.label}",
-                callback_data=f"s:cat:{_CAT_TO_CODE[cat]}",
-            )
-            for cat in cats[:2]
+                "💡 Anecdote (Le savais-tu ?)",
+                callback_data=f"s:cat:{_CAT_TO_CODE[Category.ANECDOTE]}",
+            ),
+            InlineKeyboardButton(
+                "⚡ Power Levels",
+                callback_data=f"s:cat:{_CAT_TO_CODE[Category.POWER_LEVEL]}",
+            ),
         ],
         [
             InlineKeyboardButton(
-                f"{cat.emoji} {cat.label}",
-                callback_data=f"s:cat:{_CAT_TO_CODE[cat]}",
-            )
-            for cat in cats[2:]
+                "🕊️ Hommages (bientôt)",
+                callback_data="s:soon:trib",
+            ),
+            InlineKeyboardButton(
+                "📢 Annonce Film (bientôt)",
+                callback_data="s:soon:film",
+            ),
         ],
     ]
     return InlineKeyboardMarkup(rows)
@@ -173,6 +178,10 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     data = query.data or ""
+    if data.startswith("s:soon:"):
+        await query.answer("Module en cours de préparation !", show_alert=True)
+        return
+
     if data == "s:menu":
         await query.answer()
         await _safe_edit(
