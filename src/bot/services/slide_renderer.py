@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from bot.models.slide import Category
 
@@ -75,12 +75,13 @@ def _make_background(image_bytes: bytes | None, accent: tuple[int, int, int]) ->
         try:
             with Image.open(io.BytesIO(image_bytes)) as raw:
                 rgb = raw.convert("RGB")
-                return ImageOps.fit(
+                fitted = ImageOps.fit(
                     rgb,
                     (SLIDE_WIDTH, SLIDE_HEIGHT),
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.35),
                 )
+                return fitted.filter(ImageFilter.UnsharpMask(radius=1.2, percent=120, threshold=3))
         except OSError:
             pass
 
@@ -195,13 +196,12 @@ class SlideRenderer:
             desc_lines[-1] = desc_lines[-1].rstrip(".,;: ") + "…"
         else:
             desc_lines = raw_desc_lines
+        # Keep slide visual clean (sources go into the TikTok description, not on the image)
         bullet_lines = [f"• {pt.strip()}" for pt in data.key_points[:3] if pt.strip()]
-        credit_line = data.credit.strip() if data.credit else ""
 
         title_h = _measure_lines(draw, title_lines, title_font, 14)
         desc_h = _measure_lines(draw, desc_lines, body_font, 12)
         bullets_h = _measure_lines(draw, bullet_lines, bullet_font, 12)
-        credit_h = 38 if credit_line else 0
 
         block_h = (
             title_h
@@ -209,8 +209,6 @@ class SlideRenderer:
             + desc_h
             + (26 if bullet_lines else 0)
             + bullets_h
-            + (28 if credit_line else 0)
-            + credit_h
         )
         y = max(420, _SAFE_BOTTOM_Y - block_h)
 
@@ -236,16 +234,12 @@ class SlideRenderer:
                 bbox = draw.textbbox((0, 0), line, font=bullet_font)
                 y += max(0, int(bbox[3] - bbox[1])) + 12
 
-        if credit_line:
-            y += 16
-            draw.text((_SAFE_MARGIN_X, y), credit_line, font=credit_font, fill=(185, 192, 210, 220))
-
-        # Subtle transparent channel watermark inside bottom safe margin
+        # Clean channel watermark instead of raw source URL/credit on the image
         draw.text(
             (SLIDE_WIDTH // 2, _SAFE_BOTTOM_Y + 46),
             "@actumangaanime",
             font=credit_font,
-            fill=(255, 255, 255, 125),
+            fill=(255, 255, 255, 160),
             anchor="mt",
         )
 

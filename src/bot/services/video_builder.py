@@ -159,7 +159,7 @@ def build_ffmpeg_command(
             "-preset",
             "medium",
             "-crf",
-            "20",
+            "17",
             "-pix_fmt",
             "yuv420p",
             "-movflags",

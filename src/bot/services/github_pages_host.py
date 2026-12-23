@@ -96,7 +96,8 @@ class GitHubPagesHost:
             filename = f"slide_{idx}.jpg"
             dest = target_dir / filename
             with Image.open(src) as img:
-                img.convert("RGB").save(dest, format="JPEG", quality=92, optimize=True)
+                # Max HD JPEG for TikTok Photo Carousel (4:4:4 chroma, no text artifacts)
+                img.convert("RGB").save(dest, format="JPEG", quality=98, subsampling=0, optimize=True)
             urls.append(f"{self._base_url}/slides/{batch_id}/{filename}")
 
         await asyncio.to_thread(self._git_publish, rel_dir, batch_id)
