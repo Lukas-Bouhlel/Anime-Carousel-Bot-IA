@@ -324,6 +324,11 @@ def search_key_visual_urls(query: str, max_results: int = 6) -> list[str]:
     return urls
 
 
+def build_aesthetic_art_query(item: RawAnimeItem) -> str:
+    """Build a query for the most aesthetic, iconic vertical HD artwork of an anime."""
+    return f"{item.title} aesthetic wallpaper art HD vertical anime"
+
+
 def build_key_visual_query(item: RawAnimeItem) -> str:
     """Build a targeted query prioritizing the latest arc key visual."""
     current_year = datetime.now(timezone.utc).year
@@ -414,8 +419,9 @@ class AniListClient:
         item: RawAnimeItem,
         *,
         use_key_visual_search: bool = True,
+        prefer_aesthetic_art: bool = False,
     ) -> tuple[bytes, str]:
-        """Use official AniList key visual first; search the web only for long-running shows or weak covers."""
+        """Select the best HD image: iconic aesthetic art for Anecdotes, official/latest-arc for News."""
         current_year = datetime.now(timezone.utc).year
         is_long_running = item.year is not None and item.year < current_year - 2
 
@@ -441,7 +447,13 @@ class AniListClient:
                     best_score = img_score
                     best_result = (raw_bytes, mime_type)
 
-        if is_long_running and use_key_visual_search:
+        if prefer_aesthetic_art and use_key_visual_search:
+            # Anecdotes: pick the sharpest, richest iconic aesthetic artwork (no latest-arc constraint)
+            query = build_aesthetic_art_query(item)
+            searched = await asyncio.to_thread(self._key_visual_search, query, 6)
+            ordered = _dedupe_urls(searched + base_urls)
+            await _probe(list(ordered[:8]))
+        elif is_long_running and use_key_visual_search:
             # Long-running shows (e.g. One Piece 1999): fetch latest arc key visual first
             query = build_key_visual_query(item)
             searched = await asyncio.to_thread(self._key_visual_search, query, 5)

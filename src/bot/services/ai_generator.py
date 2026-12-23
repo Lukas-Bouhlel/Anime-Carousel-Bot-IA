@@ -295,7 +295,10 @@ async def enrich_and_store_from_sources(
         if not item.image_url and not item.candidate_image_urls:
             continue
         try:
-            image_bytes, mime_type = await anilist.select_best_image(item)
+            image_bytes, mime_type = await anilist.select_best_image(
+                item,
+                prefer_aesthetic_art=(category is Category.ANECDOTE),
+            )
         except AnimeSourceError as exc:
             logger.warning("Skipping %s (image download failed): %s", item.title, exc)
             continue
