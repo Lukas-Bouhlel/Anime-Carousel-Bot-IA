@@ -327,6 +327,66 @@ async def enrich_and_store_from_sources(
     return created
 
 
+def build_fallback_tiktok_caption(slides: list[Slide], category: Category) -> str:
+    """Build a structured French TikTok caption without calling Gemini."""
+    lines = [
+        f"🔥 {category.label.upper()} — LES SORTIES & ACTUS ANIME À NE PAS RATER ! 🔥",
+        "",
+        "Les fans d'anime sont gâtés ! Voici les temps forts de ce carrousel 👀👇",
+        "",
+    ]
+    for s in slides[:12]:
+        lines.append(f"• {s.title}")
+    lines.extend(
+        [
+            "",
+            "💬 Lequel tu attends le plus ? Dis-le en commentaire !",
+            "#anime #animefr #manga #otaku #pourtoi",
+        ]
+    )
+    return "\n".join(lines)[:3800]
+
+
+async def generate_tiktok_caption(
+    slides: list[Slide],
+    category: Category,
+    generator: GeminiCarouselGenerator | None = None,
+) -> str:
+    """Generate a viral French TikTok description matching the carousel slides."""
+    if not slides:
+        return build_fallback_tiktok_caption(slides, category)
+    if generator is None:
+        return build_fallback_tiktok_caption(slides, category)
+
+    summary = "\n".join(f"- {s.title}: {s.description[:280]}" for s in slides[:12])
+    prompt = (
+        "Tu es un créateur de contenu anime/manga viral sur TikTok en français.\n"
+        f"Catégorie du carrousel : {category.label}.\n"
+        "Voici les slides exactes :\n"
+        f"{summary}\n\n"
+        "Écris UNE description TikTok en français dans ce style précis :\n"
+        "- Accroche majuscules avec emojis 🔥 (ex: « 🔥 SORTIES ANIME DU MOIS ! 🔥 »)\n"
+        "- 1 courte phrase d'intro dynamique avec emojis\n"
+        "- 1 ligne par anime avec un emoji adapté : « <emoji> Titre (date si connue) — mini accroche punchy en 1 phrase ! »\n"
+        "- 1 question finale engageante invitant à commenter\n"
+        "- 5 hashtags pertinents à la fin (#anime #animefr ...)\n"
+        "Règles : texte brut uniquement (pas de Markdown, pas de HTML), max 2200 caractères, n'invente aucun anime absent de la liste."
+    )
+    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+    body: dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.75},
+    }
+    try:
+        data = await generator._post_json(url, body, timeout=30.0)
+        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        if raw:
+            return raw[:3800]
+    except (AIGenerationError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("TikTok caption generation failed, using fallback: %s", exc)
+    return build_fallback_tiktok_caption(slides, category)
+
+
 async def generate_and_store_carousel(
     service: CarouselService,
     generator: GeminiCarouselGenerator,

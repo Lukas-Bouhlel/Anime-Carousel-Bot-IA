@@ -21,6 +21,7 @@ from bot.services.ai_generator import (
     AIGenerationError,
     GeminiCarouselGenerator,
     enrich_and_store_from_sources,
+    generate_tiktok_caption,
 )
 from bot.services.anime_sources import AnimeSourceError
 from bot.services.carousel_service import CarouselService, ValidationError
@@ -421,6 +422,9 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             None,
         )
 
+        generator = context.bot_data.get(AI_GENERATOR_KEY)
+        ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
+        caption = await generate_tiktok_caption(slides, category, ai_gen)
         try:
             mp4_path = await builder.build_mp4(local_paths, music_path=None)
             draft = await tiktok.upload_draft(mp4_path)
@@ -432,17 +436,19 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
             return
 
-        top_title = html.escape(slides[0].title)
         await _safe_edit(
             query.edit_message_text,
             f"✅ <b>Brouillon envoyé sur TikTok !</b>\n"
             f"ID : <code>{html.escape(draft.publish_id)}</code>\n\n"
             "Ouvre <b>TikTok → Boîte de réception / Brouillons</b>, ajoute une "
-            "<b>cover piano tendance</b> et clique sur <b>Publier</b>.\n\n"
-            f"Caption suggérée :\n"
-            f"<code>{top_title} — {html.escape(category.label)} #anime #animefr #manga #pourtoi</code>",
+            "<b>cover piano tendance</b> et clique sur <b>Publier</b>.",
             build_studio_actions_keyboard(category),
         )
+        if update.effective_message is not None:
+            await update.effective_message.reply_text(
+                f"📝 <b>Description TikTok prête à copier :</b>\n\n{html.escape(caption)}",
+                parse_mode=ParseMode.HTML,
+            )
         return
 
     if len(parts) == 3 and parts[1] == "ttp" and parts[2] in _CODE_TO_CAT:
@@ -479,7 +485,9 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
 
         top_title = slides[0].title
-        caption = f"{top_title} — {category.label} #anime #animefr #manga #pourtoi"
+        generator = context.bot_data.get(AI_GENERATOR_KEY)
+        ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
+        caption = await generate_tiktok_caption(slides, category, ai_gen)
         try:
             public_urls = await host.publish_slides(local_paths)
             draft = await tiktok.upload_photo_carousel_draft(
@@ -503,6 +511,11 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "ajoute une <b>cover piano tendance</b> et clique sur <b>Publier</b> !",
             build_studio_actions_keyboard(category),
         )
+        if update.effective_message is not None:
+            await update.effective_message.reply_text(
+                f"📝 <b>Description TikTok prête à copier :</b>\n\n{html.escape(caption)}",
+                parse_mode=ParseMode.HTML,
+            )
         return
 
     await query.answer("Action studio inconnue.")
