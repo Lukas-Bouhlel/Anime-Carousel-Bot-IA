@@ -58,7 +58,52 @@ VIDEO_BUILDER_KEY: Final[str] = "video_builder"
 TIKTOK_CLIENT_KEY: Final[str] = "tiktok_client"
 MEDIA_HOST_KEY: Final[str] = "media_host"
 _PENDING_TRIBUTES_KEY: Final[str] = "pending_tributes"
+_PENDING_TRIBUTE_SEL_KEY: Final[str] = "pending_tribute_selected"
+_PENDING_TRIBUTE_MODE_KEY: Final[str] = "pending_tribute_period"
 _PENDING_MOVIES_KEY: Final[str] = "pending_movies"
+
+
+def _build_tribute_selector_keyboard(
+    people: list[TributeCandidate],
+    selected: set[int],
+    period_label: str,
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Build an interactive multi-select Telegram checklist before generating tributes."""
+    lines = [
+        f"🕊️ <b>Hommages trouvés {html.escape(period_label)}</b> ({len(selected)}/{len(people)} sélectionné(s)) :",
+        "<i>Coche/décoche les artistes puis appuie sur <b>Valider & générer</b>.</i>\n",
+    ]
+    rows: list[list[InlineKeyboardButton]] = []
+    for idx, cand in enumerate(people):
+        checked = idx in selected
+        icon = "✅" if checked else "⬜"
+        date_str = format_french_date(cand.passing_date)
+        lines.append(f"{icon} <b>{html.escape(cand.person_name)}</b> — {date_str}")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{icon} {cand.person_name[:28]} ({cand.passing_date.strftime('%d/%m')})",
+                    callback_data=f"s:tribt:{idx}",
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton("☑️ Tout cocher", callback_data="s:triball:1"),
+            InlineKeyboardButton("☐ Tout décocher", callback_data="s:triball:0"),
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                f"🚀 Valider & générer ({len(selected)})",
+                callback_data="s:tribgo",
+            )
+        ]
+    )
+    rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 _CAT_TO_CODE: Final[dict[Category, str]] = {
     Category.TOP_MOIS: "tm",
@@ -259,11 +304,6 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     if data in {"s:tribm", "s:triby"}:
-        service = context.bot_data.get(SERVICE_KEY)
-        if not isinstance(service, CarouselService):
-            await query.answer("Service indisponible.", show_alert=True)
-            return
-
         today = date.today()
         is_month = data == "s:tribm"
         period_label = (
@@ -281,14 +321,14 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         people = await fetch_period_tributes(
             today.year,
             today.month if is_month else None,
-            limit=8,
+            limit=10,
         )
         if not people:
             if is_month:
                 await _safe_edit(
                     query.edit_message_text,
                     f"🕊️ Aucun hommage trouvé <b>{period_label}</b>.\n"
-                    f"Veux-tu générer le carrousel hommage de toute l'année <b>{today.year}</b> ?",
+                    f"Veux-tu consulter les hommages de toute l'année <b>{today.year}</b> ?",
                     InlineKeyboardMarkup(
                         [
                             [InlineKeyboardButton(f"🕯️ Voir {today.year}", callback_data="s:triby")],
@@ -304,24 +344,88 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 )
             return
 
+        # Pre-select ALL found artists; wait for explicit admin confirmation before generating
+        selected = set(range(len(people)))
+        context.bot_data[_PENDING_TRIBUTES_KEY] = people
+        context.bot_data[_PENDING_TRIBUTE_SEL_KEY] = selected
+        context.bot_data[_PENDING_TRIBUTE_MODE_KEY] = period_label
+
+        text, markup = _build_tribute_selector_keyboard(people, selected, period_label)
+        await _safe_edit(query.edit_message_text, text, markup)
+        return
+
+    if data.startswith("s:tribt:") or data.startswith("s:triball:"):
+        people_obj = context.bot_data.get(_PENDING_TRIBUTES_KEY)
+        selected_obj = context.bot_data.get(_PENDING_TRIBUTE_SEL_KEY)
+        period_label = str(context.bot_data.get(_PENDING_TRIBUTE_MODE_KEY, ""))
+        if not isinstance(people_obj, list) or not isinstance(selected_obj, set):
+            await query.answer("Session expirée, relance 🕊️ Hommages.", show_alert=True)
+            return
+
+        if data.startswith("s:triball:"):
+            flag = data.split(":")[-1]
+            selected_obj = set(range(len(people_obj))) if flag == "1" else set()
+            context.bot_data[_PENDING_TRIBUTE_SEL_KEY] = selected_obj
+        else:
+            raw_idx = data.split(":")[-1]
+            if raw_idx.isdigit():
+                idx = int(raw_idx)
+                if 0 <= idx < len(people_obj):
+                    if idx in selected_obj:
+                        selected_obj.remove(idx)
+                    else:
+                        selected_obj.add(idx)
+
+        await query.answer()
+        text, markup = _build_tribute_selector_keyboard(people_obj, selected_obj, period_label)
+        await _safe_edit(query.edit_message_text, text, markup)
+        return
+
+    if data == "s:tribgo":
+        people_obj = context.bot_data.get(_PENDING_TRIBUTES_KEY)
+        selected_obj = context.bot_data.get(_PENDING_TRIBUTE_SEL_KEY)
+        period_label = str(context.bot_data.get(_PENDING_TRIBUTE_MODE_KEY, ""))
+        if not isinstance(people_obj, list) or not isinstance(selected_obj, set):
+            await query.answer("Session expirée, relance 🕊️ Hommages.", show_alert=True)
+            return
+        chosen = [people_obj[i] for i in sorted(selected_obj) if 0 <= i < len(people_obj)]
+        if not chosen:
+            await query.answer("Sélectionne au moins 1 artiste avant de valider.", show_alert=True)
+            return
+
+        service = context.bot_data.get(SERVICE_KEY)
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return
+
+        await query.answer(f"Génération de {len(chosen)} hommage(s)...")
+        await _safe_edit(
+            query.edit_message_text,
+            f"🕊️ Génération en cours ({len(chosen)} hommage(s) {html.escape(period_label)})...",
+            None,
+        )
+
         settings = context.bot_data.get(SETTINGS_KEY)
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
         tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
-        portrait_pool = tuple(c.image_bytes for c in people if c.image_bytes is not None)
-        cover_path = tribute_renderer.render_cover_to_file(
-            period_label=period_label,
-            total_people=len(people),
-            portrait_images=portrait_pool,
-        )
-
         prev = service.list_slides(category=Category.ACTUS, active_only=False)
-        service.create_slide(
-            category=Category.ACTUS,
-            title=f"En mémoire — Hommages {period_label}",
-            description=f"{len(people)} grand(s) artiste(s) honoré(s). Merci pour leur héritage.",
-            media_url=cover_path,
-        )
-        for cand in people:
+
+        # Include mosaic cover slide when generating 2+ tributes
+        if len(chosen) >= 2:
+            portrait_pool = tuple(c.image_bytes for c in chosen if c.image_bytes is not None)
+            cover_path = tribute_renderer.render_cover_to_file(
+                period_label=period_label,
+                total_people=len(chosen),
+                portrait_images=portrait_pool,
+            )
+            service.create_slide(
+                category=Category.ACTUS,
+                title=f"En mémoire — Hommages {period_label}",
+                description=f"{len(chosen)} grand(s) artiste(s) honoré(s). Merci pour leur héritage.",
+                media_url=cover_path,
+            )
+
+        for cand in chosen:
             png_path = tribute_renderer.render_to_file(
                 person_name=cand.person_name,
                 tribute_message=cand.summary,
@@ -340,9 +444,10 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             if old.id is not None:
                 service.delete_slide(old.id)
 
+        cover_note = "1 couverture + " if len(chosen) >= 2 else ""
         await _safe_edit(
             query.edit_message_text,
-            f"🕯️ <b>Carrousel Hommage prêt</b> : 1 couverture + <b>{len(people)} slide(s)</b> ({period_label}) !",
+            f"🕯️ <b>Carrousel Hommage prêt</b> : {cover_note}<b>{len(chosen)} slide(s)</b> ({html.escape(period_label)}) !",
             build_studio_actions_keyboard(Category.ACTUS),
         )
         await send_carousel(update, context, category=Category.ACTUS, start_index=0)
