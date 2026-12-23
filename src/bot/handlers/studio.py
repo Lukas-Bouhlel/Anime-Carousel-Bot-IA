@@ -44,6 +44,7 @@ from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.tribute_service import (
     TributeCandidate,
     TributeSlideRenderer,
+    fetch_staff_tribute_assets,
     fetch_today_tributes,
     format_french_date,
 )
@@ -263,11 +264,12 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.answer("Service indisponible.", show_alert=True)
             return
 
-        await query.answer("Génération de la slide Hommage N&B...")
-        settings = context.bot_data.get(SETTINGS_KEY)
-        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
-        tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
-        message_text = cand.summary or cand.headline
+        await query.answer("Récupération de la vraie photo & œuvres...")
+        portrait_bytes, birth_year, staff_dod, work_images, work_titles = await fetch_staff_tribute_assets(
+            cand.person_name
+        )
+        final_date = staff_dod or cand.passing_date
+        message_text = f"Auteur de {', '.join(work_titles[:2])}" if work_titles else (cand.summary or cand.headline)
         ai_gen = context.bot_data.get(AI_GENERATOR_KEY)
         if isinstance(ai_gen, GeminiCarouselGenerator):
             try:
@@ -279,9 +281,9 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                                 "parts": [
                                     {
                                         "text": (
-                                            "Rédige UN court message d'hommage sobre, respectueux et factuel en français "
-                                            "(max 200 caractères, sans HTML, sans invention) mentionnant de quelles œuvres il/elle "
-                                            f"était auteur/seiyū à partir de cette actu :\nTitre : {cand.headline}\nRésumé : {cand.summary}"
+                                            "Rédige UNE seule courte ligne d'hommage sobre en français "
+                                            "(max 95 caractères, sans HTML, sans invention) citant les œuvres majeures :\n"
+                                            f"Nom : {cand.person_name}\nŒuvres : {', '.join(work_titles)}\nActu : {cand.headline}"
                                         )
                                     }
                                 ]
@@ -292,14 +294,19 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 )
                 fr_msg = str(resp["candidates"][0]["content"]["parts"][0]["text"]).strip()
                 if fr_msg:
-                    message_text = fr_msg[:240]
+                    message_text = fr_msg[:110]
             except (AIGenerationError, KeyError, IndexError, TypeError):
                 pass
+        settings = context.bot_data.get(SETTINGS_KEY)
+        media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
+        tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
         png_path = tribute_renderer.render_to_file(
             person_name=cand.person_name,
             tribute_message=message_text,
-            passing_date=cand.passing_date,
-            image_bytes=cand.image_bytes,
+            passing_date=final_date,
+            image_bytes=portrait_bytes or cand.image_bytes,
+            birth_year=birth_year or cand.birth_year,
+            work_images=work_images or cand.work_images,
         )
         prev = service.list_slides(category=Category.ACTUS, active_only=False)
         service.create_slide(
