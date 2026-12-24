@@ -40,18 +40,18 @@ from bot.services.slide_renderer import (
 
 logger = logging.getLogger(__name__)
 
-# Strict centered TikTok ATH-safe box: x in [165..915] (750px centered), y in [300..1344]
-# Clears top tabs (0..260), right action rail (920..1080), and bottom caption/dots/nav (1390..1920).
-_SAFE_X: Final[int] = 165
-_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 750 px, dead-center at x=540
-_TOP_Y: Final[int] = 300
-_PILL_Y: Final[int] = 930
-_TITLE_SLOT_TOP: Final[int] = 990
-_TITLE_SLOT_BOT: Final[int] = 1108
-_META_Y: Final[int] = 1126
-_PITCH_Y: Final[int] = 1172
-_DIVIDER_Y: Final[int] = 1296
-_FOOTER_Y: Final[int] = 1316
+# Calibrated directly from real TikTok 1080x2400 preview screenshots (y_screen = y_photo - 119):
+# Clears top header/"Aperçu"/"2/6" (0..450), right icon rail (x >= 949), and bottom swipe dots (y >= 1695).
+_SAFE_X: Final[int] = 155
+_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 770 px, centered at x=540
+_TOP_Y: Final[int] = 468
+_PILL_Y: Final[int] = 1164
+_TITLE_SLOT_TOP: Final[int] = 1226
+_TITLE_SLOT_BOT: Final[int] = 1344
+_META_Y: Final[int] = 1362
+_PITCH_Y: Final[int] = 1408
+_DIVIDER_Y: Final[int] = 1524
+_FOOTER_Y: Final[int] = 1544
 
 _BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
 _GOLD_TOP: Final[tuple[int, int, int]] = (255, 244, 202)
@@ -528,12 +528,12 @@ class Expected2027Renderer:
         canvas = Image.alpha_composite(canvas, veil)
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(520):
-            t = 1.0 - (y / 520)
+        for y in range(620):
+            t = 1.0 - (y / 620)
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(218 * (t**1.25))))
-        for y in range(1040, SLIDE_HEIGHT):
-            t = min(1.0, (y - 1040) / 480)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(246 * (t**1.2))))
+        for y in range(1220, SLIDE_HEIGHT):
+            t = min(1.0, (y - 1220) / 480)
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(248 * (t**1.2))))
         canvas = Image.alpha_composite(canvas, vig)
         canvas = Image.alpha_composite(
             canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=27, intensity=5)
@@ -585,25 +585,25 @@ class Expected2027Renderer:
             (rx2 - tb_w // 2, _TOP_Y + 22), top_badge, font=kicker_font, fill=(24, 18, 8, 255), anchor="mm"
         )
 
-        # Centered luxury hero stack strictly inside safe box [165..915] × [300..1344]
+        # Centered hero stack in the REAL visible TikTok window (y=468..1572 -> center ~1020)
         cx = SLIDE_WIDTH // 2
         title_font = _load_font(94, "impact", self._fonts_dir)
         sub_font = _load_font(40, "impact", self._fonts_dir)
         pill_font = _load_font(20, "semibold", self._fonts_dir)
         order_font = _load_body_font(23, self._fonts_dir)
 
-        canvas = _draw_gold_text_line(canvas, (cx, 668), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
+        canvas = _draw_gold_text_line(canvas, (cx, 855), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
         draw = ImageDraw.Draw(canvas)
         sub_title = f"LES {len(items)} ANIMES À SURVEILLER"
-        draw.text((cx + 3, 778), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
-        draw.text((cx, 775), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
+        draw.text((cx + 3, 965), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
+        draw.text((cx, 962), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
 
         badge = f"DU #{len(items)} AU #1  ·  OFFICIELS & ANNONCÉS"
         b_tw = _measure_tracked_width(draw, badge, pill_font, tracking=2)
         bw = b_tw + 48
         canvas = _draw_glowing_pill(
             canvas,
-            (cx - bw // 2, 852, cx + bw // 2, 902),
+            (cx - bw // 2, 1040, cx + bw // 2, 1090),
             _CRIMSON_TOP,
             _CRIMSON_BOT,
             radius=25,
@@ -614,7 +614,7 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(canvas)
         _draw_tracked_text(
             draw,
-            (cx - b_tw // 2, 865),
+            (cx - b_tw // 2, 1053),
             badge,
             pill_font,
             (255, 255, 255, 255),
@@ -623,7 +623,7 @@ class Expected2027Renderer:
         )
 
         hint = "Du moins attendu au plus attendu"
-        draw.text((cx, 934), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
+        draw.text((cx, 1122), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
 
         canvas = self._draw_footer(canvas, cta="SWIPE →")
 
@@ -654,14 +654,14 @@ class Expected2027Renderer:
         except OSError:
             pass
 
-        # Soft top & deep lower obsidian vignette aligned to the centered safe box
+        # Soft top & lower obsidian vignette calibrated so hero art shines richly down to y=1160
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(520):
-            t = 1.0 - y / 520
+        for y in range(620):
+            t = 1.0 - y / 620
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(222 * (t**1.25))))
-        for y in range(740, SLIDE_HEIGHT):
-            t = min(1.0, (y - 740) / 500)
+        for y in range(960, SLIDE_HEIGHT):
+            t = min(1.0, (y - 960) / 520)
             smooth = t * t * (3.0 - 2.0 * t)
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(248 * smooth)))
         canvas = Image.alpha_composite(canvas, vig)
@@ -734,7 +734,7 @@ class Expected2027Renderer:
         title_upper = item.title.upper()
         title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = _load_font(60, "impact", self._fonts_dir)
         title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
-        # Prefer breaking cleanly right after ':' instead of leaving a 1-word orphan on line 2
+        # Prefer breaking cleanly right after ':' or before 'SAISON' (avoid orphan '2'/'3')
         if len(title_lines) == 2 and ":" in title_upper:
             left_part, right_part = title_upper.split(":", 1)
             candidate_pair = [f"{left_part.strip()}:", right_part.strip()]
@@ -744,6 +744,22 @@ class Expected2027Renderer:
                 if p
             ):
                 title_lines = [p for p in candidate_pair if p]
+        elif len(title_lines) == 2 and len(title_lines[1].strip()) <= 3:
+            if " SAISON " in title_upper:
+                left_s, right_s = title_upper.rsplit(" SAISON ", 1)
+                candidate_s = [left_s.strip(), f"SAISON {right_s.strip()}"]
+                if all(
+                    (int(draw.textbbox((0, 0), p, font=title_font)[2]) <= _CONTENT_W)
+                    for p in candidate_s
+                ):
+                    title_lines = candidate_s
+            else:
+                for size in (54, 48, 44):
+                    smaller = _load_font(size, "impact", self._fonts_dir)
+                    if int(draw.textbbox((0, 0), title_upper, font=smaller)[2]) <= _CONTENT_W:
+                        title_font = smaller
+                        title_lines = [title_upper]
+                        break
         line_gap = 8
         if len(title_lines) > 2:
             for size in (54, 48, 42, 38):
