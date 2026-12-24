@@ -40,18 +40,23 @@ from bot.services.slide_renderer import (
 
 logger = logging.getLogger(__name__)
 
-# Strict centered TikTok ATH-safe box: x in [165..915] (750px centered), y in [300..1344]
-# Clears top tabs (0..260), right action rail (920..1080), and bottom caption/dots/nav (1390..1920).
-_SAFE_X: Final[int] = 165
-_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 750 px, dead-center at x=540
-_TOP_Y: Final[int] = 300
-_PILL_Y: Final[int] = 930
-_TITLE_SLOT_TOP: Final[int] = 990
-_TITLE_SLOT_BOT: Final[int] = 1108
-_META_Y: Final[int] = 1126
-_PITCH_Y: Final[int] = 1172
-_DIVIDER_Y: Final[int] = 1296
-_FOOTER_Y: Final[int] = 1316
+# Exact measurements from real TikTok 1080x2400 Aperçu AND published Feed screenshots:
+# TikTok mounts 1080x1920 at y_screen = y_photo - 132 on BOTH screens!
+# Top band (0..390) clears status + "LIVE | Suivis | Pour toi" / "Aperçu" (y_photo <= 365).
+# Bottom band (1640..1920) melts into swipe dots (y_photo = 1706) + caption/nav bar.
+# Right rail icons start at x_photo = 949 -> x in [155..925] stays cleanly centered & clear.
+_ART_TOP_Y: Final[int] = 390
+_ART_BOT_Y: Final[int] = 1640
+_SAFE_X: Final[int] = 155
+_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 770 px, dead-center at x=540
+_TOP_Y: Final[int] = 430
+_PILL_Y: Final[int] = 1190
+_TITLE_SLOT_TOP: Final[int] = 1252
+_TITLE_SLOT_BOT: Final[int] = 1370
+_META_Y: Final[int] = 1388
+_PITCH_Y: Final[int] = 1434
+_DIVIDER_Y: Final[int] = 1554
+_FOOTER_Y: Final[int] = 1574
 
 _BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
 _GOLD_TOP: Final[tuple[int, int, int]] = (255, 244, 202)
@@ -509,31 +514,35 @@ class Expected2027Renderer:
         mosaic = _order_cover_mosaic(items)
         cols = max(1, min(5, len(mosaic)))
         col_w = SLIDE_WIDTH // cols
+        band_h = _ART_BOT_Y - _ART_TOP_Y
+        band_img = Image.new("RGBA", (SLIDE_WIDTH, band_h), (*_BG_OBSIDIAN, 255))
         for idx, item in enumerate(mosaic[:cols]):
             try:
                 with Image.open(io.BytesIO(item.image_bytes)) as raw:
+                    tw = col_w + (SLIDE_WIDTH - col_w * cols if idx == cols - 1 else 0)
                     tile = ImageOps.fit(
                         raw.convert("RGB"),
-                        (col_w + (SLIDE_WIDTH - col_w * cols if idx == cols - 1 else 0), SLIDE_HEIGHT),
+                        (tw, band_h),
                         method=Image.Resampling.LANCZOS,
                         centering=(0.5, 0.25),
                     )
                     tile = ImageEnhance.Color(tile).enhance(1.14)
-                    canvas.paste(tile.convert("RGBA"), (idx * col_w, 0))
+                    band_img.paste(tile.convert("RGBA"), (idx * col_w, 0))
             except OSError:
                 continue
 
-        # Balanced obsidian veil + smooth cinema vignette matching item slides
-        veil = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (*_BG_OBSIDIAN, 152))
-        canvas = Image.alpha_composite(canvas, veil)
+        # Balanced veil + smooth top/bottom obsidian fade into letterbox bands
+        veil = Image.new("RGBA", (SLIDE_WIDTH, band_h), (*_BG_OBSIDIAN, 152))
+        band_img = Image.alpha_composite(band_img, veil)
+        canvas.paste(band_img, (0, _ART_TOP_Y))
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(520):
-            t = 1.0 - (y / 520)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(218 * (t**1.25))))
-        for y in range(1040, SLIDE_HEIGHT):
-            t = min(1.0, (y - 1040) / 480)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(246 * (t**1.2))))
+        for y in range(_ART_TOP_Y, _ART_TOP_Y + 120):
+            t = 1.0 - ((y - _ART_TOP_Y) / 120)
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * (t**1.35))))
+        for y in range(1320, _ART_BOT_Y + 1):
+            t = min(1.0, (y - 1320) / (_ART_BOT_Y - 1320))
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * (t**1.2))))
         canvas = Image.alpha_composite(canvas, vig)
         canvas = Image.alpha_composite(
             canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=27, intensity=5)
@@ -585,25 +594,25 @@ class Expected2027Renderer:
             (rx2 - tb_w // 2, _TOP_Y + 22), top_badge, font=kicker_font, fill=(24, 18, 8, 255), anchor="mm"
         )
 
-        # Centered luxury hero stack strictly inside safe box [165..915] × [300..1344]
+        # Centered hero stack inside the obsidian-framed mosaic (y=390..1640 -> center ~1015)
         cx = SLIDE_WIDTH // 2
         title_font = _load_font(94, "impact", self._fonts_dir)
         sub_font = _load_font(40, "impact", self._fonts_dir)
         pill_font = _load_font(20, "semibold", self._fonts_dir)
         order_font = _load_body_font(23, self._fonts_dir)
 
-        canvas = _draw_gold_text_line(canvas, (cx, 668), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
+        canvas = _draw_gold_text_line(canvas, (cx, 845), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
         draw = ImageDraw.Draw(canvas)
         sub_title = f"LES {len(items)} ANIMES À SURVEILLER"
-        draw.text((cx + 3, 778), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
-        draw.text((cx, 775), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
+        draw.text((cx + 3, 955), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
+        draw.text((cx, 952), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
 
         badge = f"DU #{len(items)} AU #1  ·  OFFICIELS & ANNONCÉS"
         b_tw = _measure_tracked_width(draw, badge, pill_font, tracking=2)
         bw = b_tw + 48
         canvas = _draw_glowing_pill(
             canvas,
-            (cx - bw // 2, 852, cx + bw // 2, 902),
+            (cx - bw // 2, 1028, cx + bw // 2, 1078),
             _CRIMSON_TOP,
             _CRIMSON_BOT,
             radius=25,
@@ -614,7 +623,7 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(canvas)
         _draw_tracked_text(
             draw,
-            (cx - b_tw // 2, 865),
+            (cx - b_tw // 2, 1041),
             badge,
             pill_font,
             (255, 255, 255, 255),
@@ -623,7 +632,7 @@ class Expected2027Renderer:
         )
 
         hint = "Du moins attendu au plus attendu"
-        draw.text((cx, 934), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
+        draw.text((cx, 1110), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
 
         canvas = self._draw_footer(canvas, cta="SWIPE →")
 
@@ -640,30 +649,32 @@ class Expected2027Renderer:
         year: int = 2027,
     ) -> bytes:
         canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (*_BG_OBSIDIAN, 255))
+        # Place full-width artwork BELOW the TikTok top bar band (y=390..1580) so no hero/horns get clipped
+        art_h = _ART_BOT_Y - _ART_TOP_Y
         try:
             with Image.open(io.BytesIO(item.image_bytes)) as raw:
                 hero = ImageOps.fit(
                     raw.convert("RGB"),
-                    (SLIDE_WIDTH, SLIDE_HEIGHT),
+                    (SLIDE_WIDTH, art_h),
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.22),
                 )
                 hero = ImageEnhance.Color(hero).enhance(1.13)
                 hero = ImageEnhance.Contrast(hero).enhance(1.07)
-                canvas = hero.convert("RGBA")
+                canvas.paste(hero.convert("RGBA"), (0, _ART_TOP_Y))
         except OSError:
             pass
 
-        # Soft top & deep lower obsidian vignette aligned to the centered safe box
+        # Smooth feather into top obsidian band (under "Suivis | Pour toi") and bottom obsidian band (dots/caption)
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(520):
-            t = 1.0 - y / 520
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(222 * (t**1.25))))
-        for y in range(740, SLIDE_HEIGHT):
-            t = min(1.0, (y - 740) / 500)
+        for y in range(_ART_TOP_Y, _ART_TOP_Y + 135):
+            t = 1.0 - (y - _ART_TOP_Y) / 135
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * (t**1.35))))
+        for y in range(1010, _ART_BOT_Y + 1):
+            t = min(1.0, (y - 1010) / 530)
             smooth = t * t * (3.0 - 2.0 * t)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(248 * smooth)))
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * smooth)))
         canvas = Image.alpha_composite(canvas, vig)
         canvas = Image.alpha_composite(
             canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=item.rank * 37, intensity=4)
