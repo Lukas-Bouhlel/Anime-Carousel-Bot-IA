@@ -16,7 +16,13 @@ from bot.services.actu_30s import (
     compute_beat_durations,
     render_beat_overlays,
 )
-from bot.services.expected_2027 import Expected2027Renderer, ExpectedAnime, _format_date_label
+from bot.services.expected_2027 import (
+    Expected2027Renderer,
+    ExpectedAnime,
+    _format_date_label,
+    _format_type_label,
+    fetch_expected_2027,
+)
 from bot.ui.keyboards import CALLBACK_MAX_BYTES
 
 
@@ -34,12 +40,16 @@ def test_format_date_label_official_vs_announced() -> None:
 
 
 def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
+    assert _format_type_label("TV") == "ANIME"
+    assert _format_type_label("ONA") == "ANIME"
+    assert _format_type_label("MOVIE") == "FILM"
+
     items = [
         ExpectedAnime(
             rank=i,
             title=f"Anime Test {i}",
             pitch_fr="Une suite monumentale attendue par des millions de fans.",
-            format_label="SÉRIE TV" if i % 2 else "FILM",
+            format_label="ANIME" if i % 2 else "FILM",
             date_label="OCT. 2027" if i == 1 else "2027",
             is_official=(i == 1),
             studio="MAPPA",
@@ -47,7 +57,7 @@ def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
             source_url="https://anilist.co/anime/1",
             image_bytes=_solid_png((40 * i, 20, 80)),
         )
-        for i in range(1, 6)
+        for i in (5, 4, 3, 2, 1)
     ]
     renderer = Expected2027Renderer(media_dir=tmp_path)
     cover_path, item_paths = renderer.render_pack_to_files(items, year=2027)
@@ -57,6 +67,46 @@ def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
     for path_str in [cover_path, *item_paths]:
         with Image.open(path_str) as im:
             assert im.size == (1080, 1920)
+
+
+async def test_fetch_expected_2027_countdown_order_and_anime_label() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    fake_media = [
+        {
+            "title": {"english": f"Show {i}", "romaji": f"Show {i}"},
+            "format": "MOVIE" if i == 2 else "TV",
+            "season": "SPRING",
+            "seasonYear": 2027,
+            "startDate": {"year": 2027, "month": 4, "day": None},
+            "description": "Synopsis test.",
+            "siteUrl": f"https://anilist.co/anime/{i}",
+            "studios": {"nodes": [{"name": "MAPPA"}]},
+            "trailer": {"id": "abc", "site": "youtube"},
+            "coverImage": {"extraLarge": f"https://example.com/{i}.jpg"},
+        }
+        for i in range(1, 6)
+    ]
+    req = httpx.Request("POST", "https://graphql.anilist.co")
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(200, json={"data": {"Page": {"media": fake_media}}}, request=req)
+
+    fake_png = _solid_png((80, 30, 30))
+    mock_dl = AsyncMock(spec=httpx.AsyncClient)
+    mock_dl.get.return_value = httpx.Response(200, content=fake_png, request=httpx.Request("GET", "https://example.com/1.jpg"))
+
+    with (
+        patch("bot.services.expected_2027.fetch_kitsu_poster_url", new=AsyncMock(return_value=None)),
+        patch("bot.services.expected_2027.enhance_image_bytes", new=AsyncMock(return_value=(fake_png, False))),
+        patch("bot.services.expected_2027.httpx.AsyncClient") as mock_cls,
+    ):
+        mock_cls.return_value.__aenter__.return_value = mock_dl
+        results = await fetch_expected_2027(year=2027, limit=5, http_client=mock_http)
+
+    assert [r.rank for r in results] == [5, 4, 3, 2, 1]
+    assert [r.format_label for r in results] == ["ANIME", "ANIME", "ANIME", "FILM", "ANIME"]
 
 
 def test_actu30_beat_durations_exact_and_scaled() -> None:
