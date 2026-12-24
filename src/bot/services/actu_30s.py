@@ -329,15 +329,22 @@ async def write_actu30_script(
     generator: GeminiCarouselGenerator | None,
 ) -> str:
     """Write a tight 4-beat French spoken breaking-news script (~68-82 words, ~28-30s)."""
+    from bot.services.elevenlabs_client import normalize_french_tts_punctuation
+
+    spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
     studio_txt = f"animé par {item.studio}" if item.studio else "qui fait déjà beaucoup parler"
     status_txt = "officiellement daté" if item.is_official else "annoncé"
     trailer_txt = "Et un trailer officiel est déjà disponible ! " if item.has_trailer else ""
+    outro_line = (
+        "Alors, cette annonce, elle vous hype ou pas ? "
+        "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
+    )
     fallback = (
         f"Grosse annonce anime ! {item.title} revient et ça risque de tout casser. "
-        f"Ce nouveau projet {item.format_label.lower()} est {status_txt} pour {item.date_label}, {studio_txt}. "
+        f"Ce nouveau projet {item.format_label.lower()} est {status_txt} pour le {spoken_date}, {studio_txt}. "
         f"{trailer_txt}"
         "C'est clairement l'une des sorties les plus attendues par la communauté cette saison, avec des attentes énormes sur l'animation. "
-        "Et toi, ton avis ? Tu es hypé ou tu attends de voir ? Dis-le en commentaire et abonne-toi !"
+        f"{outro_line}"
     )
     if generator is None:
         return fallback
@@ -347,7 +354,7 @@ async def write_actu30_script(
         "Écris un script VOIX OFF de 30 SECONDES EXACTEMENT (68 à 82 mots en français naturel parlé).\n"
         f"Annonce : {item.title}\n"
         f"Format : {item.format_label}\n"
-        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {item.date_label}\n"
+        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Studio : {item.studio or 'Non précisé'}\n"
         f"Trailer officiel dispo : {'Oui' if item.has_trailer else 'Non'}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:450]}\n\n"
@@ -355,8 +362,9 @@ async def write_actu30_script(
         "1. 0–3s : L'annonce choc immédiate (phrase ultra courte).\n"
         "2. 3–20s : Les détails concrets (date, studio, format, ce qu'on sait vraiment).\n"
         "3. 20–26s : Pourquoi c'est énorme / important pour les fans.\n"
-        "4. 26–30s : Termine obligatoirement par une question au public incluant « ton avis » et « abonne-toi ».\n"
+        f"4. 26–30s : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
+        "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
         "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
         "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "

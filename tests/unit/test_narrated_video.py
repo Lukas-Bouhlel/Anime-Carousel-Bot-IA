@@ -125,9 +125,12 @@ def test_normalize_french_tts_punctuation_restores_apostrophes_and_months() -> N
     raw = "C est l anime d un studio culte,sorti le 02 AVR. 2027 et qu il faut voir  , ca va etre tres lourd deja"
     out = normalize_french_tts_punctuation(raw)
     assert "C'est l'anime d'un" in out
-    assert "02 avril 2027" in out
+    assert "2 avril 2027" in out
     assert "qu'il" in out
     assert "ça va être très lourd déjà." in out
     assert ", sorti" in out
+    # Regression guard: "vingt sept." (27 / 2027) MUST NEVER become "septembre"
+    assert normalize_french_tts_punctuation("En deux mille vingt sept.") == "En deux mille vingt sept."
+    assert normalize_french_tts_punctuation("Le 15 SEPT. 2027.") == "Le 15 septembre 2027."
     # Curly quotes & spaced apostrophes normalized cleanly
     assert normalize_french_tts_punctuation("L’ anime c ' est top !") == "L'anime c'est top !"

@@ -30,15 +30,17 @@ _FR_ELISION_PAIRS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\b([Jj]usqu) (à|au|aux|en|ici)\b"), r"\1'\2"),
     (re.compile(r"\b([Ll]orsqu|[Pp]uisqu) (il|ils|elle|elles|on|un|une)\b"), r"\1'\2"),
 )
+# Only expand abbreviated months when preceded by a day number (e.g. "02 AVR.", "15 SEPT.")
+# so French "vingt sept." (27 / 2027) NEVER gets rewritten into "septembre"!
 _MONTH_ABBR_FR: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
-    (re.compile(r"\bJANV\.", re.IGNORECASE), "janvier"),
-    (re.compile(r"\bFÉVR\.", re.IGNORECASE), "février"),
-    (re.compile(r"\bAVR\.", re.IGNORECASE), "avril"),
-    (re.compile(r"\bJUIL\.", re.IGNORECASE), "juillet"),
-    (re.compile(r"\bSEPT\.", re.IGNORECASE), "septembre"),
-    (re.compile(r"\bOCT\.", re.IGNORECASE), "octobre"),
-    (re.compile(r"\bNOV\.", re.IGNORECASE), "novembre"),
-    (re.compile(r"\bDÉC\.", re.IGNORECASE), "décembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+JANV\.?", re.IGNORECASE), r"\1 janvier"),
+    (re.compile(r"\b0?(\d{1,2})\s+FÉVR\.?", re.IGNORECASE), r"\1 février"),
+    (re.compile(r"\b0?(\d{1,2})\s+AVR\.?", re.IGNORECASE), r"\1 avril"),
+    (re.compile(r"\b0?(\d{1,2})\s+JUIL\.?", re.IGNORECASE), r"\1 juillet"),
+    (re.compile(r"\b0?(\d{1,2})\s+SEPT\.", re.IGNORECASE), r"\1 septembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+OCT\.?", re.IGNORECASE), r"\1 octobre"),
+    (re.compile(r"\b0?(\d{1,2})\s+NOV\.?", re.IGNORECASE), r"\1 novembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+DÉC\.?", re.IGNORECASE), r"\1 décembre"),
 )
 # Only 100% unambiguous French words missing accents (safe alongside English anime titles)
 _FR_ACCENT_FIXES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
@@ -79,6 +81,13 @@ def normalize_french_tts_punctuation(text: str) -> str:
         out = pattern.sub(repl, out)
     for pattern, full_month in _MONTH_ABBR_FR:
         out = pattern.sub(full_month, out)
+    # Clean leading zero on numeric dates with full month names (e.g. "02 avril 2027" -> "2 avril 2027")
+    out = re.sub(
+        r"\b0([1-9])\s+(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\b",
+        r"\1 \2",
+        out,
+        flags=re.IGNORECASE,
+    )
     # Clean spacing around commas/periods and ensure space after punctuation before next word
     out = re.sub(r"\s+([,.])", r"\1", out)
     out = re.sub(r"([,.!?])(?=[A-Za-zÀ-ÿ])", r"\1 ", out)

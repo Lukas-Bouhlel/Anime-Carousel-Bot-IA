@@ -284,6 +284,7 @@ async def write_viral_voice_script(
         "2. Fait(s) vrai(s) surprenant(s) ou drôle(s), phrases courtes et percutantes. INTERDIT d'inventer.\n"
         "3. Question finale engageante + 'abonne-toi'.\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucune didascalie entre crochets. "
+        "Écris les dates en chiffres avec le mois complet (ex : « 2 avril 2027 »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
         "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
         "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "
