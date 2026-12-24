@@ -124,7 +124,7 @@ def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 def build_studio_category_keyboard() -> InlineKeyboardMarkup:
-    """Build the streamlined /studio editorial menu (no redundant Top 5)."""
+    """Build the streamlined /studio editorial menu (Actualité, Anecdote, Hommages, Film)."""
     rows = [
         [
             InlineKeyboardButton(
@@ -136,11 +136,7 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "💡 Anecdote (Le savais-tu ?)",
                 callback_data=f"s:cat:{_CAT_TO_CODE[Category.ANECDOTE]}",
-            ),
-            InlineKeyboardButton(
-                "⚡ Power Levels",
-                callback_data=f"s:cat:{_CAT_TO_CODE[Category.POWER_LEVEL]}",
-            ),
+            )
         ],
         [
             InlineKeyboardButton(
