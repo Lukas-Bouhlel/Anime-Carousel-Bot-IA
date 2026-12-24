@@ -263,6 +263,54 @@ def _draw_glowing_pill(
     return Image.alpha_composite(out, pill)
 
 
+_PROFILE_IMAGE_EXTS: Final[frozenset[str]] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+
+
+def _load_profile_photo_bytes(profile_dir: str | Path | None = None) -> bytes | None:
+    """Load the user's account avatar from `data/profile_photo/` (or `data/photo_profile/`)."""
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates: list[Path] = []
+    if profile_dir is not None:
+        candidates.append(Path(profile_dir))
+    for base in (Path.cwd(), repo_root):
+        candidates.append(base / "data" / "profile_photo")
+        candidates.append(base / "data" / "photo_profile")
+    for folder in candidates:
+        if not folder.is_dir():
+            continue
+        files = sorted(
+            p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _PROFILE_IMAGE_EXTS
+        )
+        if files:
+            try:
+                return files[0].read_bytes()
+            except OSError:
+                continue
+    return None
+
+
+def _build_circular_avatar(raw_bytes: bytes, radius: int) -> Image.Image | None:
+    """Crop the profile photo into a crisp anti-aliased circular RGBA portrait."""
+    size = radius * 2
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as raw:
+            # Super-sample 4x for silky smooth circular alpha edges
+            ss = size * 4
+            fit = ImageOps.fit(
+                raw.convert("RGB"),
+                (ss, ss),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.48, 0.34),
+            )
+            mask = Image.new("L", (ss, ss), 0)
+            ImageDraw.Draw(mask).ellipse([0, 0, ss - 1, ss - 1], fill=255)
+            out = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+            out.paste(fit.convert("RGBA"), (0, 0), mask)
+            return out.resize((size, size), Image.Resampling.LANCZOS)
+    except OSError:
+        return None
+
+
 def _draw_gold_text_line(
     canvas: Image.Image,
     pos: tuple[int, int],
@@ -890,187 +938,140 @@ class Expected2027Renderer:
         *,
         year: int = 2027,
         kicker: str | None = None,
+        profile_photo_bytes: bytes | None = None,
+        reason_text: str = "Un nouveau top anime chaque semaine",
+        question_text: str | None = None,
     ) -> bytes:
-        """Render a luxury dedicated 'ABONNE-TOI' closing slide matching the obsidian/gold/red theme."""
+        """Render a clean, high-converting 'ABONNE-TOI' closing slide (1080×1920, b=-132px safe)."""
         canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (*_BG_OBSIDIAN, 255))
-        mosaic = _order_cover_mosaic(items)
         band_h = _ART_BOT_Y - _ART_TOP_Y
-        if mosaic:
-            cols = max(1, min(5, len(mosaic)))
-            col_w = SLIDE_WIDTH // cols
-            bg_band = Image.new("RGBA", (SLIDE_WIDTH, band_h), (*_BG_OBSIDIAN, 255))
-            for idx, item in enumerate(mosaic[:cols]):
-                try:
-                    with Image.open(io.BytesIO(item.image_bytes)) as raw:
-                        tw = col_w + (SLIDE_WIDTH - col_w * cols if idx == cols - 1 else 0)
-                        tile = ImageOps.fit(
-                            raw.convert("RGB"),
-                            (tw, band_h),
-                            method=Image.Resampling.BILINEAR,
-                            centering=(0.5, 0.25),
-                        )
-                        bg_band.paste(tile.convert("RGBA"), (idx * col_w, 0))
-                except OSError:
-                    continue
-            bg_band = bg_band.filter(ImageFilter.GaussianBlur(radius=16))
-            bg_band = Image.alpha_composite(bg_band, Image.new("RGBA", (SLIDE_WIDTH, band_h), (*_BG_OBSIDIAN, 210)))
-            canvas.paste(bg_band, (0, _ART_TOP_Y))
 
-        # Smooth feather into top/bottom obsidian bands
+        # 1. Background: pick ONE hero poster (#1 most anticipated if available), blur + ~75% black veil
+        by_rank = sorted(items, key=lambda x: x.rank)
+        bg_item = by_rank[0] if by_rank else None
+        if bg_item is not None:
+            try:
+                with Image.open(io.BytesIO(bg_item.image_bytes)) as raw:
+                    bg = ImageOps.fit(
+                        raw.convert("RGB"),
+                        (SLIDE_WIDTH, band_h),
+                        method=Image.Resampling.LANCZOS,
+                        centering=(0.5, 0.25),
+                    )
+                    bg = bg.filter(ImageFilter.GaussianBlur(radius=22))
+                    # 75% black veil (alpha 192/255) so typography pops effortlessly
+                    bg_rgba = Image.alpha_composite(
+                        bg.convert("RGBA"),
+                        Image.new("RGBA", (SLIDE_WIDTH, band_h), (0, 0, 0, 192)),
+                    )
+                    canvas.paste(bg_rgba, (0, _ART_TOP_Y))
+            except OSError:
+                pass
+
+        # Smooth feather into top (0..390) & bottom (1640..1920) obsidian bands for TikTok b=-132px offset
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(_ART_TOP_Y, _ART_TOP_Y + 150):
-            t = 1.0 - (y - _ART_TOP_Y) / 150
+        for y in range(_ART_TOP_Y, _ART_TOP_Y + 140):
+            t = 1.0 - (y - _ART_TOP_Y) / 140
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * (t**1.3))))
-        for y in range(_ART_BOT_Y - 190, _ART_BOT_Y + 1):
-            t = min(1.0, (y - (_ART_BOT_Y - 190)) / 190)
+        for y in range(_ART_BOT_Y - 170, _ART_BOT_Y + 1):
+            t = min(1.0, (y - (_ART_BOT_Y - 170)) / 170)
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(255 * (t**1.2))))
         canvas = Image.alpha_composite(canvas, vig)
 
-        # Ambient radial crimson + champagne-gold halo behind the centerpiece
+        # Subtle warm radial aura matching profile sunset + gold/red brand
         cx = SLIDE_WIDTH // 2
         glow = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         gdraw = ImageDraw.Draw(glow)
-        gdraw.ellipse([cx - 320, 620, cx + 320, 1240], fill=(*_VIVID_RED, 42))
-        gdraw.ellipse([cx - 190, 580, cx + 190, 960], fill=(*_GOLD_BOT, 34))
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=90))
+        gdraw.ellipse([cx - 260, 500, cx + 260, 1020], fill=(*_GOLD_BOT, 38))
+        gdraw.ellipse([cx - 320, 840, cx + 320, 1340], fill=(*_VIVID_RED, 34))
+        glow = glow.filter(ImageFilter.GaussianBlur(radius=95))
         canvas = Image.alpha_composite(canvas, glow)
         canvas = Image.alpha_composite(
-            canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=99, intensity=5)
+            canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=99, intensity=4)
         )
 
-        # Top glass pill (left) + gold MERCI badge (right) locked at _TOP_Y
-        badge_font = _load_font(20, "semibold", self._fonts_dir)
-        tmp_draw = ImageDraw.Draw(canvas)
-        k_txt = kicker or f"FIN DU TOP {len(items) or 5}  ·  {year}"
-        lw = _measure_tracked_width(tmp_draw, k_txt, badge_font, tracking=2) + 64
-        canvas = _draw_glowing_pill(
-            canvas,
-            (_SAFE_X, _TOP_Y, _SAFE_X + lw, _TOP_Y + 44),
-            (16, 18, 26),
-            (10, 11, 18),
-            radius=22,
-            glow_alpha=58,
-            glow_blur=10,
-            border_rgba=(255, 255, 255, 58),
-        )
-        draw = ImageDraw.Draw(canvas)
-        draw.ellipse([_SAFE_X + 20, _TOP_Y + 17, _SAFE_X + 30, _TOP_Y + 27], fill=(*_VIVID_RED, 255))
-        _draw_tracked_text(draw, (_SAFE_X + 42, _TOP_Y + 11), k_txt, badge_font, (255, 255, 255, 248), tracking=2, shadow=False)
-
-        r_txt = "MERCI"
-        rbox = draw.textbbox((0, 0), r_txt, font=badge_font)
-        rw = int(rbox[2] - rbox[0]) + 42
-        rx2 = _SAFE_X + _CONTENT_W
-        canvas = _draw_glowing_pill(
-            canvas,
-            (rx2 - rw, _TOP_Y, rx2, _TOP_Y + 44),
-            _AMBER_TOP,
-            _AMBER_BOT,
-            radius=22,
-            glow_alpha=95,
-            glow_blur=15,
-            border_rgba=(255, 244, 196, 130),
-        )
-        ImageDraw.Draw(canvas).text((rx2 - rw // 2, _TOP_Y + 22), r_txt, font=badge_font, fill=(26, 19, 8, 255), anchor="mm")
-
-        # Circular glowing monogram emblem (AM)
-        ey = 695
-        er = 74
+        # 2. Top-to-bottom clear hierarchy inside x in [155..925], y in [460..1500]:
+        #    Logo (circular avatar) -> @pseudo -> HUGE ABONNE-TOI -> reason -> specific question
+        avatar_bytes = profile_photo_bytes if profile_photo_bytes is not None else _load_profile_photo_bytes()
+        ey = 640
+        er = 96
         ring_glow = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         rg = ImageDraw.Draw(ring_glow)
-        rg.ellipse([cx - er - 10, ey - er - 10, cx + er + 10, ey + er + 10], outline=(*_VIVID_RED, 165), width=8)
-        ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(radius=14))
+        rg.ellipse([cx - er - 12, ey - er - 12, cx + er + 12, ey + er + 12], outline=(*_VIVID_RED, 160), width=10)
+        ring_glow = ring_glow.filter(ImageFilter.GaussianBlur(radius=18))
         canvas = Image.alpha_composite(canvas, ring_glow)
-        draw = ImageDraw.Draw(canvas)
-        draw.ellipse([cx - er - 6, ey - er - 6, cx + er + 6, ey + er + 6], fill=(14, 16, 24, 248), outline=(*_GOLD_BOT, 225), width=3)
-        draw.ellipse([cx + er - 16, ey + er - 22, cx + er + 2, ey + er - 4], fill=(*_VIVID_RED, 255), outline=(14, 16, 24, 255), width=3)
-        mono_font = _load_font(62, "impact", self._fonts_dir)
-        canvas = _draw_gold_text_line(canvas, (cx, ey), "AM", mono_font, anchor="mm", shadow_offset=3)
-
-        # Account handle
-        draw = ImageDraw.Draw(canvas)
-        handle_font = _load_font(28, "semibold", self._fonts_dir)
-        draw.text((cx, 810), self._handle, font=handle_font, fill=(244, 246, 250, 242), anchor="mt")
-
-        # Giant champagne-gold headline
-        head_font = _load_font(96, "impact", self._fonts_dir)
-        canvas = _draw_gold_text_line(canvas, (cx, 868), "ABONNE-TOI", head_font, anchor="mt", shadow_offset=5)
 
         draw = ImageDraw.Draw(canvas)
-        sub_font = _load_body_font(26, self._fonts_dir)
-        draw.text((cx, 992), "Actus, sorties & Tops anime chaque semaine", font=sub_font, fill=(228, 232, 240, 225), anchor="mt")
+        draw.ellipse(
+            [cx - er - 7, ey - er - 7, cx + er + 7, ey + er + 7],
+            fill=(14, 16, 24, 255),
+            outline=(*_GOLD_BOT, 240),
+            width=4,
+        )
+        avatar = _build_circular_avatar(avatar_bytes, er) if avatar_bytes else None
+        if avatar is not None:
+            canvas.alpha_composite(avatar, dest=(cx - er, ey - er))
+        else:
+            mono_font = _load_font(76, "impact", self._fonts_dir)
+            canvas = _draw_gold_text_line(canvas, (cx, ey), "AM", mono_font, anchor="mm", shadow_offset=3)
 
-        # Three sleek obsidian glass action cards side-by-side inside 770px box
-        card_gap = 20
-        card_w = (_CONTENT_W - 2 * card_gap) // 3  # 243 px each
-        card_y = 1074
-        card_h = 184
-        card_title_font = _load_font(21, "semibold", self._fonts_dir)
-        card_sub_font = _load_body_font(19, self._fonts_dir)
-        specs = [
-            ("heart", "LIKE", "Si ce top t'a plu"),
-            ("comment", "COMMENTE", "Ton #1 en 2027 ?"),
-            ("save", "ENREGISTRE", "Pour ne rien rater"),
-        ]
-        for idx, (icon_kind, label, sub) in enumerate(specs):
-            x1 = _SAFE_X + idx * (card_w + card_gap)
-            x2 = x1 + card_w
-            mid_x = (x1 + x2) // 2
-            canvas = _draw_glowing_pill(
-                canvas,
-                (x1, card_y, x2, card_y + card_h),
-                (20, 22, 32),
-                (11, 13, 20),
-                radius=22,
-                glow_alpha=45,
-                glow_blur=10,
-                border_rgba=(255, 255, 255, 48),
-            )
-            cd = ImageDraw.Draw(canvas)
-            iy = card_y + 54
-            if icon_kind == "heart":
-                cd.ellipse([mid_x - 20, iy - 16, mid_x, iy + 4], fill=(*_VIVID_RED, 255))
-                cd.ellipse([mid_x, iy - 16, mid_x + 20, iy + 4], fill=(*_VIVID_RED, 255))
-                cd.polygon([(mid_x - 19, iy - 2), (mid_x + 19, iy - 2), (mid_x, iy + 22)], fill=(*_VIVID_RED, 255))
-            elif icon_kind == "comment":
-                cd.rounded_rectangle([mid_x - 21, iy - 16, mid_x + 21, iy + 12], radius=10, fill=(*_GOLD_BOT, 255))
-                cd.polygon([(mid_x - 8, iy + 10), (mid_x + 4, iy + 10), (mid_x - 10, iy + 22)], fill=(*_GOLD_BOT, 255))
-            else:
-                cd.polygon(
-                    [
-                        (mid_x - 14, iy - 17),
-                        (mid_x + 14, iy - 17),
-                        (mid_x + 14, iy + 20),
-                        (mid_x, iy + 9),
-                        (mid_x - 14, iy + 20),
-                    ],
-                    fill=(244, 246, 250, 248),
-                )
-            cd.text((mid_x, card_y + 114), label, font=card_title_font, fill=(255, 255, 255, 250), anchor="mm")
-            cd.text((mid_x, card_y + 147), sub, font=card_sub_font, fill=(208, 214, 224, 212), anchor="mm")
+        # Pseudo directly below avatar
+        draw = ImageDraw.Draw(canvas)
+        handle_font = _load_font(30, "semibold", self._fonts_dir)
+        draw.text((cx + 2, 770), self._handle, font=handle_font, fill=(0, 0, 0, 210), anchor="mt")
+        draw.text((cx, 768), self._handle, font=handle_font, fill=(248, 250, 252, 248), anchor="mt")
 
-        # Main vivid-red glowing CTA button below the 3 cards
-        btn_font = _load_font(24, "semibold", self._fonts_dir)
-        btn_txt = "+   REJOINS LA COMMUNAUTÉ"
-        d_tmp = ImageDraw.Draw(canvas)
-        btw = _measure_tracked_width(d_tmp, btn_txt, btn_font, tracking=2)
-        bw = btw + 72
-        by1, by2 = 1316, 1378
+        # HUGE "ABONNE-TOI" champagne-gold headline
+        head_font = _load_font(124, "impact", self._fonts_dir)
+        canvas = _draw_gold_text_line(canvas, (cx, 836), "ABONNE-TOI", head_font, anchor="mt", shadow_offset=6)
+
+        # Reason to follow
+        draw = ImageDraw.Draw(canvas)
+        reason_font = _load_body_font(30, self._fonts_dir)
+        reason_lines = _wrap_to_pixel_width(draw, reason_text, reason_font, _CONTENT_W)[:2]
+        ry = 996
+        for ln in reason_lines:
+            bb = draw.textbbox((cx, ry), ln, font=reason_font, anchor="mt")
+            draw.text((cx + 2, ry + 2), ln, font=reason_font, fill=(0, 0, 0, 200), anchor="mt")
+            draw.text((cx, ry), ln, font=reason_font, fill=(238, 242, 246, 238), anchor="mt")
+            ry = int(bb[3]) + 8
+
+        # Subtle centered red accent divider separating reason from question
+        div_y = ry + 34
+        canvas = _draw_fading_rule(canvas, cx - 140, cx + 140, div_y, _VIVID_RED, max_alpha=180, thickness=3, dot=False)
+
+        # Specific engaging question card
+        q_text = question_text or f"C'est quoi ton #1 pour {year} ?"
+        card_x1, card_x2 = _SAFE_X + 10, _SAFE_X + _CONTENT_W - 10
+        card_y1, card_y2 = div_y + 42, div_y + 216
         canvas = _draw_glowing_pill(
             canvas,
-            (cx - bw // 2, by1, cx + bw // 2, by2),
-            _CRIMSON_TOP,
-            _CRIMSON_BOT,
-            radius=31,
-            glow_alpha=120,
-            glow_blur=20,
-            border_rgba=(255, 200, 200, 100),
+            (card_x1, card_y1, card_x2, card_y2),
+            (22, 24, 34),
+            (11, 13, 20),
+            radius=26,
+            glow_alpha=68,
+            glow_blur=14,
+            border_rgba=(255, 255, 255, 58),
         )
-        bd = ImageDraw.Draw(canvas)
-        bbb = bd.textbbox((0, 0), btn_txt, font=btn_font)
-        bty = (by1 + by2) // 2 - (int(bbb[1]) + int(bbb[3])) // 2
-        _draw_tracked_text(bd, (cx - btw // 2, bty), btn_txt, btn_font, (255, 255, 255, 255), tracking=2, shadow=False)
+        cd = ImageDraw.Draw(canvas)
+        k_font = _load_font(20, "semibold", self._fonts_dir)
+        k_label = kicker or "DIS-LE EN COMMENTAIRE"
+        kw = _measure_tracked_width(cd, k_label, k_font, tracking=3)
+        _draw_tracked_text(cd, (cx - kw // 2, card_y1 + 30), k_label, k_font, (*_VIVID_RED, 255), tracking=3, shadow=False)
+
+        q_font = _load_font(36, "semibold", self._fonts_dir)
+        q_lines = _wrap_to_pixel_width(cd, q_text, q_font, (card_x2 - card_x1) - 64)[:2]
+        if len(q_lines) == 1:
+            cd.text((cx, card_y1 + 108), q_lines[0], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
+        else:
+            cd.text((cx, card_y1 + 92), q_lines[0], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
+            cd.text((cx, card_y1 + 136), q_lines[1], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
+
+        # Gentle save/like reminder underneath the question card
+        hint_font = _load_body_font(23, self._fonts_dir)
+        cd.text((cx, card_y2 + 34), "Like & enregistre pour retrouver ce top", font=hint_font, fill=(208, 214, 224, 200), anchor="mt")
 
         canvas = self._draw_footer(canvas, cta="À TRÈS VITE")
         buf = io.BytesIO()
