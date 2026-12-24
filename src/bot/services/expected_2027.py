@@ -40,17 +40,18 @@ from bot.services.slide_renderer import (
 
 logger = logging.getLogger(__name__)
 
-# Symmetrical horizontal safe margins + IDENTICAL locked Y-anchors across all 5 slides
-_SAFE_X: Final[int] = 90
-_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 900 px, centered at x=540
-_TOP_Y: Final[int] = 212
-_PILL_Y: Final[int] = 1036
-_TITLE_SLOT_TOP: Final[int] = 1100
-_TITLE_SLOT_BOT: Final[int] = 1226
-_META_Y: Final[int] = 1244
-_PITCH_Y: Final[int] = 1294
-_DIVIDER_Y: Final[int] = 1460
-_FOOTER_Y: Final[int] = 1480
+# Strict centered TikTok ATH-safe box: x in [165..915] (750px centered), y in [300..1344]
+# Clears top tabs (0..260), right action rail (920..1080), and bottom caption/dots/nav (1390..1920).
+_SAFE_X: Final[int] = 165
+_CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 750 px, dead-center at x=540
+_TOP_Y: Final[int] = 300
+_PILL_Y: Final[int] = 930
+_TITLE_SLOT_TOP: Final[int] = 990
+_TITLE_SLOT_BOT: Final[int] = 1108
+_META_Y: Final[int] = 1126
+_PITCH_Y: Final[int] = 1172
+_DIVIDER_Y: Final[int] = 1296
+_FOOTER_Y: Final[int] = 1316
 
 _BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
 _GOLD_TOP: Final[tuple[int, int, int]] = (255, 244, 202)
@@ -487,8 +488,9 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(overlay)
         # Ultra-subtle low-opacity hairline above footer
         draw.line([(_SAFE_X, _DIVIDER_Y), (_SAFE_X + _CONTENT_W, _DIVIDER_Y)], fill=(255, 255, 255, 28), width=1)
-        wm_font = _load_body_font(23, self._fonts_dir)
-        cta_font = _load_font(22, "semibold", self._fonts_dir)
+        # Subtle bottom hairline + footer inside strict TikTok ATH-safe box
+        wm_font = _load_body_font(22, self._fonts_dir)
+        cta_font = _load_font(21, "semibold", self._fonts_dir)
         draw.text((_SAFE_X, _FOOTER_Y), self._handle, font=wm_font, fill=_TEXT_WM, anchor="lt")
         cw = _measure_tracked_width(draw, cta, cta_font, tracking=2)
         _draw_tracked_text(
@@ -526,12 +528,12 @@ class Expected2027Renderer:
         canvas = Image.alpha_composite(canvas, veil)
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(480):
-            t = 1.0 - (y / 480)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(215 * (t**1.25))))
-        for y in range(1180, SLIDE_HEIGHT):
-            t = min(1.0, (y - 1180) / 560)
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(242 * (t**1.2))))
+        for y in range(520):
+            t = 1.0 - (y / 520)
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(218 * (t**1.25))))
+        for y in range(1040, SLIDE_HEIGHT):
+            t = min(1.0, (y - 1040) / 480)
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(246 * (t**1.2))))
         canvas = Image.alpha_composite(canvas, vig)
         canvas = Image.alpha_composite(
             canvas, _add_subtle_film_grain(SLIDE_WIDTH, SLIDE_HEIGHT, seed=27, intensity=5)
@@ -583,28 +585,28 @@ class Expected2027Renderer:
             (rx2 - tb_w // 2, _TOP_Y + 22), top_badge, font=kicker_font, fill=(24, 18, 8, 255), anchor="mm"
         )
 
-        # Centered luxury hero stack inside safe window
+        # Centered luxury hero stack strictly inside safe box [165..915] × [300..1344]
         cx = SLIDE_WIDTH // 2
-        title_font = _load_font(104, "impact", self._fonts_dir)
-        sub_font = _load_font(44, "impact", self._fonts_dir)
-        pill_font = _load_font(22, "semibold", self._fonts_dir)
-        order_font = _load_body_font(25, self._fonts_dir)
+        title_font = _load_font(94, "impact", self._fonts_dir)
+        sub_font = _load_font(40, "impact", self._fonts_dir)
+        pill_font = _load_font(20, "semibold", self._fonts_dir)
+        order_font = _load_body_font(23, self._fonts_dir)
 
-        canvas = _draw_gold_text_line(canvas, (cx, 700), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
+        canvas = _draw_gold_text_line(canvas, (cx, 668), f"ATTENTES {year}", title_font, anchor="mt", shadow_offset=5)
         draw = ImageDraw.Draw(canvas)
         sub_title = f"LES {len(items)} ANIMES À SURVEILLER"
-        draw.text((cx + 3, 822), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
-        draw.text((cx, 819), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
+        draw.text((cx + 3, 778), sub_title, font=sub_font, fill=(0, 0, 0, 225), anchor="mt")
+        draw.text((cx, 775), sub_title, font=sub_font, fill=(250, 251, 253, 248), anchor="mt")
 
         badge = f"DU #{len(items)} AU #1  ·  OFFICIELS & ANNONCÉS"
         b_tw = _measure_tracked_width(draw, badge, pill_font, tracking=2)
-        bw = b_tw + 56
+        bw = b_tw + 48
         canvas = _draw_glowing_pill(
             canvas,
-            (cx - bw // 2, 902, cx + bw // 2, 956),
+            (cx - bw // 2, 852, cx + bw // 2, 902),
             _CRIMSON_TOP,
             _CRIMSON_BOT,
-            radius=27,
+            radius=25,
             glow_alpha=105,
             glow_blur=18,
             border_rgba=(255, 195, 195, 88),
@@ -612,7 +614,7 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(canvas)
         _draw_tracked_text(
             draw,
-            (cx - b_tw // 2, 916),
+            (cx - b_tw // 2, 865),
             badge,
             pill_font,
             (255, 255, 255, 255),
@@ -621,7 +623,7 @@ class Expected2027Renderer:
         )
 
         hint = "Du moins attendu au plus attendu"
-        draw.text((cx, 992), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
+        draw.text((cx, 934), hint, font=order_font, fill=(236, 239, 244, 210), anchor="mt")
 
         canvas = self._draw_footer(canvas, cta="SWIPE →")
 
@@ -652,14 +654,14 @@ class Expected2027Renderer:
         except OSError:
             pass
 
-        # Soft top & deep lower obsidian vignette so hero art glows in center & text reads effortlessly
+        # Soft top & deep lower obsidian vignette aligned to the centered safe box
         vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         vdraw = ImageDraw.Draw(vig)
-        for y in range(440):
-            t = 1.0 - y / 440
-            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(218 * (t**1.25))))
-        for y in range(790, SLIDE_HEIGHT):
-            t = min(1.0, (y - 790) / 560)
+        for y in range(520):
+            t = 1.0 - y / 520
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(222 * (t**1.25))))
+        for y in range(740, SLIDE_HEIGHT):
+            t = min(1.0, (y - 740) / 500)
             smooth = t * t * (3.0 - 2.0 * t)
             vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(248 * smooth)))
         canvas = Image.alpha_composite(canvas, vig)
@@ -715,11 +717,11 @@ class Expected2027Renderer:
             (rx2 - sw // 2, _TOP_Y + 22), status_label, font=badge_font, fill=s_text_col, anchor="mm"
         )
 
-        # Subtle translucent rank watermark tucked neatly above the meta line on the right
-        ghost_font = _load_font(260, "impact", self._fonts_dir)
+        # Subtle translucent rank watermark tucked neatly inside safe box behind title/art
+        ghost_font = _load_font(235, "impact", self._fonts_dir)
         ghost = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
         ImageDraw.Draw(ghost).text(
-            (_SAFE_X + _CONTENT_W + 4, _META_Y - 390),
+            (_SAFE_X + _CONTENT_W, _META_Y - 355),
             f"{item.rank:02d}",
             font=ghost_font,
             fill=(255, 255, 255, 28),
@@ -727,10 +729,10 @@ class Expected2027Renderer:
         )
         canvas = Image.alpha_composite(canvas, ghost)
 
-        # Locked title slot [_TITLE_SLOT_TOP .. _TITLE_SLOT_BOT] so pill & meta NEVER jump across slides
+        # Locked title slot [_TITLE_SLOT_TOP .. _TITLE_SLOT_BOT] inside centered 750px box
         draw = ImageDraw.Draw(canvas)
         title_upper = item.title.upper()
-        title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = _load_font(68, "impact", self._fonts_dir)
+        title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = _load_font(60, "impact", self._fonts_dir)
         title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
         # Prefer breaking cleanly right after ':' instead of leaving a 1-word orphan on line 2
         if len(title_lines) == 2 and ":" in title_upper:
@@ -744,7 +746,7 @@ class Expected2027Renderer:
                 title_lines = [p for p in candidate_pair if p]
         line_gap = 8
         if len(title_lines) > 2:
-            for size in (60, 52, 46, 40):
+            for size in (54, 48, 42, 38):
                 title_font = _load_font(size, "impact", self._fonts_dir)
                 title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
                 if len(title_lines) <= 2:
@@ -761,15 +763,15 @@ class Expected2027Renderer:
         title_start_y = _TITLE_SLOT_TOP + (slot_h - total_title_h) // 2 if len(title_lines) >= 2 else _TITLE_SLOT_TOP + int((slot_h - total_title_h) * 0.65)
 
         # Glowing vivid-red SORTIE pill FIXED at _PILL_Y on every single slide
-        date_font = _load_font(23, "semibold", self._fonts_dir)
+        date_font = _load_font(21, "semibold", self._fonts_dir)
         date_txt = f"SORTIE  ·  {item.date_label}"
-        dw = _measure_tracked_width(draw, date_txt, date_font, tracking=2) + 48
+        dw = _measure_tracked_width(draw, date_txt, date_font, tracking=2) + 44
         canvas = _draw_glowing_pill(
             canvas,
-            (_SAFE_X, _PILL_Y, _SAFE_X + dw, _PILL_Y + 48),
+            (_SAFE_X, _PILL_Y, _SAFE_X + dw, _PILL_Y + 46),
             _CRIMSON_TOP,
             _CRIMSON_BOT,
-            radius=24,
+            radius=23,
             glow_alpha=105,
             glow_blur=16,
             border_rgba=(255, 196, 196, 92),
@@ -777,7 +779,7 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(canvas)
         _draw_tracked_text(
             draw,
-            (_SAFE_X + 24, _PILL_Y + 12),
+            (_SAFE_X + 22, _PILL_Y + 12),
             date_txt,
             date_font,
             (255, 255, 255, 255),
@@ -794,7 +796,7 @@ class Expected2027Renderer:
             cur_y += lh + line_gap
 
         # Meta row (ANIME / FILM • STUDIO • TRAILER DISPO) + dot + fading line in SAME vivid red as SWIPE →
-        meta_font = _load_font(19, "semibold", self._fonts_dir)
+        meta_font = _load_font(18, "semibold", self._fonts_dir)
         meta_parts = [item.format_label]
         if item.studio:
             meta_parts.append(item.studio.upper())
@@ -812,24 +814,26 @@ class Expected2027Renderer:
             tracking=2,
             shadow=True,
         )
-        rule_start = _SAFE_X + mw + 16
+        rule_start = _SAFE_X + mw + 14
         canvas = _draw_fading_rule(
             canvas,
             rule_start,
             _SAFE_X + _CONTENT_W,
-            _META_Y + 12,
+            _META_Y + 11,
             _META_RED,
             max_alpha=125,
             thickness=2,
             dot=True,
         )
 
-        # Clean editorial body pitch locked at _PITCH_Y (max 2 balanced lines for uniform card height)
+        # Clean editorial body pitch locked at _PITCH_Y (max 2 balanced lines inside 750px box)
         draw = ImageDraw.Draw(canvas)
-        body_font = _load_body_font(31, self._fonts_dir)
+        body_font = _load_body_font(28, self._fonts_dir)
         all_pitch = _wrap_to_pixel_width(draw, item.pitch_fr, body_font, _CONTENT_W)
         if len(all_pitch) > 2:
             second = all_pitch[1].rstrip(".,;: ")
+            while second and draw.textlength(f"{second}…", font=body_font) > _CONTENT_W:
+                second = (second.rsplit(" ", 1)[0] if " " in second else second[:-1]).rstrip(".,;: ")
             pitch_lines = [all_pitch[0], f"{second}…"]
         else:
             pitch_lines = all_pitch
