@@ -20,6 +20,10 @@ data/
 assets/music/*
 !assets/music/README.md
 
+# Local anime video clips (keep README only)
+assets/clips/*
+!assets/clips/README.md
+
 # Python caches & build artifacts
 __pycache__/
 *.py[cod]

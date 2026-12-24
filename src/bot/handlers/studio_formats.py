@@ -11,6 +11,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
+from typing import Final
+
 from bot.config.settings import Settings
 from bot.handlers.admin import AI_GENERATOR_KEY, SETTINGS_KEY
 from bot.handlers.commands import SERVICE_KEY, send_carousel
@@ -18,12 +20,19 @@ from bot.models.slide import Category
 from bot.services.ai_generator import GeminiCarouselGenerator
 from bot.services.carousel_service import CarouselService
 from bot.services.debate_generator import DebateSlideRenderer, fetch_debate_matchups
+from bot.services.elevenlabs_client import ElevenLabsClient, ElevenLabsError
+from bot.services.narrated_video import (
+    generate_carousel_narrated_video,
+    generate_standalone_narrated_video,
+)
 from bot.services.quiz_generator import QuizSlideRenderer, fetch_quiz_rounds
 from bot.services.reco_generator import RECO_MOODS, RecoSlideRenderer, fetch_reco_pack
 from bot.services.story_generator import StorySlideRenderer, generate_true_story
+from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 
 logger = logging.getLogger(__name__)
+ELEVENLABS_CLIENT_KEY: Final[str] = "elevenlabs_client"
 
 
 def build_reco_mood_keyboard() -> InlineKeyboardMarkup:
@@ -66,6 +75,65 @@ async def handle_extra_studio_callback(
     service = context.bot_data.get(SERVICE_KEY)
     generator = context.bot_data.get(AI_GENERATOR_KEY)
     ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
+
+    if data == "s:voice":
+        eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
+        if not isinstance(eleven, ElevenLabsClient):
+            await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
+            return True
+        await query.answer("Création Vidéo Voix Off + Sous-titres...")
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            "🎙️ <b>Vidéo TikTok Voix Off en cours</b>...\n"
+            "1/3 Script viral Gemini • 2/3 Voix ElevenLabs + timestamps • 3/3 Sous-titres karaoké & MP4 9:16",
+            None,
+        )
+        try:
+            result = await generate_standalone_narrated_video(elevenlabs=eleven, generator=ai_gen)
+        except (ElevenLabsError, VideoBuildError) as exc:
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                f"❌ Vidéo Voix Off impossible : {html.escape(str(exc)[:260])}",
+                menu_keyboard(),
+            )
+            return True
+        except Exception as exc:
+            logger.exception("Standalone narrated video failed")
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                f"❌ Erreur inattendue : {html.escape(str(exc)[:220])}",
+                menu_keyboard(),
+            )
+            return True
+
+        fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
+        clip_note = " • Clips locaux" if result.used_local_clips else " • Visuels HD Ken Burns"
+        msg = update.effective_message
+        if msg is not None:
+            await msg.reply_video(
+                video=result.mp4_path.read_bytes(),
+                caption=(
+                    f"🎙️ <b>{html.escape(result.title)}</b>\n"
+                    f"⏱ {result.duration_s:.1f}s{clip_note} • Sous-titres karaoké{fb_note}"
+                ),
+                parse_mode=ParseMode.HTML,
+                supports_streaming=True,
+            )
+        # Optional auto-push hint & keep menu ready
+        tiktok = context.bot_data.get("tiktok_client")
+        draft_note = ""
+        if isinstance(tiktok, TikTokClient):
+            try:
+                draft = await tiktok.upload_draft(result.mp4_path)
+                draft_note = f"\n✅ Envoyée aussi en <b>brouillon TikTok</b> : <code>{html.escape(draft.publish_id)}</code>"
+            except TikTokAPIError as exc:
+                draft_note = f"\n⚠️ Brouillon TikTok ignoré : {html.escape(str(exc)[:140])}"
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"✅ <b>Vidéo Voix Off prête !</b>{draft_note}{fb_note}",
+            menu_keyboard(),
+        )
+        return True
 
     if data == "s:story":
         if not isinstance(service, CarouselService):
@@ -293,6 +361,57 @@ async def handle_extra_studio_callback(
         return True
 
     parts = data.split(":")
+    if len(parts) == 3 and parts[1] == "vo" and parts[2] in code_to_cat:
+        category = code_to_cat[parts[2]]
+        eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
+        if not isinstance(eleven, ElevenLabsClient):
+            await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
+            return True
+        if not isinstance(service, CarouselService):
+            await query.answer("Service indisponible.", show_alert=True)
+            return True
+        slides = service.list_slides(category=category, active_only=True)
+        if not slides:
+            await query.answer("Aucune slide à narrer.", show_alert=True)
+            return True
+
+        await query.answer("Génération Vidéo Voix Off + Sous-titres...")
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"🎙️ Narration <b>{html.escape(category.label)}</b> (ElevenLabs + sous-titres karaoké MP4)...",
+            None,
+        )
+        try:
+            result = await generate_carousel_narrated_video(
+                slides, category, elevenlabs=eleven, generator=ai_gen
+            )
+        except (ElevenLabsError, VideoBuildError) as exc:
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                f"❌ Vidéo Voix Off impossible : {html.escape(str(exc)[:260])}",
+                actions_keyboard(category),
+            )
+            return True
+
+        fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
+        msg = update.effective_message
+        if msg is not None:
+            await msg.reply_video(
+                video=result.mp4_path.read_bytes(),
+                caption=(
+                    f"🎙️ <b>{html.escape(category.label)}</b> — Voix off ElevenLabs + sous-titres karaoké "
+                    f"({result.duration_s:.1f}s){fb_note}"
+                ),
+                parse_mode=ParseMode.HTML,
+                supports_streaming=True,
+            )
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"✅ Vidéo Voix Off envoyée pour <b>{html.escape(category.label)}</b> !{fb_note}",
+            actions_keyboard(category),
+        )
+        return True
+
     if len(parts) == 3 and parts[1] == "reel" and parts[2] in code_to_cat:
         category = code_to_cat[parts[2]]
         if not isinstance(service, CarouselService):

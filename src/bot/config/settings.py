@@ -28,6 +28,9 @@ class Settings:
     tiktok_access_token: str | None = None
     tiktok_refresh_token: str | None = None
     github_pages_base_url: str | None = None
+    elevenlabs_api_key: str | None = None
+    elevenlabs_voice_id: str = "TX3LPaxmHKxFdv7VOQHJ"
+    elevenlabs_model_id: str = "eleven_multilingual_v2"
 
 
 def _parse_admin_ids(raw: str) -> frozenset[int]:
@@ -80,6 +83,15 @@ def load_settings(env_path: str | Path | None = None) -> Settings:
     tiktok_access_token = os.getenv("TIKTOK_ACCESS_TOKEN", "").strip() or None
     tiktok_refresh_token = os.getenv("TIKTOK_REFRESH_TOKEN", "").strip() or None
     github_pages_base_url = os.getenv("GITHUB_PAGES_BASE_URL", "").strip().rstrip("/") or None
+    elevenlabs_api_key = os.getenv("ELEVEN_LABS_API_KEY", "").strip() or None
+    elevenlabs_voice_id = (
+        os.getenv("ELEVEN_LABS_VOICE_ID", "TX3LPaxmHKxFdv7VOQHJ").strip()
+        or "TX3LPaxmHKxFdv7VOQHJ"
+    )
+    elevenlabs_model_id = (
+        os.getenv("ELEVEN_LABS_MODEL_ID", "eleven_multilingual_v2").strip()
+        or "eleven_multilingual_v2"
+    )
 
     return Settings(
         bot_token=bot_token,
@@ -97,4 +109,7 @@ def load_settings(env_path: str | Path | None = None) -> Settings:
         tiktok_access_token=tiktok_access_token,
         tiktok_refresh_token=tiktok_refresh_token,
         github_pages_base_url=github_pages_base_url,
+        elevenlabs_api_key=elevenlabs_api_key,
+        elevenlabs_voice_id=elevenlabs_voice_id,
+        elevenlabs_model_id=elevenlabs_model_id,
     )

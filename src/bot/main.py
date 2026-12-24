@@ -36,10 +36,12 @@ from bot.handlers.studio import (
     studio_callback,
     studio_command,
 )
+from bot.handlers.studio_formats import ELEVENLABS_CLIENT_KEY
 from bot.jobs.scheduler import register_jobs
 from bot.repositories.sqlite_repo import SQLiteRepository
 from bot.services.ai_generator import GeminiCarouselGenerator
 from bot.services.carousel_service import CarouselService
+from bot.services.elevenlabs_client import ElevenLabsClient
 from bot.services.github_pages_host import GitHubPagesHost
 from bot.services.slide_renderer import SlideRenderer
 from bot.services.tiktok_client import TikTokClient
@@ -93,6 +95,7 @@ def run_preflight(settings: Settings) -> None:
         ("SQLite", True, settings.db_path),
         ("Canal Telegram", bool(settings.default_channel_id), settings.default_channel_id or "non défini"),
         ("Gemini AI", bool(settings.gemini_api_key), settings.gemini_text_model if settings.gemini_api_key else "GEMINI_API_KEY manquante"),
+        ("ElevenLabs TTS", bool(settings.elevenlabs_api_key), settings.elevenlabs_model_id if settings.elevenlabs_api_key else "ELEVEN_LABS_API_KEY manquante"),
         ("TikTok Draft API", bool(settings.tiktok_access_token), "configurée" if settings.tiktok_access_token else "TIKTOK_ACCESS_TOKEN manquant"),
     ]
     try:
@@ -142,6 +145,12 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
             text_model=settings.gemini_text_model,
             image_model=settings.gemini_image_model,
             media_dir=settings.media_dir,
+        )
+    if settings.elevenlabs_api_key:
+        application.bot_data[ELEVENLABS_CLIENT_KEY] = ElevenLabsClient(
+            api_key=settings.elevenlabs_api_key,
+            voice_id=settings.elevenlabs_voice_id,
+            model_id=settings.elevenlabs_model_id,
         )
 
     # Public commands

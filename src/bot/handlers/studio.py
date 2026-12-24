@@ -168,6 +168,10 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
                 "🔥 3 Anime à voir",
                 callback_data="s:reco",
             ),
+            InlineKeyboardButton(
+                "🎙️ Vidéo Voix Off IA",
+                callback_data="s:voice",
+            ),
         ],
     ]
     return InlineKeyboardMarkup(rows)
@@ -197,6 +201,12 @@ def build_studio_actions_keyboard(category: Category) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     "🖼️ Carrousel Photo TikTok (swipe)",
                     callback_data=f"s:ttp:{code}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "🎙️ Vidéo Voix Off + Sous-titres",
+                    callback_data=f"s:vo:{code}",
                 )
             ],
             [
