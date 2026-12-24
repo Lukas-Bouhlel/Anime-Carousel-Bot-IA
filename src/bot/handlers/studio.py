@@ -125,7 +125,7 @@ def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 def build_studio_category_keyboard() -> InlineKeyboardMarkup:
-    """Build the /studio menu (keeps Actus & Hommages untouched + adds viral formats)."""
+    """Build the streamlined 4-pillar /studio menu (Actus, Hommages, Attentes 2027, Actu 30s)."""
     rows = [
         [
             InlineKeyboardButton(
@@ -137,41 +137,19 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "🕊️ Hommages (jour)",
                 callback_data="s:trib",
-            ),
-            InlineKeyboardButton(
-                "📢 Annonce Film",
-                callback_data="s:film",
-            ),
+            )
         ],
         [
             InlineKeyboardButton(
-                "💡 Anecdote drôle",
-                callback_data=f"s:cat:{_CAT_TO_CODE[Category.ANECDOTE]}",
-            ),
-            InlineKeyboardButton(
-                "📖 Histoire vraie",
-                callback_data="s:story",
-            ),
+                "🔥 Attentes 2027 (Top 5)",
+                callback_data="s:2027",
+            )
         ],
         [
             InlineKeyboardButton(
-                "❓ Quiz Anime",
-                callback_data="s:quiz",
-            ),
-            InlineKeyboardButton(
-                "⚔️ Duel VS",
-                callback_data="s:debate",
-            ),
-        ],
-        [
-            InlineKeyboardButton(
-                "🔥 3 Anime à voir",
-                callback_data="s:reco",
-            ),
-            InlineKeyboardButton(
-                "🎙️ Vidéo Voix Off IA",
-                callback_data="s:voice",
-            ),
+                "⚡ 1 Actu en 30s (Vidéo)",
+                callback_data="s:actu30",
+            )
         ],
     ]
     return InlineKeyboardMarkup(rows)

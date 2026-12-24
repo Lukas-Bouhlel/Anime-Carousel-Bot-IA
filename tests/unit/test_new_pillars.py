@@ -1,0 +1,139 @@
+"""Unit tests for the new /studio pillars: 'Attentes 2027' & '1 Actu en 30s'."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+from PIL import Image
+
+from bot.handlers.studio import build_studio_actions_keyboard, build_studio_category_keyboard
+from bot.models.slide import Category
+from bot.services.actu_30s import (
+    Actu30Candidate,
+    _build_actu30_ffmpeg_cmd,
+    build_4beat_segments,
+    compute_beat_durations,
+    render_beat_overlays,
+)
+from bot.services.expected_2027 import Expected2027Renderer, ExpectedAnime, _format_date_label
+from bot.ui.keyboards import CALLBACK_MAX_BYTES
+
+
+def _solid_png(color: tuple[int, int, int], size: tuple[int, int] = (460, 650)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_format_date_label_official_vs_announced() -> None:
+    assert _format_date_label({"year": 2027, "month": 10, "day": 12}, "FALL", 2027) == ("12 OCT. 2027", True)
+    assert _format_date_label({"year": 2027}, "WINTER", 2027) == ("HIVER 2027", False)
+    assert _format_date_label({"year": 2027, "month": 4}, None, 2027) == ("AVR. 2027", False)
+    assert _format_date_label({}, None, 2027) == ("2027", False)
+
+
+def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
+    items = [
+        ExpectedAnime(
+            rank=i,
+            title=f"Anime Test {i}",
+            pitch_fr="Une suite monumentale attendue par des millions de fans.",
+            format_label="SÉRIE TV" if i % 2 else "FILM",
+            date_label="OCT. 2027" if i == 1 else "2027",
+            is_official=(i == 1),
+            studio="MAPPA",
+            has_trailer=(i <= 2),
+            source_url="https://anilist.co/anime/1",
+            image_bytes=_solid_png((40 * i, 20, 80)),
+        )
+        for i in range(1, 6)
+    ]
+    renderer = Expected2027Renderer(media_dir=tmp_path)
+    cover_path, item_paths = renderer.render_pack_to_files(items, year=2027)
+
+    assert Path(cover_path).is_file()
+    assert len(item_paths) == 5
+    for path_str in [cover_path, *item_paths]:
+        with Image.open(path_str) as im:
+            assert im.size == (1080, 1920)
+
+
+def test_actu30_beat_durations_exact_and_scaled() -> None:
+    assert compute_beat_durations(30.0) == (3.0, 17.0, 6.0, 4.0)
+    b = compute_beat_durations(28.5)
+    assert b[0] == 3.0 and b[2] == 6.0 and b[3] == 4.0
+    assert abs(sum(b) - 28.5) < 1e-6
+    short = compute_beat_durations(12.0)
+    assert all(x > 0 for x in short)
+    assert abs(sum(short) - 12.0) < 1e-3
+
+
+def test_actu30_overlays_are_1080x1920_rgba() -> None:
+    item = Actu30Candidate(
+        title="Chainsaw Man Season 2",
+        format_label="SÉRIE TV",
+        date_label="OCT. 2027",
+        is_official=True,
+        studio="MAPPA",
+        has_trailer=True,
+        description="Suite attendue.",
+        source_url="https://anilist.co/anime/1",
+        cover_url="https://example.com/c.jpg",
+    )
+    overlays = render_beat_overlays(item)
+    assert len(overlays) == 4
+    for raw in overlays:
+        with Image.open(io.BytesIO(raw)) as im:
+            assert im.size == (1080, 1920)
+            assert im.mode == "RGBA"
+
+
+def test_actu30_segments_and_ffmpeg_cmd_mute_clips(tmp_path: Path) -> None:
+    imgs = [tmp_path / f"v{i}.png" for i in range(4)]
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    clip = tmp_path / "trailer.mp4"
+    clip.write_bytes(b"mp4")
+    segments, body_count = build_4beat_segments(
+        total_duration_s=30.0,
+        image_paths=imgs,
+        overlay_paths=ovs,
+        anime_clips=[clip],
+    )
+    assert body_count == 5
+    assert len(segments) == 8  # 1 hook + 5 body + 1 why + 1 cta
+    assert segments[0].beat == 1 and segments[0].duration_s == 3.0
+    assert segments[1].asset_path == clip
+    assert segments[-1].beat == 4 and segments[-1].duration_s == 4.0
+
+    music = tmp_path / "musique_1.mp3"
+    music.write_bytes(b"mp3")
+    cmd = _build_actu30_ffmpeg_cmd(
+        "ffmpeg",
+        segments,
+        tmp_path / "voice.mp3",
+        tmp_path / "cap.ass",
+        tmp_path / "out.mp4",
+        duration_s=30.0,
+        music_path=music,
+    )
+    joined = " ".join(cmd)
+    assert "zoompan=" in joined
+    assert "overlay=" in joined
+    assert "ass=" in joined
+    assert "amix=" in joined and "normalize=0" in joined
+    assert "afade=" in joined
+    # Only the voice input (idx 16) and BGM input (idx 17) are mapped to audio — clip audio is muted
+    assert "[2:a]" not in joined and "[4:a]" not in joined
+
+
+def test_studio_menu_has_only_four_pillars_and_valid_callbacks() -> None:
+    markup = build_studio_category_keyboard()
+    cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
+    assert cbs == ["s:month", "s:trib", "s:2027", "s:actu30"]
+    for cb in cbs + [f"s:a30ok:{i}" for i in range(6)]:
+        assert len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES
+    for row in build_studio_actions_keyboard(Category.TOP_MOIS).inline_keyboard:
+        for btn in row:
+            if btn.callback_data:
+                assert len(btn.callback_data.encode("utf-8")) <= CALLBACK_MAX_BYTES

@@ -1,4 +1,4 @@
-"""Handlers for extended viral /studio formats (Story, Quiz, VS Debate, Reco, Reel, HD PNG)."""
+"""Handlers for the new /studio pillars ('Attentes 2027' & '1 Actu en 30s') + exports."""
 
 from __future__ import annotations
 
@@ -6,50 +6,32 @@ import html
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from typing import Final
-
 from bot.config.settings import Settings
 from bot.handlers.admin import AI_GENERATOR_KEY, SETTINGS_KEY
 from bot.handlers.commands import SERVICE_KEY, send_carousel
 from bot.models.slide import Category
+from bot.services.actu_30s import (
+    Actu30Candidate,
+    build_actu_30s_video,
+    fetch_hot_announcements,
+)
 from bot.services.ai_generator import GeminiCarouselGenerator
 from bot.services.carousel_service import CarouselService
-from bot.services.debate_generator import DebateSlideRenderer, fetch_debate_matchups
 from bot.services.elevenlabs_client import ElevenLabsClient, ElevenLabsError
-from bot.services.narrated_video import (
-    generate_carousel_narrated_video,
-    generate_standalone_narrated_video,
-)
-from bot.services.quiz_generator import QuizSlideRenderer, fetch_quiz_rounds
-from bot.services.reco_generator import RECO_MOODS, RecoSlideRenderer, fetch_reco_pack
-from bot.services.story_generator import StorySlideRenderer, generate_true_story
+from bot.services.expected_2027 import Expected2027Renderer, fetch_expected_2027
+from bot.services.narrated_video import generate_carousel_narrated_video
 from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 
 logger = logging.getLogger(__name__)
 ELEVENLABS_CLIENT_KEY: Final[str] = "elevenlabs_client"
-
-
-def build_reco_mood_keyboard() -> InlineKeyboardMarkup:
-    """Build mood selector buttons for '3 Anime à voir'."""
-    moods = list(RECO_MOODS.values())
-    rows: list[list[InlineKeyboardButton]] = []
-    for i in range(0, len(moods), 2):
-        row = [
-            InlineKeyboardButton(
-                f"{m.emoji} {m.label}",
-                callback_data=f"s:reco:{m.code}",
-            )
-            for m in moods[i : i + 2]
-        ]
-        rows.append(row)
-    rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
-    return InlineKeyboardMarkup(rows)
+_PENDING_ACTU30_KEY: Final[str] = "pending_actu30_candidates"
 
 
 async def handle_extra_studio_callback(
@@ -62,7 +44,7 @@ async def handle_extra_studio_callback(
     actions_keyboard: Callable[[Category], InlineKeyboardMarkup],
     menu_keyboard: Callable[[], InlineKeyboardMarkup],
 ) -> bool:
-    """Handle `s:story`, `s:quiz`, `s:debate`, `s:reco*`, `s:reel:*`, `s:hd:*`.
+    """Handle `s:2027`, `s:actu30`, `s:a30ok:*`, `s:vo:*`, `s:reel:*`, `s:hd:*`.
 
     Returns `True` if handled, `False` otherwise.
     """
@@ -76,275 +58,52 @@ async def handle_extra_studio_callback(
     generator = context.bot_data.get(AI_GENERATOR_KEY)
     ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
 
-    if data == "s:voice":
-        eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
-        if not isinstance(eleven, ElevenLabsClient):
-            await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
-            return True
-        await query.answer("Création Vidéo Voix Off + Sous-titres...")
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            "🎙️ <b>Vidéo TikTok Voix Off en cours</b>...\n"
-            "1/3 Script viral Gemini • 2/3 Voix ElevenLabs + timestamps • 3/3 Sous-titres karaoké & MP4 9:16",
-            None,
-        )
-        try:
-            result = await generate_standalone_narrated_video(elevenlabs=eleven, generator=ai_gen)
-        except (ElevenLabsError, VideoBuildError) as exc:
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Vidéo Voix Off impossible : {html.escape(str(exc)[:260])}",
-                menu_keyboard(),
-            )
-            return True
-        except Exception as exc:
-            logger.exception("Standalone narrated video failed")
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Erreur inattendue : {html.escape(str(exc)[:220])}",
-                menu_keyboard(),
-            )
-            return True
-
-        fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
-        clip_note = " • Clips locaux" if result.used_local_clips else " • Visuels HD Ken Burns"
-        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
-        msg = update.effective_message
-        if msg is not None:
-            await msg.reply_video(
-                video=result.mp4_path.read_bytes(),
-                caption=(
-                    f"🎙️ <b>{html.escape(result.title)}</b>\n"
-                    f"⏱ {result.duration_s:.1f}s{clip_note}{music_note} • Sous-titres karaoké{fb_note}"
-                ),
-                parse_mode=ParseMode.HTML,
-                supports_streaming=True,
-            )
-        # Optional auto-push hint & keep menu ready
-        tiktok = context.bot_data.get("tiktok_client")
-        draft_note = ""
-        if isinstance(tiktok, TikTokClient):
-            try:
-                draft = await tiktok.upload_draft(result.mp4_path)
-                draft_note = f"\n✅ Envoyée aussi en <b>brouillon TikTok</b> : <code>{html.escape(draft.publish_id)}</code>"
-            except TikTokAPIError as exc:
-                draft_note = f"\n⚠️ Brouillon TikTok ignoré : {html.escape(str(exc)[:140])}"
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"✅ <b>Vidéo Voix Off prête !</b>{draft_note}{fb_note}",
-            menu_keyboard(),
-        )
-        return True
-
-    if data == "s:story":
+    if data == "s:2027":
         if not isinstance(service, CarouselService):
             await query.answer("Service indisponible.", show_alert=True)
             return True
-        await query.answer("Création de l'Histoire Vraie (4 slides)...")
+        await query.answer("Génération Attentes 2027 (Top 5)...")
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "📖 Recherche d'une <b>histoire vraie</b> documentée + visuels HD (Real-ESRGAN)...",
+            "🔥 Collecte des <b>5 animes les plus attendus de 2027</b> (AniList + Kitsu HD + Real-ESRGAN)...\n"
+            "Rendu : 1 couverture mosaïque + 5 affiches cinéma 1080×1920",
             None,
         )
         try:
-            pack = await generate_true_story(ai_gen)
-            paths = StorySlideRenderer(media_dir=media_dir).render_pack_to_files(pack)
-        except Exception as exc:
-            logger.exception("True story generation failed")
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Erreur Histoire Vraie : {html.escape(str(exc)[:200])}",
-                menu_keyboard(),
-            )
-            return True
-
-        prev = service.list_slides(category=Category.ANECDOTE, active_only=False)
-        for content, media_path in zip(pack.slides, paths, strict=True):
-            service.create_slide(
-                category=Category.ANECDOTE,
-                title=f"Histoire vraie : {pack.anime_title} — {content.headline}"[:110],
-                description=content.body,
-                media_url=media_path,
-                action_url=pack.source_url,
-                action_label="Fiche AniList" if pack.source_url else None,
-            )
-        for old in prev:
-            if old.id is not None:
-                service.delete_slide(old.id)
-
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"📖 <b>Histoire vraie prête</b> : <b>{html.escape(pack.anime_title)}</b> (4 slides 1080×1920 HD) !",
-            actions_keyboard(Category.ANECDOTE),
-        )
-        await send_carousel(update, context, category=Category.ANECDOTE, start_index=0)
-        return True
-
-    if data == "s:quiz":
-        if not isinstance(service, CarouselService):
-            await query.answer("Service indisponible.", show_alert=True)
-            return True
-        await query.answer("Création du Quiz Anime (6 slides)...")
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            "❓ Sélection de 3 anime cultes + floutage question & révélation 4K...",
-            None,
-        )
-        try:
-            rounds = await fetch_quiz_rounds(rounds=3)
-            if not rounds:
-                await safe_edit(  # type: ignore[misc]
-                    query.edit_message_text,
-                    "⚠️ Impossible de récupérer des anime pour le quiz.",
-                    menu_keyboard(),
-                )
-                return True
-            rendered = QuizSlideRenderer(media_dir=media_dir).render_rounds_to_files(rounds)
-        except Exception as exc:
-            logger.exception("Quiz generation failed")
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Erreur Quiz : {html.escape(str(exc)[:200])}",
-                menu_keyboard(),
-            )
-            return True
-
-        prev = service.list_slides(category=Category.ANECDOTE, active_only=False)
-        for idx, (rnd, q_path, a_path) in enumerate(rendered, start=1):
-            service.create_slide(
-                category=Category.ANECDOTE,
-                title=f"Quiz Anime #{idx} — Devine l'affiche !",
-                description=f"Indices : {rnd.genre_label}, {rnd.year or '?'}, {rnd.studio or '?'}.",
-                media_url=q_path,
-                action_url=rnd.source_url,
-                action_label="Fiche AniList" if rnd.source_url else None,
-            )
-            service.create_slide(
-                category=Category.ANECDOTE,
-                title=f"Réponse Quiz #{idx} : {rnd.title}",
-                description=f"Note AniList : {rnd.score or '?'}/100 • {rnd.year or '?'}",
-                media_url=a_path,
-                action_url=rnd.source_url,
-                action_label="Fiche AniList" if rnd.source_url else None,
-            )
-        for old in prev:
-            if old.id is not None:
-                service.delete_slide(old.id)
-
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"❓ <b>Quiz Anime prêt</b> : {len(rendered)} manches (<b>{len(rendered) * 2} slides</b> 1080×1920 HD) !",
-            actions_keyboard(Category.ANECDOTE),
-        )
-        await send_carousel(update, context, category=Category.ANECDOTE, start_index=0)
-        return True
-
-    if data == "s:debate":
-        if not isinstance(service, CarouselService):
-            await query.answer("Service indisponible.", show_alert=True)
-            return True
-        await query.answer("Création des Duels VS (3 slides)...")
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            "⚔️ Sélection de 3 duels mythiques + rendu split-screen diagonal HD...",
-            None,
-        )
-        try:
-            matchups = await fetch_debate_matchups(count=3)
-            if not matchups:
-                await safe_edit(  # type: ignore[misc]
-                    query.edit_message_text,
-                    "⚠️ Impossible de créer des duels VS pour le moment.",
-                    menu_keyboard(),
-                )
-                return True
-            paths = DebateSlideRenderer(media_dir=media_dir).render_matchups_to_files(matchups)
-        except Exception as exc:
-            logger.exception("Debate generation failed")
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Erreur Duel VS : {html.escape(str(exc)[:200])}",
-                menu_keyboard(),
-            )
-            return True
-
-        prev = service.list_slides(category=Category.ANECDOTE, active_only=False)
-        for matchup, m_path in zip(matchups, paths, strict=True):
-            service.create_slide(
-                category=Category.ANECDOTE,
-                title=f"{matchup.left.name} VS {matchup.right.name}"[:110],
-                description=f"{matchup.question} ({matchup.left.anime_title} vs {matchup.right.anime_title})",
-                media_url=m_path,
-                action_url=matchup.left.source_url,
-                action_label="Fiche AniList" if matchup.left.source_url else None,
-            )
-        for old in prev:
-            if old.id is not None:
-                service.delete_slide(old.id)
-
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"⚔️ <b>{len(matchups)} Duel(s) VS prêt(s)</b> (split-screen HD 1080×1920) !",
-            actions_keyboard(Category.ANECDOTE),
-        )
-        await send_carousel(update, context, category=Category.ANECDOTE, start_index=0)
-        return True
-
-    if data == "s:reco":
-        await query.answer()
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            "🔥 <b>3 Anime à Voir</b>\nChoisis l'ambiance pour générer ta sélection (1 couverture + 3 fiches HD) :",
-            build_reco_mood_keyboard(),
-        )
-        return True
-
-    if data.startswith("s:reco:"):
-        mood_code = data.split(":")[-1]
-        if not isinstance(service, CarouselService):
-            await query.answer("Service indisponible.", show_alert=True)
-            return True
-        mood_obj = RECO_MOODS.get(mood_code)
-        if mood_obj is None:
-            await query.answer("Ambiance inconnue.", show_alert=True)
-            return True
-        await query.answer(f"Sélection {mood_obj.label}...")
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"{mood_obj.emoji} Sélection de <b>3 anime « {html.escape(mood_obj.label)} »</b> (note ≥ 78, HD)...",
-            None,
-        )
-        try:
-            mood, items = await fetch_reco_pack(mood_code, count=3, generator=ai_gen)
+            items = await fetch_expected_2027(year=2027, limit=5, generator=ai_gen)
             if not items:
                 await safe_edit(  # type: ignore[misc]
                     query.edit_message_text,
-                    "⚠️ Aucune recommandation trouvée pour cette ambiance.",
+                    "⚠️ Aucune sortie 2027 trouvée sur AniList pour le moment.",
                     menu_keyboard(),
                 )
                 return True
-            cover_path, item_paths = RecoSlideRenderer(media_dir=media_dir).render_pack_to_files(mood, items)
+            cover_path, item_paths = Expected2027Renderer(media_dir=media_dir).render_pack_to_files(
+                items, year=2027
+            )
         except Exception as exc:
-            logger.exception("Reco generation failed")
+            logger.exception("Expected 2027 generation failed")
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
-                f"❌ Erreur Recommandations : {html.escape(str(exc)[:200])}",
+                f"❌ Erreur Attentes 2027 : {html.escape(str(exc)[:220])}",
                 menu_keyboard(),
             )
             return True
 
-        prev = service.list_slides(category=Category.ANECDOTE, active_only=False)
+        prev = service.list_slides(category=Category.TOP_MOIS, active_only=False)
         service.create_slide(
-            category=Category.ANECDOTE,
-            title=f"3 Anime à voir — {mood.label}",
-            description=mood.cover_headline,
+            category=Category.TOP_MOIS,
+            title="Attentes 2027 — Les 5 animes à surveiller",
+            description="Les 5 sorties anime les plus attendues de 2027 (dates officielles et annoncées).",
             media_url=cover_path,
         )
         for item, ipath in zip(items, item_paths, strict=True):
+            status_tag = "OFFICIEL" if item.is_official else "ANNONCÉ"
+            studio_txt = f" • {item.studio}" if item.studio else ""
             service.create_slide(
-                category=Category.ANECDOTE,
-                title=f"Sélection : {item.title}"[:110],
-                description=f"{item.pitch_fr}\n(Note AniList : {item.score or '?'}/100)",
+                category=Category.TOP_MOIS,
+                title=f"#{item.rank} {item.title}"[:110],
+                description=f"{item.pitch_fr}\n({item.date_label} • {status_tag}{studio_txt})",
                 media_url=ipath,
                 action_url=item.source_url,
                 action_label="Fiche AniList" if item.source_url else None,
@@ -355,10 +114,132 @@ async def handle_extra_studio_callback(
 
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            f"{mood.emoji} <b>Sélection « {html.escape(mood.label)} » prête</b> (1 couverture + {len(items)} fiches HD) !",
-            actions_keyboard(Category.ANECDOTE),
+            f"🔥 <b>Attentes 2027 prêt</b> : 1 couverture + <b>{len(items)} slides HD</b> (1080×1920) !",
+            actions_keyboard(Category.TOP_MOIS),
         )
-        await send_carousel(update, context, category=Category.ANECDOTE, start_index=0)
+        await send_carousel(update, context, category=Category.TOP_MOIS, start_index=0)
+        return True
+
+    if data == "s:actu30":
+        await query.answer("Recherche des grosses annonces...")
+        await _safe_edit_msg(
+            safe_edit,
+            query.edit_message_text,
+            "⚡ Recherche des <b>annonces anime chaudes</b> sur AniList...",
+            None,
+        )
+        hot_items = await fetch_hot_announcements(limit=6)
+        if not hot_items:
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                "⚠️ Aucune annonce chaude trouvée pour le moment.",
+                menu_keyboard(),
+            )
+            return True
+
+        context.bot_data[_PENDING_ACTU30_KEY] = hot_items
+        rows: list[list[InlineKeyboardButton]] = []
+        for idx, cand in enumerate(hot_items[:6]):
+            tag = "OFF" if cand.is_official else "ANN"
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"⚡ [{tag}] {cand.title[:34]}",
+                        callback_data=f"s:a30ok:{idx}",
+                    )
+                ]
+            )
+        rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            "⚡ <b>1 Actu en 30s (Vidéo TikTok)</b>\n"
+            "Choisis l'annonce à monter :\n"
+            "<i>Découpage 4 temps : 0–3s Choc • 3–20s Détails (4–5 plans) • 20–26s Pourquoi • 26–30s « Ton avis ? »</i>",
+            InlineKeyboardMarkup(rows),
+        )
+        return True
+
+    if data.startswith("s:a30ok:"):
+        raw_idx = data.split(":")[-1]
+        cands_obj = context.bot_data.get(_PENDING_ACTU30_KEY)
+        if not raw_idx.isdigit() or not isinstance(cands_obj, list):
+            await query.answer("Session expirée, relance ⚡ 1 Actu en 30s.", show_alert=True)
+            return True
+        idx = int(raw_idx)
+        if idx >= len(cands_obj) or not isinstance(cands_obj[idx], Actu30Candidate):
+            await query.answer("Annonce introuvable.", show_alert=True)
+            return True
+        cand = cands_obj[idx]
+        eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
+        if not isinstance(eleven, ElevenLabsClient):
+            await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
+            return True
+
+        await query.answer("Montage 1 Actu en 30s lancé...")
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
+            "1/3 Script 4 temps • 2/3 Visuels HD + Voix ElevenLabs • 3/3 Overlays + Karaoké + MP4",
+            None,
+        )
+        try:
+            result = await build_actu_30s_video(cand, elevenlabs=eleven, generator=ai_gen)
+        except (ElevenLabsError, VideoBuildError) as exc:
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                f"❌ Vidéo 30s impossible : {html.escape(str(exc)[:260])}",
+                menu_keyboard(),
+            )
+            return True
+        except Exception as exc:
+            logger.exception("Actu 30s generation failed")
+            await safe_edit(  # type: ignore[misc]
+                query.edit_message_text,
+                f"❌ Erreur inattendue : {html.escape(str(exc)[:220])}",
+                menu_keyboard(),
+            )
+            return True
+
+        fb_note = (
+            "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>"
+            if result.voice_fallback_used
+            else ""
+        )
+        src_note = (
+            "Clips locaux coupés du son + visuels HD"
+            if result.used_local_clips
+            else "Visuels officiels HD (zoom lent)"
+        )
+        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
+        msg = update.effective_message
+        if msg is not None:
+            await msg.reply_video(
+                video=result.mp4_path.read_bytes(),
+                caption=(
+                    f"⚡ <b>1 Actu en 30s — {html.escape(result.title)}</b>\n"
+                    f"⏱ {result.duration_s:.1f}s • {result.body_shot_count} plans détails • "
+                    f"{src_note}{music_note}\n"
+                    "<i>Modèle 4 temps : 0–3s Choc • 3–20s Détails • 20–26s Enjeu • 26–30s « Ton avis ? »\n"
+                    "Astuce droits : pour un trailer, garde des plans courts coupés du son dans assets/clips/.</i>"
+                    f"{fb_note}"
+                ),
+                parse_mode=ParseMode.HTML,
+                supports_streaming=True,
+            )
+
+        tiktok = context.bot_data.get("tiktok_client")
+        draft_note = ""
+        if isinstance(tiktok, TikTokClient):
+            try:
+                draft = await tiktok.upload_draft(result.mp4_path)
+                draft_note = f"\n✅ Envoyée aussi en <b>brouillon TikTok</b> : <code>{html.escape(draft.publish_id)}</code>"
+            except TikTokAPIError as exc:
+                draft_note = f"\n⚠️ Brouillon TikTok ignoré : {html.escape(str(exc)[:140])}"
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"✅ <b>Vidéo 1 Actu en 30s prête !</b>{draft_note}{fb_note}",
+            menu_keyboard(),
+        )
         return True
 
     parts = data.split(":")
@@ -383,7 +264,7 @@ async def handle_extra_studio_callback(
             None,
         )
         try:
-            result = await generate_carousel_narrated_video(
+            result_vo = await generate_carousel_narrated_video(
                 slides, category, elevenlabs=eleven, generator=ai_gen
             )
         except (ElevenLabsError, VideoBuildError) as exc:
@@ -394,15 +275,19 @@ async def handle_extra_studio_callback(
             )
             return True
 
-        fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
-        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
+        fb_note = (
+            "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>"
+            if result_vo.voice_fallback_used
+            else ""
+        )
+        music_note = f" • ♪ {html.escape(result_vo.music_name)}" if result_vo.music_name else ""
         msg = update.effective_message
         if msg is not None:
             await msg.reply_video(
-                video=result.mp4_path.read_bytes(),
+                video=result_vo.mp4_path.read_bytes(),
                 caption=(
                     f"🎙️ <b>{html.escape(category.label)}</b> — Voix off ElevenLabs + sous-titres karaoké "
-                    f"({result.duration_s:.1f}s){music_note}{fb_note}"
+                    f"({result_vo.duration_s:.1f}s){music_note}{fb_note}"
                 ),
                 parse_mode=ParseMode.HTML,
                 supports_streaming=True,
@@ -486,3 +371,12 @@ async def handle_extra_studio_callback(
         return True
 
     return False
+
+
+async def _safe_edit_msg(
+    safe_edit: Callable[..., object],
+    edit_fn: object,
+    text: str,
+    markup: InlineKeyboardMarkup | None,
+) -> None:
+    await safe_edit(edit_fn, text, markup)  # type: ignore[misc]

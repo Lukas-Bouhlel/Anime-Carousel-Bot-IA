@@ -384,7 +384,7 @@ def score_funny_pil_image(img: Image.Image) -> float:
 def search_funny_anime_urls(title: str, max_results: int = 8) -> list[str]:
     """Search DuckDuckGo for verified funny reaction/scene screenshots of a specific anime."""
     try:
-        from ddgs import DDGS  # type: ignore[import-not-found]
+        from ddgs import DDGS
     except ImportError:
         logger.debug("ddgs is not installed; skipping funny anime screenshot search.")
         return []

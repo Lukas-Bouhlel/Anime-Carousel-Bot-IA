@@ -1,0 +1,824 @@
+"""'1 Actu en 30s' — fast 4-beat breaking anime announcement video generator.
+
+Exact 30-second editorial template (scales cleanly to actual ElevenLabs voice duration):
+- 0–3 s   : Hook announcement — HD key visual + big title overlay ("ANNONCE CHOC")
+- 3–20 s  : Verified details (date, studio, format) — 4 or 5 muted trailer/visual shots
+- 20–26 s : Why it matters — official key visual / cover ("POURQUOI C'EST ÉNORME")
+- 26–30 s : Audience question — darkened visual + bold "TON AVIS ?" CTA overlay
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import io
+import logging
+import re
+import subprocess
+import tempfile
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+from PIL import Image, ImageDraw
+
+from bot.services.ai_generator import AIGenerationError, GEMINI_API_BASE, GeminiCarouselGenerator
+from bot.services.anime_sources import (
+    ANILIST_GRAPHQL_URL,
+    MAX_IMAGE_BYTES,
+    _franchise_key,
+    fetch_kitsu_poster_url,
+)
+from bot.services.elevenlabs_client import ElevenLabsClient
+from bot.services.image_enhancer import enhance_image_bytes
+from bot.services.narrated_video import (
+    _DEFAULT_CLIPS_DIR,
+    _DEFAULT_MUSIC_VOLUME,
+    _DEFAULT_SONGS_DIR,
+    _VIDEO_EXTS,
+    _probe_audio_duration,
+    find_local_clips,
+    pick_background_music,
+)
+from bot.services.slide_renderer import (
+    SLIDE_HEIGHT,
+    SLIDE_WIDTH,
+    _draw_tracked_text,
+    _load_font,
+    _measure_tracked_width,
+    _wrap_to_pixel_width,
+)
+from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
+from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
+
+logger = logging.getLogger(__name__)
+
+_SAFE_LEFT: Final[int] = 74
+_SAFE_RIGHT: Final[int] = 106
+_CONTENT_W: Final[int] = SLIDE_WIDTH - _SAFE_LEFT - _SAFE_RIGHT
+_SAFE_TOP: Final[int] = 205
+_BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
+_VIVID_RED: Final[tuple[int, int, int]] = (255, 42, 42)
+_EMERALD: Final[tuple[int, int, int]] = (52, 211, 153)
+_AMBER: Final[tuple[int, int, int]] = (251, 191, 36)
+_TAG_RE: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
+
+_FR_MONTH_SHORT: Final[dict[int, str]] = {
+    1: "JANV.",
+    2: "FÉVR.",
+    3: "MARS",
+    4: "AVR.",
+    5: "MAI",
+    6: "JUIN",
+    7: "JUIL.",
+    8: "AOÛT",
+    9: "SEPT.",
+    10: "OCT.",
+    11: "NOV.",
+    12: "DÉC.",
+}
+_SEASON_FR: Final[dict[str, str]] = {
+    "WINTER": "HIVER",
+    "SPRING": "PRINTEMPS",
+    "SUMMER": "ÉTÉ",
+    "FALL": "AUTOMNE",
+}
+
+_HOT_ANNOUNCEMENTS_QUERY: Final[str] = """
+query ($perPage: Int) {
+  Page(page: 1, perPage: $perPage) {
+    media(
+      type: ANIME
+      isAdult: false
+      format_in: [TV, MOVIE, ONA]
+      status_in: [NOT_YET_RELEASED]
+      sort: [TRENDING_DESC, POPULARITY_DESC]
+    ) {
+      title { english romaji }
+      format
+      season
+      seasonYear
+      startDate { year month day }
+      description(asHtml: false)
+      siteUrl
+      studios(isMain: true) { nodes { name } }
+      trailer { id site }
+      coverImage { extraLarge large }
+      bannerImage
+      characters(sort: [ROLE, FAVOURITES_DESC], perPage: 4) {
+        edges {
+          node { image { large } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class Actu30Candidate:
+    """One verified trending anime announcement for '1 Actu en 30s'."""
+
+    title: str
+    format_label: str
+    date_label: str
+    is_official: bool
+    studio: str | None
+    has_trailer: bool
+    description: str
+    source_url: str | None
+    cover_url: str
+    banner_url: str | None = None
+    character_urls: tuple[str, ...] = ()
+    season_year: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BeatSegment:
+    """One visual shot inside the 4-beat Actu 30s timeline."""
+
+    beat: int  # 1 (0-3s), 2 (3-20s), 3 (20-26s), 4 (26-30s)
+    start_s: float
+    duration_s: float
+    asset_path: Path
+    overlay_path: Path
+    zoom_in: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Actu30VideoResult:
+    """Rendered 4-beat '1 Actu en 30s' MP4 and metadata."""
+
+    mp4_path: Path
+    title: str
+    script_text: str
+    duration_s: float
+    voice_fallback_used: bool
+    used_local_clips: bool
+    body_shot_count: int
+    music_name: str | None = None
+
+
+def _clean_short(raw: str | None, max_len: int = 360) -> str:
+    if not raw:
+        return ""
+    cleaned = " ".join(_TAG_RE.sub(" ", html.unescape(raw)).split())
+    if len(cleaned) > max_len:
+        cut = cleaned[: max_len - 1].rsplit(" ", 1)[0].rstrip(".,;: ")
+        return f"{cut}…"
+    return cleaned
+
+
+def _format_release_label(sd: dict[str, object], season: str | None, season_year: int | None) -> tuple[str, bool]:
+    y, m, d = sd.get("year"), sd.get("month"), sd.get("day")
+    year_val = y if isinstance(y, int) else season_year
+    if isinstance(y, int) and isinstance(m, int) and isinstance(d, int):
+        try:
+            dt = date(y, m, d)
+            return f"{dt.day:02d} {_FR_MONTH_SHORT.get(dt.month, '')} {dt.year}", True
+        except ValueError:
+            pass
+    if isinstance(season, str) and season.upper() in _SEASON_FR and year_val:
+        return f"{_SEASON_FR[season.upper()]} {year_val}", False
+    if isinstance(m, int) and m in _FR_MONTH_SHORT and year_val:
+        return f"{_FR_MONTH_SHORT[m]} {year_val}", False
+    if year_val:
+        return str(year_val), False
+    return "DATE À VENIR", False
+
+
+def compute_beat_durations(total_duration_s: float) -> tuple[float, float, float, float]:
+    """Compute `(beat1, beat2, beat3, beat4)` summing exactly to `total_duration_s`.
+
+    At `30.0s`, returns literally `(3.0, 17.0, 6.0, 4.0)` → `0–3 / 3–20 / 20–26 / 26–30s`.
+    """
+    d = max(4.0, float(total_duration_s))
+    if d >= 24.0:
+        b1, b3, b4 = 3.0, 6.0, 4.0
+        b2 = d - b1 - b3 - b4
+        return (b1, b2, b3, b4)
+    b1 = round(d * (3.0 / 30.0), 3)
+    b2 = round(d * (17.0 / 30.0), 3)
+    b3 = round(d * (6.0 / 30.0), 3)
+    b4 = max(0.5, round(d - b1 - b2 - b3, 3))
+    return (b1, b2, b3, b4)
+
+
+async def fetch_hot_announcements(
+    *,
+    limit: int = 6,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[Actu30Candidate]:
+    """Fetch top deduplicated trending upcoming/airing anime announcements from AniList."""
+    body = {"query": _HOT_ANNOUNCEMENTS_QUERY, "variables": {"perPage": 25}}
+    try:
+        if http_client is not None:
+            resp = await http_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
+        else:
+            async with httpx.AsyncClient(follow_redirects=True) as client:
+                resp = await client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
+        resp.raise_for_status()
+        nodes = ((resp.json().get("data") or {}).get("Page") or {}).get("media") or []
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("AniList hot announcements fetch failed: %s", exc)
+        return []
+
+    seen: set[str] = set()
+    items: list[Actu30Candidate] = []
+    for entry in nodes:
+        if not isinstance(entry, dict):
+            continue
+        titles = entry.get("title") or {}
+        if not isinstance(titles, dict):
+            continue
+        title = str(titles.get("english") or titles.get("romaji") or "").strip()
+        fkey = _franchise_key(title) or title.lower()
+        if not title or fkey in seen:
+            continue
+        cover = entry.get("coverImage") or {}
+        if not isinstance(cover, dict):
+            continue
+        cover_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
+        if not cover_url.startswith("https://"):
+            continue
+        seen.add(fkey)
+
+        sd = entry.get("startDate") or {}
+        season = entry.get("season")
+        sy = entry.get("seasonYear")
+        season_year = sy if isinstance(sy, int) else None
+        date_label, is_official = _format_release_label(
+            sd if isinstance(sd, dict) else {},
+            str(season) if isinstance(season, str) else None,
+            season_year,
+        )
+        fmt_raw = str(entry.get("format") or "TV").upper()
+        fmt_label = "FILM" if fmt_raw == "MOVIE" else ("SÉRIE TV" if fmt_raw == "TV" else fmt_raw)
+        studios_obj = entry.get("studios")
+        studio_nodes = studios_obj.get("nodes") if isinstance(studios_obj, dict) else []
+        studio = (
+            str(studio_nodes[0]["name"]).strip()
+            if isinstance(studio_nodes, list) and studio_nodes and isinstance(studio_nodes[0], dict) and studio_nodes[0].get("name")
+            else None
+        )
+        trailer = entry.get("trailer")
+        has_trailer = isinstance(trailer, dict) and bool(trailer.get("id"))
+        banner_raw = entry.get("bannerImage")
+        banner_url = str(banner_raw).strip() if isinstance(banner_raw, str) and banner_raw.startswith("https://") else None
+
+        char_urls: list[str] = []
+        chars_obj = entry.get("characters")
+        edges = chars_obj.get("edges") if isinstance(chars_obj, dict) else []
+        if isinstance(edges, list):
+            for edge in edges:
+                node = edge.get("node") if isinstance(edge, dict) else None
+                img = node.get("image") if isinstance(node, dict) else None
+                u = img.get("large") if isinstance(img, dict) else None
+                if isinstance(u, str) and u.startswith("https://") and "/default." not in u.lower():
+                    char_urls.append(u)
+
+        items.append(
+            Actu30Candidate(
+                title=title,
+                format_label=fmt_label,
+                date_label=date_label,
+                is_official=is_official,
+                studio=studio,
+                has_trailer=has_trailer,
+                description=_clean_short(entry.get("description"), max_len=420),
+                source_url=str(entry.get("siteUrl")).strip() if entry.get("siteUrl") else None,
+                cover_url=cover_url,
+                banner_url=banner_url,
+                character_urls=tuple(char_urls[:4]),
+                season_year=season_year,
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+async def write_actu30_script(
+    item: Actu30Candidate,
+    generator: GeminiCarouselGenerator | None,
+) -> str:
+    """Write a tight 4-beat French spoken breaking-news script (~68-82 words, ~28-30s)."""
+    studio_txt = f"animé par {item.studio}" if item.studio else "qui fait déjà beaucoup parler"
+    status_txt = "officiellement daté" if item.is_official else "annoncé"
+    trailer_txt = "Et un trailer officiel est déjà disponible ! " if item.has_trailer else ""
+    fallback = (
+        f"Grosse annonce anime ! {item.title} revient et ça risque de tout casser. "
+        f"Ce nouveau projet {item.format_label.lower()} est {status_txt} pour {item.date_label}, {studio_txt}. "
+        f"{trailer_txt}"
+        "C'est clairement l'une des sorties les plus attendues par la communauté cette saison, avec des attentes énormes sur l'animation. "
+        "Et toi, ton avis ? Tu es hypé ou tu attends de voir ? Dis-le en commentaire et abonne-toi !"
+    )
+    if generator is None:
+        return fallback
+
+    prompt = (
+        "Tu es un créateur TikTok anime francophone expert en actu rapide.\n"
+        "Écris un script VOIX OFF de 30 SECONDES EXACTEMENT (68 à 82 mots en français naturel parlé).\n"
+        f"Annonce : {item.title}\n"
+        f"Format : {item.format_label}\n"
+        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {item.date_label}\n"
+        f"Studio : {item.studio or 'Non précisé'}\n"
+        f"Trailer officiel dispo : {'Oui' if item.has_trailer else 'Non'}\n"
+        f"Contexte réel (interdit d'inventer) : {item.description[:450]}\n\n"
+        "Respecte EXACTEMENT cette structure en 4 temps :\n"
+        "1. 0–3s : L'annonce choc immédiate (phrase ultra courte).\n"
+        "2. 3–20s : Les détails concrets (date, studio, format, ce qu'on sait vraiment).\n"
+        "3. 20–26s : Pourquoi c'est énorme / important pour les fans.\n"
+        "4. 26–30s : Termine obligatoirement par une question au public incluant « ton avis » et « abonne-toi ».\n"
+        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage."
+    )
+    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+    try:
+        data = await generator._post_json(
+            url,
+            {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.6}},
+            timeout=25.0,
+        )
+        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
+        if len(cleaned.split()) >= 35:
+            return cleaned[:760]
+    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
+    return fallback
+
+
+async def download_actu30_assets(
+    item: Actu30Candidate,
+    *,
+    clips_dir: str | Path = _DEFAULT_CLIPS_DIR,
+) -> tuple[list[bytes], list[Path], list[Path]]:
+    """Fetch HD official visuals (key visual + banner + characters) and local muted clips.
+
+    Returns `(hd_images, anime_clips, background_clips)`.
+    """
+    anime_clips = find_local_clips(item.title, clips_dir)
+    bg_dir = Path(clips_dir) / "backgrounds"
+    bg_clips = (
+        sorted(p for p in bg_dir.iterdir() if p.is_file() and p.suffix.lower() in _VIDEO_EXTS)
+        if bg_dir.is_dir()
+        else []
+    )
+
+    urls: list[str] = []
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        headers={"User-Agent": "AnimeCarouselBotIA/1.0"},
+    ) as client:
+        # Prefer crisp Kitsu poster for TV/ONA; keep clean AniList key visual for MOVIE
+        if item.format_label != "FILM":
+            kitsu = await fetch_kitsu_poster_url(item.title, year=item.season_year, http_client=client)
+            if kitsu:
+                urls.append(kitsu)
+        if item.cover_url not in urls:
+            urls.append(item.cover_url)
+        if item.banner_url and item.banner_url not in urls:
+            urls.append(item.banner_url)
+        for cu in item.character_urls:
+            if cu not in urls:
+                urls.append(cu)
+
+        raw_imgs: list[bytes] = []
+        # Deduplicate cover so Kitsu & AniList cover aren't both shown back-to-back unless few assets
+        max_fetch = 6
+        for u in urls[:max_fetch]:
+            try:
+                r = await client.get(u, timeout=15.0)
+                if r.status_code == 200 and len(r.content) <= MAX_IMAGE_BYTES:
+                    raw_imgs.append(r.content)
+            except httpx.HTTPError:
+                continue
+
+    if not raw_imgs:
+        raise VideoBuildError(f"Aucun visuel officiel HD récupéré pour {item.title}.")
+
+    # Keep cover + distinct secondary visuals (drop AniList duplicate if Kitsu succeeded and >= 3 imgs)
+    if len(raw_imgs) >= 3 and item.format_label != "FILM" and urls and urls[0] != item.cover_url:
+        raw_imgs.pop(1)
+
+    hd_imgs: list[bytes] = []
+    for raw in raw_imgs[:5]:
+        hd, _ = await enhance_image_bytes(raw, mode="anime", min_width=1080)
+        hd_imgs.append(hd)
+    return hd_imgs, anime_clips, bg_clips
+
+
+def _top_scrim(canvas: Image.Image, height: int = 620, max_alpha: int = 210) -> Image.Image:
+    scrim = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(scrim)
+    for y in range(height):
+        t = 1.0 - (y / height)
+        draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(max_alpha * (t**1.35))))
+    return Image.alpha_composite(canvas, scrim)
+
+
+def _draw_top_bar(
+    draw: ImageDraw.ImageDraw,
+    pill_text: str,
+    pill_color: tuple[int, int, int],
+    *,
+    right_text: str,
+    fonts_dir: Path | None,
+) -> None:
+    badge_font = _load_font(22, "display", fonts_dir)
+    wm_font = _load_font(24, "semibold", fonts_dir)
+    bbox = draw.textbbox((0, 0), pill_text, font=badge_font)
+    pw = int(bbox[2] - bbox[0]) + 40
+    draw.rounded_rectangle(
+        [_SAFE_LEFT, _SAFE_TOP, _SAFE_LEFT + pw, _SAFE_TOP + 48],
+        radius=12,
+        fill=(*pill_color, 250),
+    )
+    text_col = (10, 12, 18, 255) if pill_color in {_EMERALD, _AMBER} else (255, 255, 255, 255)
+    draw.text((_SAFE_LEFT + pw // 2, _SAFE_TOP + 24), pill_text, font=badge_font, fill=text_col, anchor="mm")
+
+    rw = _measure_tracked_width(draw, right_text, wm_font, tracking=1)
+    _draw_tracked_text(
+        draw,
+        (SLIDE_WIDTH - _SAFE_RIGHT - rw, _SAFE_TOP + 10),
+        right_text,
+        wm_font,
+        (255, 255, 255, 232),
+        tracking=1,
+        shadow=True,
+    )
+
+
+def _save_rgba_png(canvas: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def render_beat_overlays(
+    item: Actu30Candidate,
+    *,
+    fonts_dir: str | Path | None = "assets/fonts",
+    handle: str = "@actumangaanime",
+) -> tuple[bytes, bytes, bytes, bytes]:
+    """Render 4 crisp transparent RGBA PNG overlays (1080×1920) for the 4-beat timeline.
+
+    Subtitles sit at `y ≈ 1240–1360`, so Beats 1–3 keep graphics in the upper safe zone
+    and Beat 4 centers `TON AVIS ?` neatly above the karaoke question.
+    """
+    fdir = Path(fonts_dir) if fonts_dir is not None else None
+
+    # --- Beat 1 (0–3s): Hook announcement — big title over key visual ---
+    ov1 = _top_scrim(Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0)), height=720, max_alpha=225)
+    d1 = ImageDraw.Draw(ov1)
+    _draw_top_bar(d1, "ANNONCE CHOC", _VIVID_RED, right_text=handle, fonts_dir=fdir)
+    title_font = _load_font(82, "impact", fdir)
+    lines = _wrap_to_pixel_width(d1, item.title.upper(), title_font, _CONTENT_W)
+    if len(lines) > 2:
+        title_font = _load_font(64, "impact", fdir)
+        lines = _wrap_to_pixel_width(d1, item.title.upper(), title_font, _CONTENT_W)[:3]
+    y = _SAFE_TOP + 76
+    for ln in lines:
+        bbox = d1.textbbox((_SAFE_LEFT, y), ln, font=title_font)
+        d1.text((_SAFE_LEFT + 4, y + 4), ln, font=title_font, fill=(0, 0, 0, 230))
+        d1.text((_SAFE_LEFT, y), ln, font=title_font, fill=(255, 255, 255, 255))
+        y = int(bbox[3]) + 6
+    d1.rounded_rectangle([_SAFE_LEFT, y + 8, _SAFE_LEFT + 130, y + 16], radius=4, fill=(*_VIVID_RED, 255))
+    meta_font = _load_font(25, "semibold", fdir)
+    _draw_tracked_text(
+        d1,
+        (_SAFE_LEFT, y + 30),
+        f"{item.format_label}  •  {item.date_label}",
+        meta_font,
+        (255, 255, 255, 235),
+        tracking=2,
+        shadow=True,
+    )
+
+    # --- Beat 2 (3–20s): Verified details strip over 4–5 trailer/visual shots ---
+    ov2 = _top_scrim(Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0)), height=520, max_alpha=215)
+    d2 = ImageDraw.Draw(ov2)
+    status_label = "OFFICIEL" if item.is_official else "ANNONCÉ"
+    status_col = _EMERALD if item.is_official else _AMBER
+    _draw_top_bar(d2, status_label, status_col, right_text=handle, fonts_dir=fdir)
+    detail_parts = [item.date_label]
+    if item.studio:
+        detail_parts.append(item.studio.upper())
+    detail_parts.append(item.format_label)
+    detail_font = _load_font(26, "display", fdir)
+    d_line = "  •  ".join(detail_parts)
+    d2.text((_SAFE_LEFT + 2, _SAFE_TOP + 68), d_line, font=detail_font, fill=(0, 0, 0, 215))
+    d2.text((_SAFE_LEFT, _SAFE_TOP + 66), d_line, font=detail_font, fill=(255, 255, 255, 248))
+
+    # --- Beat 3 (20–26s): Why it matters ---
+    ov3 = _top_scrim(Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0)), height=540, max_alpha=220)
+    d3 = ImageDraw.Draw(ov3)
+    _draw_top_bar(d3, "POURQUOI C'EST ÉNORME", _VIVID_RED, right_text=handle, fonts_dir=fdir)
+    sub_font = _load_font(40, "impact", fdir)
+    s_line = item.title.upper()[:42]
+    d3.text((_SAFE_LEFT + 3, _SAFE_TOP + 70), s_line, font=sub_font, fill=(0, 0, 0, 220))
+    d3.text((_SAFE_LEFT, _SAFE_TOP + 67), s_line, font=sub_font, fill=(255, 255, 255, 248))
+
+    # --- Beat 4 (26–30s): Bold centered "TON AVIS ?" CTA above karaoke subtitles ---
+    ov4 = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (*_BG_OBSIDIAN, 178))
+    d4 = ImageDraw.Draw(ov4)
+    _draw_top_bar(d4, "DÉBAT", _VIVID_RED, right_text=handle, fonts_dir=fdir)
+    cx = SLIDE_WIDTH // 2
+    big_font = _load_font(126, "impact", fdir)
+    cta_txt = "TON AVIS ?"
+    d4.text((cx + 6, 676), cta_txt, font=big_font, fill=(0, 0, 0, 240), anchor="mt")
+    d4.text((cx, 670), cta_txt, font=big_font, fill=(255, 255, 255, 255), anchor="mt")
+    d4.rounded_rectangle([cx - 110, 828, cx + 110, 840], radius=6, fill=(*_VIVID_RED, 255))
+
+    pill_font = _load_font(28, "display", fdir)
+    pill_txt = "DIS-LE EN COMMENTAIRE"
+    pbox = d4.textbbox((0, 0), pill_txt, font=pill_font)
+    pw = int(pbox[2] - pbox[0]) + 56
+    d4.rounded_rectangle([cx - pw // 2, 874, cx + pw // 2, 938], radius=16, fill=(*_VIVID_RED, 252))
+    d4.text((cx, 906), pill_txt, font=pill_font, fill=(255, 255, 255, 255), anchor="mm")
+
+    follow_font = _load_font(26, "semibold", fdir)
+    ftxt = f"ABONNE-TOI · {handle}"
+    fw = _measure_tracked_width(d4, ftxt, follow_font, tracking=2)
+    _draw_tracked_text(
+        d4,
+        (cx - fw // 2, 976),
+        ftxt,
+        follow_font,
+        (255, 255, 255, 232),
+        tracking=2,
+        shadow=True,
+    )
+
+    return (_save_rgba_png(ov1), _save_rgba_png(ov2), _save_rgba_png(ov3), _save_rgba_png(ov4))
+
+
+def build_4beat_segments(
+    *,
+    total_duration_s: float,
+    image_paths: Sequence[Path],
+    overlay_paths: tuple[Path, Path, Path, Path],
+    anime_clips: Sequence[Path] = (),
+    bg_clips: Sequence[Path] = (),
+) -> tuple[list[BeatSegment], int]:
+    """Assemble the exact 4-beat shot sequence (`0–3 / 3–20 / 20–26 / 26–30s`).
+
+    Returns `(segments, body_shot_count)`.
+    """
+    if not image_paths:
+        raise VideoBuildError("Au moins un visuel HD est requis pour construire les 4 séquences.")
+    b1, b2, b3, b4 = compute_beat_durations(total_duration_s)
+    ov1, ov2, ov3, ov4 = overlay_paths
+
+    key_visual = image_paths[0]
+    why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
+
+    # Build a pool of 4–5 distinct trailer/visual shots for Beat 2 (3–20s)
+    body_pool: list[Path] = []
+    if anime_clips:
+        body_pool.extend(anime_clips)
+    # Mix official visuals (skip key visual duplication if secondary images exist)
+    secondary = list(image_paths[1:]) if len(image_paths) > 1 else list(image_paths)
+    body_pool.extend(secondary)
+    if bg_clips and len(body_pool) < 5:
+        body_pool.extend(bg_clips)
+    if not body_pool:
+        body_pool.append(key_visual)
+
+    body_count = 5 if b2 >= 14.0 else 4
+    body_shot_d = b2 / body_count
+
+    segments: list[BeatSegment] = [
+        BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
+    ]
+    t = b1
+    for i in range(body_count):
+        segments.append(
+            BeatSegment(
+                beat=2,
+                start_s=t,
+                duration_s=body_shot_d,
+                asset_path=body_pool[i % len(body_pool)],
+                overlay_path=ov2,
+                zoom_in=(i % 2 == 1),
+            )
+        )
+        t += body_shot_d
+
+    segments.append(
+        BeatSegment(beat=3, start_s=t, duration_s=b3, asset_path=why_visual, overlay_path=ov3, zoom_in=False)
+    )
+    t += b3
+    segments.append(
+        BeatSegment(beat=4, start_s=t, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True)
+    )
+    return segments, body_count
+
+
+def _build_actu30_ffmpeg_cmd(
+    ffmpeg_bin: str,
+    segments: Sequence[BeatSegment],
+    audio_path: Path,
+    ass_path: Path,
+    output_path: Path,
+    *,
+    duration_s: float,
+    music_path: Path | None = None,
+    music_volume: float = _DEFAULT_MUSIC_VOLUME,
+    fps: int = 30,
+) -> list[str]:
+    """Assemble the 4-beat Actu 30s MP4 (muted clips/visuals + RGBA overlays + karaoke + BGM)."""
+    if not segments:
+        raise VideoBuildError("No beat segments provided for Actu 30s.")
+
+    cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+    # Input order: [seg0_asset, seg0_ov, seg1_asset, seg1_ov, ..., voice, (bgm)]
+    for seg in segments:
+        if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
+            # Video clips are ALWAYS muted (we never map their audio stream)
+            cmd.extend(["-stream_loop", "-1", "-t", f"{seg.duration_s:.3f}", "-i", str(seg.asset_path)])
+        else:
+            cmd.extend(["-i", str(seg.asset_path)])
+        cmd.extend(["-i", str(seg.overlay_path)])
+
+    audio_idx = len(segments) * 2
+    cmd.extend(["-i", str(audio_path)])
+    bgm_idx: int | None = None
+    if music_path is not None:
+        bgm_idx = audio_idx + 1
+        cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
+
+    filters: list[str] = []
+    concat_labels: list[str] = []
+    for idx, seg in enumerate(segments):
+        a_in = idx * 2
+        ov_in = a_in + 1
+        frames = max(1, int(round(seg.duration_s * fps)))
+        if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
+            base_chain = (
+                f"[{a_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={fps},setsar=1,format=rgba,"
+                f"trim=end_frame={frames},setpts=PTS-STARTPTS[b{idx}]"
+            )
+        else:
+            z_expr = (
+                f"1.0+0.065*(on/{frames})"
+                if seg.zoom_in
+                else f"1.065-0.065*(on/{frames})"
+            )
+            base_chain = (
+                f"[{a_in}:v]scale={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2},"
+                f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={fps},"
+                f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[b{idx}]"
+            )
+        filters.append(
+            f"{base_chain};"
+            f"[{ov_in}:v]format=rgba[ov{idx}];"
+            f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{idx}]"
+        )
+        concat_labels.append(f"[v{idx}]")
+
+    n = len(segments)
+    ass_escaped = escape_ass_filter_path(ass_path)
+    filters.append(
+        f"{''.join(concat_labels)}concat=n={n}:v=1:a=0,"
+        f"drawbox=x=74:y=1528:w=900:h=8:color=white@0.22:t=fill[base];"
+        f"color=c=black@0.0:s=900x8:r={fps}:d={duration_s:.3f},format=rgba[trk];"
+        f"color=c=#FF2A2A@0.95:s=900x8:r={fps}:d={duration_s:.3f},format=rgba[bar];"
+        f"[trk][bar]overlay=x='-900+900*t/{duration_s:.3f}':y=0:shortest=1[prog];"
+        f"[base][prog]overlay=x=74:y=1528:shortest=1,"
+        f"ass='{ass_escaped}'[vout]"
+    )
+
+    audio_map = f"{audio_idx}:a"
+    if bgm_idx is not None:
+        fade_out_d = min(1.8, max(0.3, duration_s * 0.2))
+        fade_start = max(0.0, duration_s - fade_out_d)
+        filters.append(
+            f"[{audio_idx}:a]volume=1.0[voice];"
+            f"[{bgm_idx}:a]volume={music_volume:.2f},"
+            f"afade=t=in:st=0:d=0.6,"
+            f"afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
+            f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+        audio_map = "[aout]"
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[vout]",
+            "-map",
+            audio_map,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "17",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "+faststart",
+            "-t",
+            f"{duration_s:.3f}",
+            str(output_path),
+        ]
+    )
+    return cmd
+
+
+async def build_actu_30s_video(
+    item: Actu30Candidate,
+    *,
+    elevenlabs: ElevenLabsClient,
+    generator: GeminiCarouselGenerator | None,
+    clips_dir: str | Path = _DEFAULT_CLIPS_DIR,
+    songs_dir: str | Path = _DEFAULT_SONGS_DIR,
+    output_dir: str | Path = "data/videos",
+    output_name: str | None = None,
+) -> Actu30VideoResult:
+    """Produce a complete 4-beat `1 Actu en 30s` 1080×1920 MP4 with ElevenLabs voice + BGM."""
+    script_text = await write_actu30_script(item, generator)
+    hd_imgs, anime_clips, bg_clips = await download_actu30_assets(item, clips_dir=clips_dir)
+    speech = await elevenlabs.synthesize_with_timestamps(script_text)
+
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final_path = out_dir / (output_name or f"actu30_{uuid.uuid4().hex[:10]}.mp4")
+    chosen_music = pick_background_music(songs_dir)
+
+    ov1_b, ov2_b, ov3_b, ov4_b = render_beat_overlays(item)
+
+    with tempfile.TemporaryDirectory(prefix="actu30_") as tmp_dir:
+        tmp = Path(tmp_dir)
+        audio_path = tmp / "voice.mp3"
+        audio_path.write_bytes(speech.audio_bytes)
+        duration_s = _probe_audio_duration(audio_path, speech.duration_s + 0.45)
+
+        ass_path = tmp / "captions.ass"
+        ass_path.write_text(build_tiktok_ass(speech.words), encoding="utf-8")
+
+        img_paths: list[Path] = []
+        for idx, raw in enumerate(hd_imgs):
+            ip = tmp / f"vis_{idx}.png"
+            ip.write_bytes(raw)
+            img_paths.append(ip)
+
+        ov_paths: list[Path] = []
+        for idx, ov_raw in enumerate((ov1_b, ov2_b, ov3_b, ov4_b), start=1):
+            op = tmp / f"ov_{idx}.png"
+            op.write_bytes(ov_raw)
+            ov_paths.append(op)
+
+        segments, body_count = build_4beat_segments(
+            total_duration_s=duration_s,
+            image_paths=img_paths,
+            overlay_paths=(ov_paths[0], ov_paths[1], ov_paths[2], ov_paths[3]),
+            anime_clips=anime_clips,
+            bg_clips=bg_clips,
+        )
+
+        cmd = _build_actu30_ffmpeg_cmd(
+            ffmpeg_bin,
+            segments,
+            audio_path,
+            ass_path,
+            final_path,
+            duration_s=duration_s,
+            music_path=chosen_music,
+        )
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "FFmpeg error").strip()[:320]
+            raise VideoBuildError(f"FFmpeg Actu 30s failed ({proc.returncode}): {detail}")
+
+    return Actu30VideoResult(
+        mp4_path=final_path,
+        title=item.title,
+        script_text=script_text,
+        duration_s=duration_s,
+        voice_fallback_used=speech.fallback_used,
+        used_local_clips=bool(anime_clips or bg_clips),
+        body_shot_count=body_count,
+        music_name=chosen_music.name if chosen_music is not None else None,
+    )

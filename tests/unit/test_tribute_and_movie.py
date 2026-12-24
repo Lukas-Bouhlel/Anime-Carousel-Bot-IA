@@ -106,7 +106,9 @@ def test_studio_menu_tribute_and_film_callbacks_under_64_bytes() -> None:
         if btn.callback_data is not None
     ]
     assert "s:trib" in cbs
-    assert "s:film" in cbs
+    assert "s:month" in cbs
+    assert "s:2027" in cbs
+    assert "s:actu30" in cbs
     assert all(len(c.encode("utf-8")) <= CALLBACK_MAX_BYTES for c in cbs)
 
 
