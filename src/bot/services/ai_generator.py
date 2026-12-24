@@ -137,15 +137,24 @@ class GeminiCarouselGenerator:
         for idx, target_url in enumerate(candidate_urls):
             if idx > 0:
                 await asyncio.sleep(0.8)
-            if self._external_client is not None:
-                response = await self._external_client.post(
-                    target_url, json=body, headers=headers, timeout=timeout
-                )
-            else:
-                async with httpx.AsyncClient() as client:
-                    response = await client.post(
+            try:
+                if self._external_client is not None:
+                    response = await self._external_client.post(
                         target_url, json=body, headers=headers, timeout=timeout
                     )
+                else:
+                    async with httpx.AsyncClient() as client:
+                        response = await client.post(
+                            target_url, json=body, headers=headers, timeout=timeout
+                        )
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                logger.warning(
+                    "Gemini transport error on %s (%s); trying fallback model.",
+                    target_url,
+                    exc,
+                )
+                continue
             if response.status_code in _RETRYABLE_STATUS_CODES and idx < len(candidate_urls) - 1:
                 logger.warning(
                     "Gemini returned %s on %s; trying fallback model.",
@@ -439,7 +448,7 @@ async def generate_tiktok_caption(
         raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
         if raw:
             return raw[:3800]
-    except (AIGenerationError, KeyError, IndexError, TypeError) as exc:
+    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
         logger.warning("TikTok caption generation failed, using fallback: %s", exc)
     return build_fallback_tiktok_caption(slides, category)
 

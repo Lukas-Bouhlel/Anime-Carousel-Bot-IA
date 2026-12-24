@@ -1014,14 +1014,22 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         generator = context.bot_data.get(AI_GENERATOR_KEY)
         ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
-        caption = await generate_tiktok_caption(slides, category, ai_gen)
         try:
+            caption = await generate_tiktok_caption(slides, category, ai_gen)
             mp4_path = await builder.build_mp4(local_paths, music_path=None)
             draft = await tiktok.upload_draft(mp4_path)
         except (VideoBuildError, TikTokAPIError) as exc:
             await _safe_edit(
                 query.edit_message_text,
                 f"❌ Envoi TikTok impossible : {html.escape(str(exc))}",
+                build_studio_actions_keyboard(category),
+            )
+            return
+        except Exception as exc:
+            logger.exception("Unexpected error during TikTok MP4 draft upload")
+            await _safe_edit(
+                query.edit_message_text,
+                f"❌ Erreur inattendue TikTok : {html.escape(str(exc)[:250])}",
                 build_studio_actions_keyboard(category),
             )
             return
@@ -1077,8 +1085,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         top_title = slides[0].title
         generator = context.bot_data.get(AI_GENERATOR_KEY)
         ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
-        caption = await generate_tiktok_caption(slides, category, ai_gen)
         try:
+            caption = await generate_tiktok_caption(slides, category, ai_gen)
             public_urls = await host.publish_slides(local_paths)
             draft = await tiktok.upload_photo_carousel_draft(
                 public_urls,
@@ -1089,6 +1097,14 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await _safe_edit(
                 query.edit_message_text,
                 f"❌ Carrousel Photo TikTok impossible : {html.escape(str(exc))}",
+                build_studio_actions_keyboard(category),
+            )
+            return
+        except Exception as exc:
+            logger.exception("Unexpected error during TikTok Photo Carousel publish")
+            await _safe_edit(
+                query.edit_message_text,
+                f"❌ Erreur inattendue publication : {html.escape(str(exc)[:250])}",
                 build_studio_actions_keyboard(category),
             )
             return

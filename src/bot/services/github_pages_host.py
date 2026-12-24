@@ -52,7 +52,7 @@ class GitHubPagesHost:
         _run(["commit", "-m", f"chore(media): publish carousel {batch_id}"])
         _run(["push", "origin", "main"])
 
-    async def _wait_until_live(self, url: str, timeout_s: float = 90.0) -> None:
+    async def _wait_until_live(self, url: str, timeout_s: float = 150.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout_s
         while asyncio.get_running_loop().time() < deadline:
             try:
@@ -103,4 +103,6 @@ class GitHubPagesHost:
         await asyncio.to_thread(self._git_publish, rel_dir, batch_id)
         if wait_for_live:
             await self._wait_until_live(urls[0])
+            if len(urls) > 1:
+                await self._wait_until_live(urls[-1])
         return urls
