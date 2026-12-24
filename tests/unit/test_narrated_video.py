@@ -14,6 +14,7 @@ from bot.services.elevenlabs_client import (
     ElevenLabsClient,
     WordTimestamp,
     group_chars_to_words,
+    normalize_french_tts_punctuation,
 )
 from bot.services.narrated_video import (
     _build_narrated_ffmpeg_cmd,
@@ -118,3 +119,16 @@ def test_voice_callbacks_under_64_bytes() -> None:
             for btn in row:
                 if btn.callback_data is not None:
                     assert len(btn.callback_data.encode("utf-8")) <= CALLBACK_MAX_BYTES
+
+
+def test_normalize_french_tts_punctuation_restores_apostrophes_and_months() -> None:
+    raw = "C est l anime d un studio culte,sorti le 02 AVR. 2027 et qu il faut voir  , mais j ai hate"
+    out = normalize_french_tts_punctuation(raw)
+    assert "C'est l'anime d'un" in out
+    assert "02 avril 2027" in out
+    assert "qu'il" in out
+    assert "j'ai" in out
+    assert ", sorti" in out
+    assert out.endswith(".")
+    # Curly quotes & spaced apostrophes normalized cleanly
+    assert normalize_french_tts_punctuation("L’ anime c ' est top !") == "L'anime c'est top !"

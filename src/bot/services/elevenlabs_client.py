@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from dataclasses import dataclass
 from typing import Final
 
@@ -14,6 +15,50 @@ logger = logging.getLogger(__name__)
 ELEVENLABS_API_BASE: Final[str] = "https://api.elevenlabs.io/v1"
 DEFAULT_FREE_VOICE_ID: Final[str] = "TX3LPaxmHKxFdv7VOQHJ"  # Liam (premade multilingual, Free API OK)
 DEFAULT_MODEL_ID: Final[str] = "eleven_multilingual_v2"
+
+_CURLY_APOS_RE: Final[re.Pattern[str]] = re.compile(r"[’‘ʼ`´]")
+_SPACE_AROUND_APOS_RE: Final[re.Pattern[str]] = re.compile(r"\b([cdjlmnst]|qu|jusqu|lorsqu|puisqu)\s*'\s*", re.IGNORECASE)
+# Safe French-only elision restoration (avoids touching English words inside anime titles)
+_FR_ELISION_PAIRS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"\b([Cc]) (est|était|étaient)\b"), r"\1'\2"),
+    (re.compile(r"\b([Dd]) (un|une|autres|abord|accord|ailleurs|après|entre|eux|ici|elle|elles|il|ils|anime|animes|animation|action|aventure|épisode|épisodes)\b"), r"\1'\2"),
+    (re.compile(r"\b([Ll]) (anime|animes|animation|annonce|adaptation|action|histoire|un|une|année|été|automne|hiver|œuvre|épisode|épisodes|écran|attente|équipe|industrie|auteur|univers|arc|issue)\b"), r"\1'\2"),
+    (re.compile(r"\b([Nn]) (est|était|ont|a|ai|as|avait|y|en|importe|existe)\b"), r"\1'\2"),
+    (re.compile(r"\b([Jj]) (ai|avais|aurais|adore|aime|attends|espère|hésite)\b"), r"\1'\2"),
+    (re.compile(r"\b([Ss]) (agit|est|il|ils|en|annonce|installe|envole|appelle|arrête|inspire)\b"), r"\1'\2"),
+    (re.compile(r"\b([Qq]u) (il|ils|elle|elles|on|un|une|est|en|y|à|au|aux|avec|après|avant|aucun|aucune|encore)\b"), r"\1'\2"),
+    (re.compile(r"\b([Jj]usqu) (à|au|aux|en|ici)\b"), r"\1'\2"),
+    (re.compile(r"\b([Ll]orsqu|[Pp]uisqu) (il|ils|elle|elles|on|un|une)\b"), r"\1'\2"),
+)
+_MONTH_ABBR_FR: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"\bJANV\.", re.IGNORECASE), "janvier"),
+    (re.compile(r"\bFÉVR\.", re.IGNORECASE), "février"),
+    (re.compile(r"\bAVR\.", re.IGNORECASE), "avril"),
+    (re.compile(r"\bJUIL\.", re.IGNORECASE), "juillet"),
+    (re.compile(r"\bSEPT\.", re.IGNORECASE), "septembre"),
+    (re.compile(r"\bOCT\.", re.IGNORECASE), "octobre"),
+    (re.compile(r"\bNOV\.", re.IGNORECASE), "novembre"),
+    (re.compile(r"\bDÉC\.", re.IGNORECASE), "décembre"),
+)
+
+
+def normalize_french_tts_punctuation(text: str) -> str:
+    """Preserve & restore French apostrophes, spacing, month names, and ending punctuation for TTS."""
+    out = " ".join(_CURLY_APOS_RE.sub("'", text).strip().split())
+    if not out:
+        return ""
+    out = _SPACE_AROUND_APOS_RE.sub(r"\1'", out)
+    for pattern, repl in _FR_ELISION_PAIRS:
+        out = pattern.sub(repl, out)
+    for pattern, full_month in _MONTH_ABBR_FR:
+        out = pattern.sub(full_month, out)
+    # Clean spacing around commas/periods and ensure space after punctuation before next word
+    out = re.sub(r"\s+([,.])", r"\1", out)
+    out = re.sub(r"([,.!?])(?=[A-Za-zÀ-ÿ])", r"\1 ", out)
+    out = " ".join(out.split())
+    if out and out[-1] not in ".!?…":
+        out += "."
+    return out
 
 
 class ElevenLabsError(RuntimeError):
@@ -134,7 +179,7 @@ class ElevenLabsClient:
         Automatically falls back to `DEFAULT_FREE_VOICE_ID` (*Liam*) if the configured
         voice is a community Library voice blocked on the Free API plan (`402`).
         """
-        cleaned = " ".join(text.strip().split())
+        cleaned = normalize_french_tts_punctuation(text)
         if not cleaned:
             raise ElevenLabsError("Narration text must not be empty.")
 

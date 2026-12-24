@@ -283,7 +283,10 @@ async def write_viral_voice_script(
         "1. Hook immédiat hyper accrocheur dès les 3 premiers mots (ex: 'Attends...', 'Personne sait que...').\n"
         "2. Fait(s) vrai(s) surprenant(s) ou drôle(s), phrases courtes et percutantes. INTERDIT d'inventer.\n"
         "3. Question finale engageante + 'abonne-toi'.\n"
-        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucune didascalie entre crochets."
+        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucune didascalie entre crochets. "
+        "Ponctuation française impeccable OBLIGATOIRE : conserve TOUTES les apostrophes "
+        "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "
+        "pour une lecture vocale naturelle."
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     try:

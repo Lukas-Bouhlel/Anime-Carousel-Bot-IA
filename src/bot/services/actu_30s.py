@@ -356,7 +356,10 @@ async def write_actu30_script(
         "2. 3–20s : Les détails concrets (date, studio, format, ce qu'on sait vraiment).\n"
         "3. 20–26s : Pourquoi c'est énorme / important pour les fans.\n"
         "4. 26–30s : Termine obligatoirement par une question au public incluant « ton avis » et « abonne-toi ».\n"
-        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage."
+        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
+        "Ponctuation française impeccable OBLIGATOIRE : conserve TOUTES les apostrophes "
+        "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "
+        "pour une lecture vocale naturelle (ne sépare jamais les apostrophes en « c est » ou « l anime »)."
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     try:
