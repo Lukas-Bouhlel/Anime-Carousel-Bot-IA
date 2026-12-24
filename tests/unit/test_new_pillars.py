@@ -24,6 +24,11 @@ from bot.services.expected_2027 import (
     _format_type_label,
     fetch_expected_2027,
 )
+from bot.services.trailer_extractor import (
+    FrameScore,
+    is_valid_youtube_id,
+    select_best_timestamps,
+)
 from bot.ui.keyboards import CALLBACK_MAX_BYTES
 
 
@@ -196,3 +201,40 @@ def test_studio_menu_has_only_four_pillars_and_valid_callbacks() -> None:
         for btn in row:
             if btn.callback_data:
                 assert len(btn.callback_data.encode("utf-8")) <= CALLBACK_MAX_BYTES
+
+
+def test_trailer_extractor_id_validation_and_best_moment_selection() -> None:
+    assert is_valid_youtube_id("dQw4w9WgXcQ") is True
+    assert is_valid_youtube_id("short") is False
+    assert is_valid_youtube_id("bad;rm -rf /") is False
+
+    scores = [
+        # Near-black logo intro -> MUST be rejected
+        FrameScore(timestamp_s=2.0, motion=90.0, saturation=10.0, detail=5.0, luma=8.0),
+        # Near-white flash frame -> MUST be rejected
+        FrameScore(timestamp_s=6.0, motion=80.0, saturation=5.0, detail=10.0, luma=248.0),
+        # High-energy valid scenes spaced apart
+        FrameScore(timestamp_s=10.0, motion=45.0, saturation=140.0, detail=65.0, luma=110.0),
+        FrameScore(timestamp_s=11.0, motion=42.0, saturation=138.0, detail=62.0, luma=112.0),  # too close to 10.0
+        FrameScore(timestamp_s=22.0, motion=60.0, saturation=155.0, detail=70.0, luma=125.0),
+        FrameScore(timestamp_s=35.0, motion=50.0, saturation=120.0, detail=60.0, luma=105.0),
+        FrameScore(timestamp_s=48.0, motion=55.0, saturation=165.0, detail=72.0, luma=118.0),
+        FrameScore(timestamp_s=60.0, motion=48.0, saturation=130.0, detail=64.0, luma=115.0),
+    ]
+    picked = select_best_timestamps(scores, count=5, min_gap_s=4.2)
+    assert picked == [10.0, 22.0, 35.0, 48.0, 60.0]
+
+
+def test_build_4beat_segments_dedicates_beat2_to_trailer_clips(tmp_path: Path) -> None:
+    imgs = [tmp_path / "cover.png", tmp_path / "banner.png"]
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    clips = [tmp_path / f"shot_{i}.mp4" for i in range(5)]
+    segments, body_count = build_4beat_segments(
+        total_duration_s=30.0,
+        image_paths=imgs,
+        overlay_paths=ovs,
+        anime_clips=clips,
+    )
+    assert body_count == 5
+    beat2_assets = [s.asset_path for s in segments if s.beat == 2]
+    assert beat2_assets == clips

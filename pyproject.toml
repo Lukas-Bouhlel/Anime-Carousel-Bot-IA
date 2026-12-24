@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "pillow>=10.0",
     "ddgs>=9.0",
+    "yt-dlp>=2024.10",
 ]
 
 [project.optional-dependencies]

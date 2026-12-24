@@ -53,6 +53,7 @@ from bot.services.slide_renderer import (
     _wrap_to_pixel_width,
 )
 from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
+from bot.services.trailer_extractor import extract_best_trailer_clips
 from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,8 @@ class Actu30Candidate:
     banner_url: str | None = None
     character_urls: tuple[str, ...] = ()
     season_year: int | None = None
+    trailer_id: str | None = None
+    trailer_site: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +165,7 @@ class Actu30VideoResult:
     used_local_clips: bool
     body_shot_count: int
     music_name: str | None = None
+    used_trailer_clips: bool = False
 
 
 def _clean_short(raw: str | None, max_len: int = 360) -> str:
@@ -267,7 +271,17 @@ async def fetch_hot_announcements(
             else None
         )
         trailer = entry.get("trailer")
-        has_trailer = isinstance(trailer, dict) and bool(trailer.get("id"))
+        trailer_id = (
+            str(trailer.get("id")).strip()
+            if isinstance(trailer, dict) and trailer.get("id")
+            else None
+        )
+        trailer_site = (
+            str(trailer.get("site")).strip().lower()
+            if isinstance(trailer, dict) and trailer.get("site")
+            else None
+        )
+        has_trailer = bool(trailer_id)
         banner_raw = entry.get("bannerImage")
         banner_url = str(banner_raw).strip() if isinstance(banner_raw, str) and banner_raw.startswith("https://") else None
 
@@ -296,6 +310,8 @@ async def fetch_hot_announcements(
                 banner_url=banner_url,
                 character_urls=tuple(char_urls[:4]),
                 season_year=season_year,
+                trailer_id=trailer_id,
+                trailer_site=trailer_site,
             )
         )
         if len(items) >= limit:
@@ -579,14 +595,17 @@ def build_4beat_segments(
     why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
 
     # Build a pool of 4–5 distinct trailer/visual shots for Beat 2 (3–20s)
+    # When 4+ muted trailer clips exist, dedicate the full 3–20s details window to dynamic trailer shots!
     body_pool: list[Path] = []
-    if anime_clips:
+    if len(anime_clips) >= 4:
         body_pool.extend(anime_clips)
-    # Mix official visuals (skip key visual duplication if secondary images exist)
-    secondary = list(image_paths[1:]) if len(image_paths) > 1 else list(image_paths)
-    body_pool.extend(secondary)
-    if bg_clips and len(body_pool) < 5:
-        body_pool.extend(bg_clips)
+    else:
+        if anime_clips:
+            body_pool.extend(anime_clips)
+        secondary = list(image_paths[1:]) if len(image_paths) > 1 else list(image_paths)
+        body_pool.extend(secondary)
+        if bg_clips and len(body_pool) < 5:
+            body_pool.extend(bg_clips)
     if not body_pool:
         body_pool.append(key_visual)
 
@@ -753,6 +772,14 @@ async def build_actu_30s_video(
     """Produce a complete 4-beat `1 Actu en 30s` 1080×1920 MP4 with ElevenLabs voice + BGM."""
     script_text = await write_actu30_script(item, generator)
     hd_imgs, anime_clips, bg_clips = await download_actu30_assets(item, clips_dir=clips_dir)
+    trailer_clips: list[Path] = []
+    if not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
+        trailer_clips = await extract_best_trailer_clips(
+            item.trailer_id,
+            trailer_site=item.trailer_site,
+            shot_count=5,
+        )
+    effective_clips = anime_clips or trailer_clips
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
 
     ffmpeg_bin = resolve_ffmpeg_bin()
@@ -788,7 +815,7 @@ async def build_actu_30s_video(
             total_duration_s=duration_s,
             image_paths=img_paths,
             overlay_paths=(ov_paths[0], ov_paths[1], ov_paths[2], ov_paths[3]),
-            anime_clips=anime_clips,
+            anime_clips=effective_clips,
             bg_clips=bg_clips,
         )
 
@@ -821,4 +848,5 @@ async def build_actu_30s_video(
         used_local_clips=bool(anime_clips or bg_clips),
         body_shot_count=body_count,
         music_name=chosen_music.name if chosen_music is not None else None,
+        used_trailer_clips=bool(trailer_clips),
     )

@@ -1,0 +1,340 @@
+"""Official trailer downloader & automatic best-moment muted clip extractor (yt-dlp + FFmpeg).
+
+- Strictly validates 11-char YouTube IDs from AniList (`trailer { id site }`).
+- Downloads video-only (no audio) MP4 <= 1080p using standard yt-dlp; never bypasses anti-bot/CAPTCHA gates.
+- Scores sampled frames via motion energy (frame diff), saturation, detail stddev, and exposure balance
+  to reject dark/white/flat logo cards and pick the 5 most dynamic non-overlapping moments.
+- Extracts short muted vertical-ready clips (`-an`) and caches them in `data/videos/trailer_cache/<id>/`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from PIL import Image, ImageChops, ImageStat
+
+from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, resolve_ffmpeg_bin
+
+logger = logging.getLogger(__name__)
+
+_YT_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{11}$")
+DEFAULT_TRAILER_CACHE_DIR: Final[Path] = Path("data/videos/trailer_cache")
+_MAX_SAMPLE_FRAMES: Final[int] = 75
+_DOWNLOAD_TIMEOUT_S: Final[float] = 60.0
+_FFMPEG_TIMEOUT_S: Final[float] = 45.0
+
+
+@dataclass(frozen=True, slots=True)
+class FrameScore:
+    """Visual energy & quality metrics for one sampled trailer second."""
+
+    timestamp_s: float
+    motion: float
+    saturation: float
+    detail: float
+    luma: float
+
+    @property
+    def is_valid_scene(self) -> bool:
+        """Reject near-black fades, white flashes, and flat single-color title cards."""
+        return 26.0 <= self.luma <= 228.0 and self.detail >= 24.0
+
+
+def is_valid_youtube_id(raw_id: str | None) -> bool:
+    """Return True iff `raw_id` is a strict 11-character YouTube video ID."""
+    return bool(raw_id and _YT_ID_RE.match(raw_id.strip()))
+
+
+def score_frame_metrics(frame_rgb: Image.Image, prev_rgb: Image.Image | None, timestamp_s: float) -> FrameScore:
+    """Compute motion energy, saturation, detail stddev, and brightness for a thumbnail frame."""
+    luma_stats = ImageStat.Stat(frame_rgb.convert("L"))
+    luma = float(luma_stats.mean[0])
+    detail = float(luma_stats.stddev[0])
+    sat_stats = ImageStat.Stat(frame_rgb.convert("HSV"))
+    saturation = float(sat_stats.mean[1])
+    if prev_rgb is not None and prev_rgb.size == frame_rgb.size:
+        diff = ImageChops.difference(frame_rgb, prev_rgb)
+        motion = float(sum(ImageStat.Stat(diff).mean) / 3.0)
+    else:
+        motion = 0.0
+    return FrameScore(
+        timestamp_s=timestamp_s,
+        motion=motion,
+        saturation=saturation,
+        detail=detail,
+        luma=luma,
+    )
+
+
+def select_best_timestamps(
+    scores: Sequence[FrameScore],
+    *,
+    count: int = 5,
+    min_gap_s: float = 4.2,
+) -> list[float]:
+    """Pick up to `count` top-scoring, non-overlapping dynamic moments, ordered chronologically."""
+    valid = [s for s in scores if s.is_valid_scene]
+    pool = valid if len(valid) >= min(count, len(scores)) else list(scores)
+    if not pool:
+        return []
+
+    max_motion = max((s.motion for s in pool), default=1.0) or 1.0
+    max_sat = max((s.saturation for s in pool), default=1.0) or 1.0
+    max_detail = max((s.detail for s in pool), default=1.0) or 1.0
+
+    ranked = sorted(
+        pool,
+        key=lambda s: (
+            (0.60 * (s.motion / max_motion))
+            + (0.25 * (s.saturation / max_sat))
+            + (0.15 * (s.detail / max_detail))
+            + (0.0 if s.is_valid_scene else -1.0)
+        ),
+        reverse=True,
+    )
+
+    chosen: list[float] = []
+    for cand in ranked:
+        if all(abs(cand.timestamp_s - existing) >= min_gap_s for existing in chosen):
+            chosen.append(cand.timestamp_s)
+            if len(chosen) >= count:
+                break
+    return sorted(chosen)
+
+
+def _probe_video_duration(path: Path) -> float:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
+    proc = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return 0.0
+    try:
+        return max(0.0, float(proc.stdout.strip()))
+    except ValueError:
+        return 0.0
+
+
+def _analyze_trailer_sync(ffmpeg_bin: str, video_path: Path, *, shot_count: int) -> list[float]:
+    duration = _probe_video_duration(video_path)
+    if duration <= 4.0:
+        return [0.0] if duration > 1.0 else []
+
+    # Skip intro publisher logo & closing Japanese title/date card (~last 28% on anime teasers)
+    start_s = min(duration * 0.20, max(4.0, duration * 0.10))
+    end_s = max(start_s + 4.0, min(duration - 5.0, duration * 0.72))
+    span = max(1.0, end_s - start_s)
+    fps = min(1.0, _MAX_SAMPLE_FRAMES / span)
+    sample_step = 1.0 / max(0.1, fps)
+
+    with tempfile.TemporaryDirectory(prefix="tr_scan_") as td:
+        tmp = Path(td)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{start_s:.2f}",
+                "-t",
+                f"{span:.2f}",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"fps={fps:.4f},scale=160:90",
+                "-q:v",
+                "5",
+                str(tmp / "f_%04d.jpg"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_FFMPEG_TIMEOUT_S,
+        )
+        if proc.returncode != 0:
+            return []
+
+        frames = sorted(tmp.glob("f_*.jpg"))
+        scores: list[FrameScore] = []
+        prev_rgb: Image.Image | None = None
+        for idx, fp in enumerate(frames):
+            try:
+                with Image.open(fp) as raw:
+                    rgb = raw.convert("RGB")
+                    scores.append(score_frame_metrics(rgb, prev_rgb, start_s + idx * sample_step))
+                    prev_rgb = rgb.copy()
+            except OSError:
+                continue
+
+    min_gap = max(4.2, span / max(shot_count + 1, 2))
+    picked = select_best_timestamps(scores, count=shot_count, min_gap_s=min_gap)
+    # Center the extracted ~3.8s clip nicely around each high-energy peak
+    return [max(0.0, min(max(0.0, duration - 4.0), ts - 1.2)) for ts in picked]
+
+
+def _extract_shots_sync(
+    ffmpeg_bin: str,
+    video_path: Path,
+    timestamps: Sequence[float],
+    out_dir: Path,
+    *,
+    shot_duration_s: float = 3.8,
+) -> list[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    extracted: list[Path] = []
+    for idx, ts in enumerate(timestamps):
+        dest = out_dir / f"shot_{idx}.mp4"
+        # Always -an (100% muted) and vertical-cropped to 1080x1920 @ 30fps
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{ts:.2f}",
+                "-t",
+                f"{shot_duration_s:.2f}",
+                "-i",
+                str(video_path),
+                "-an",
+                "-vf",
+                f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps=30,setsar=1,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "20",
+                "-movflags",
+                "+faststart",
+                str(dest),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_FFMPEG_TIMEOUT_S,
+        )
+        if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 1024:
+            extracted.append(dest)
+    return extracted
+
+
+def _download_and_extract_sync(
+    trailer_id: str,
+    cache_dir: Path,
+    *,
+    shot_count: int,
+    shot_duration_s: float,
+) -> list[Path]:
+    out_dir = cache_dir / trailer_id
+    if out_dir.is_dir():
+        cached = sorted(p for p in out_dir.glob("shot_*.mp4") if p.is_file() and p.stat().st_size > 1024)
+        if len(cached) >= min(3, shot_count):
+            return cached[:shot_count]
+
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    url = f"https://www.youtube.com/watch?v={trailer_id}"
+    with tempfile.TemporaryDirectory(prefix="tr_dl_") as td:
+        tmp_out = Path(td) / "trailer.mp4"
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            "--retries",
+            "2",
+            "--format",
+            "bestvideo[ext=mp4][height<=1080]/best[ext=mp4][height<=1080]/best[height<=720]",
+            "-o",
+            str(tmp_out),
+            url,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_DOWNLOAD_TIMEOUT_S,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("Trailer download unavailable for %s: %s", trailer_id, exc)
+            return []
+
+        if proc.returncode != 0 or not tmp_out.is_file():
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            short_msg = detail[-1][:180] if detail else f"exit {proc.returncode}"
+            logger.warning("Trailer download skipped for %s: %s", trailer_id, short_msg)
+            return []
+
+        try:
+            timestamps = _analyze_trailer_sync(ffmpeg_bin, tmp_out, shot_count=shot_count)
+            if not timestamps:
+                return []
+            return _extract_shots_sync(
+                ffmpeg_bin,
+                tmp_out,
+                timestamps,
+                out_dir,
+                shot_duration_s=shot_duration_s,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("Trailer analysis/extraction failed for %s: %s", trailer_id, exc)
+            return []
+
+
+async def extract_best_trailer_clips(
+    trailer_id: str | None,
+    *,
+    trailer_site: str | None = "youtube",
+    cache_dir: str | Path = DEFAULT_TRAILER_CACHE_DIR,
+    shot_count: int = 5,
+    shot_duration_s: float = 3.8,
+) -> list[Path]:
+    """Download an official YouTube trailer (no audio) and extract the best muted short clips.
+
+    Returns an empty list on any block/error/unsupported host so callers gracefully fall back
+    to official HD key visuals.
+    """
+    if (trailer_site or "").lower() != "youtube" or not is_valid_youtube_id(trailer_id):
+        return []
+    assert trailer_id is not None
+    return await asyncio.to_thread(
+        _download_and_extract_sync,
+        trailer_id.strip(),
+        Path(cache_dir),
+        shot_count=shot_count,
+        shot_duration_s=shot_duration_s,
+    )

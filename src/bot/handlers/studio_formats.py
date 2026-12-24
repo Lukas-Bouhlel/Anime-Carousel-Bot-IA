@@ -185,7 +185,7 @@ async def handle_extra_studio_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
-            "1/3 Script 4 temps • 2/3 Visuels HD + Voix ElevenLabs • 3/3 Overlays + Karaoké + MP4",
+            "1/3 Script 4 temps • 2/3 Meilleurs extraits trailer (muets) + Visuels HD + Voix • 3/3 Karaoké & MP4",
             None,
         )
         try:
@@ -211,11 +211,12 @@ async def handle_extra_studio_callback(
             if result.voice_fallback_used
             else ""
         )
-        src_note = (
-            "Clips locaux coupés du son + visuels HD"
-            if result.used_local_clips
-            else "Visuels officiels HD (zoom lent)"
-        )
+        if result.used_trailer_clips:
+            src_note = "Extraits trailer auto (meilleurs moments, muets)"
+        elif result.used_local_clips:
+            src_note = "Clips locaux coupés du son + visuels HD"
+        else:
+            src_note = "Visuels officiels HD (zoom lent)"
         music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
         msg = update.effective_message
         if msg is not None:
