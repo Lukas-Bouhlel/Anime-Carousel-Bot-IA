@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from bot.config.settings import Settings
 from bot.handlers.admin import AI_GENERATOR_KEY, SETTINGS_KEY
 from bot.handlers.commands import SERVICE_KEY, send_carousel
+from bot.handlers.studio_formats import handle_extra_studio_callback
 from bot.models.slide import Category
 from bot.services.ai_generator import (
     AIGenerationError,
@@ -124,18 +125,12 @@ def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 def build_studio_category_keyboard() -> InlineKeyboardMarkup:
-    """Build the streamlined /studio editorial menu (Actualité, Anecdote, Hommages, Film)."""
+    """Build the /studio menu (keeps Actus & Hommages untouched + adds viral formats)."""
     rows = [
         [
             InlineKeyboardButton(
                 "📅 Actualité du mois (4 animes/page)",
                 callback_data="s:month",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                "💡 Anecdote (Le savais-tu ?)",
-                callback_data=f"s:cat:{_CAT_TO_CODE[Category.ANECDOTE]}",
             )
         ],
         [
@@ -146,6 +141,32 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "📢 Annonce Film",
                 callback_data="s:film",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "💡 Anecdote drôle",
+                callback_data=f"s:cat:{_CAT_TO_CODE[Category.ANECDOTE]}",
+            ),
+            InlineKeyboardButton(
+                "📖 Histoire vraie",
+                callback_data="s:story",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "❓ Quiz Anime",
+                callback_data="s:quiz",
+            ),
+            InlineKeyboardButton(
+                "⚔️ Duel VS",
+                callback_data="s:debate",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "🔥 3 Anime à voir",
+                callback_data="s:reco",
             ),
         ],
     ]
@@ -168,7 +189,7 @@ def build_studio_count_keyboard(category: Category) -> InlineKeyboardMarkup:
 
 
 def build_studio_actions_keyboard(category: Category) -> InlineKeyboardMarkup:
-    """Build post-generation action buttons (TikTok Photo/MP4 Draft / export / regenerate)."""
+    """Build post-generation action buttons (TikTok Photo/Reel Draft / HD PNG / regenerate)."""
     code = _CAT_TO_CODE[category]
     return InlineKeyboardMarkup(
         [
@@ -180,14 +201,20 @@ def build_studio_actions_keyboard(category: Category) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    "📤 Vidéo MP4 brouillon TikTok",
+                    "🎥 Reel Animé MP4 (Telegram)",
+                    callback_data=f"s:reel:{code}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "📤 Reel MP4 → Brouillon TikTok",
                     callback_data=f"s:tt:{code}",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    "🎬 Exporter MP4 (Telegram)",
-                    callback_data=f"s:vid:{code}",
+                    "📄 Télécharger PNG HD (Telegram)",
+                    callback_data=f"s:hd:{code}",
                 )
             ],
             [
@@ -247,6 +274,17 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "🎬 <b>Studio IA Anime</b>\nChoisis une catégorie :",
             build_studio_category_keyboard(),
         )
+        return
+
+    if await handle_extra_studio_callback(
+        data,
+        update,
+        context,
+        safe_edit=_safe_edit,
+        code_to_cat=_CODE_TO_CAT,
+        actions_keyboard=build_studio_actions_keyboard,
+        menu_keyboard=build_studio_category_keyboard,
+    ):
         return
 
     if data == "s:trib":
@@ -1004,7 +1042,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
         try:
             caption = await generate_tiktok_caption(slides, category, ai_gen)
-            mp4_path = await builder.build_mp4(local_paths, music_path=None)
+            mp4_path = await builder.build_dynamic_reel_mp4(local_paths, music_path=None)
             draft = await tiktok.upload_draft(mp4_path)
         except (VideoBuildError, TikTokAPIError) as exc:
             await _safe_edit(

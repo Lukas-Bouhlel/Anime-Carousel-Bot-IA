@@ -395,22 +395,48 @@ async def enrich_and_store_from_sources(
 
 
 def build_fallback_tiktok_caption(slides: list[Slide], category: Category) -> str:
-    """Build a structured French TikTok caption without calling Gemini."""
-    lines = [
-        f"🔥 {category.label.upper()} — LES SORTIES & ACTUS ANIME À NE PAS RATER ! 🔥",
-        "",
-        "Les fans d'anime sont gâtés ! Voici les temps forts de ce carrousel 👀👇",
-        "",
-    ]
+    """Build a tone-matched French TikTok caption without calling Gemini."""
+    joined_titles = " ".join(s.title.lower() for s in slides)
+    if "hommage" in joined_titles or "en mémoire" in joined_titles:
+        header = "🕊️ HOMMAGES AUX LÉGENDES DE L'ANIMATION & DU MANGA 🕊️"
+        intro = "Merci pour leurs mondes, leurs traits et leurs voix éternelles. 🖤"
+        cta = "💬 Quelle œuvre ou quel personnage t'a le plus marqué ?"
+        tags = "#anime #animefr #manga #hommage #actuanime"
+    elif "quiz" in joined_titles:
+        header = "❓ QUIZ ANIME — TU VAS FAIRE 3/3 ? ❓"
+        intro = "Teste ta culture manga ! Swipe pour découvrir chaque réponse 👀👇"
+        cta = "💬 Commente ton score /3 sans tricher !"
+        tags = "#anime #animefr #quizanime #manga #otaku"
+    elif " vs " in joined_titles:
+        header = "⚔️ DUELS ANIME — TU CHOISIS QUI ? ⚔️"
+        intro = "Des affrontements impossibles ! Donne ton verdict slide par slide 🔥👇"
+        cta = "💬 Dis tes choix en commentaire et tag un pote !"
+        tags = "#anime #animefr #duelanime #manga #debat"
+    elif "histoire vraie" in joined_titles:
+        header = "📖 HISTOIRE VRAIE — LA GENÈSE D'UN CHEF-D'ŒUVRE 📖"
+        intro = "Tu ne verras plus jamais cet anime de la même façon 👀👇"
+        cta = "💬 Tu connaissais cette histoire ? Dis-le en commentaire !"
+        tags = "#anime #animefr #histoireanime #manga #anecdote"
+    elif "3 anime" in joined_titles or "sélection" in joined_titles:
+        header = "🔥 3 ANIME À VOIR ABSOLUMENT ! 🔥"
+        intro = "Enregistre ce carrousel pour ne plus jamais te demander quoi regarder 👀👇"
+        cta = "💬 Lequel tu vas lancer ce soir ? Dis-le en commentaire !"
+        tags = "#anime #animefr #recommandationanime #manga #pourtoi"
+    elif "annonce film" in joined_titles:
+        header = "🎬 ANNONCE FILM ANIME À NE PAS RATER ! 🎬"
+        intro = "Date de sortie, studio et infos juste ici 👀👇"
+        cta = "💬 Tu vas aller le voir au cinéma ? Dis-le en commentaire !"
+        tags = "#anime #animefr #filmanime #actuanime #manga"
+    else:
+        header = f"🔥 {category.label.upper()} — LES SORTIES & ACTUS ANIME À NE PAS RATER ! 🔥"
+        intro = "Les fans d'anime sont gâtés ! Voici les temps forts de ce carrousel 👀👇"
+        cta = "💬 Lequel tu attends le plus ? Dis-le en commentaire !"
+        tags = "#anime #animefr #manga #otaku #pourtoi"
+
+    lines = [header, "", intro, ""]
     for s in slides[:12]:
         lines.append(f"• {s.title}")
-    lines.extend(
-        [
-            "",
-            "💬 Lequel tu attends le plus ? Dis-le en commentaire !",
-            "#anime #animefr #manga #otaku #pourtoi",
-        ]
-    )
+    lines.extend(["", cta, tags])
     return "\n".join(lines)[:3800]
 
 
