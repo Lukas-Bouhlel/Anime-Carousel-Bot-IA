@@ -68,10 +68,12 @@ def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
     ]
     renderer = Expected2027Renderer(media_dir=tmp_path)
     cover_path, item_paths = renderer.render_pack_to_files(items, year=2027)
+    outro_path = renderer.render_outro_to_file(items, year=2027)
 
     assert Path(cover_path).is_file()
     assert len(item_paths) == 5
-    for path_str in [cover_path, *item_paths]:
+    assert Path(outro_path).is_file()
+    for path_str in [cover_path, *item_paths, outro_path]:
         with Image.open(path_str) as im:
             assert im.size == (1080, 1920)
 

@@ -78,9 +78,9 @@ async def handle_extra_studio_callback(
                     menu_keyboard(),
                 )
                 return True
-            cover_path, item_paths = Expected2027Renderer(media_dir=media_dir).render_pack_to_files(
-                items, year=2027
-            )
+            renderer = Expected2027Renderer(media_dir=media_dir)
+            cover_path, item_paths = renderer.render_pack_to_files(items, year=2027)
+            outro_path = renderer.render_outro_to_file(items, year=2027)
         except Exception as exc:
             logger.exception("Expected 2027 generation failed")
             await safe_edit(  # type: ignore[misc]
@@ -108,13 +108,19 @@ async def handle_extra_studio_callback(
                 action_url=item.source_url,
                 action_label="Fiche AniList" if item.source_url else None,
             )
+        service.create_slide(
+            category=Category.TOP_MOIS,
+            title="Abonne-toi — @actumangaanime",
+            description="Like, commente ton anime #1 en 2027 et enregistre ce Top 5 pour ne rien rater !",
+            media_url=outro_path,
+        )
         for old in prev:
             if old.id is not None:
                 service.delete_slide(old.id)
 
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            f"🔥 <b>Attentes 2027 prêt</b> : 1 couverture + <b>{len(items)} slides HD</b> (1080×1920) !",
+            f"🔥 <b>Attentes 2027 prêt</b> : 1 couverture + <b>{len(items)} slides HD</b> + 1 slide Abonne-toi !",
             actions_keyboard(Category.TOP_MOIS),
         )
         await send_carousel(update, context, category=Category.TOP_MOIS, start_index=0)
