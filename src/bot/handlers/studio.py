@@ -144,7 +144,7 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
                 callback_data="s:trib",
             ),
             InlineKeyboardButton(
-                "📢 Annonce Film (2 slides)",
+                "📢 Annonce Film",
                 callback_data="s:film",
             ),
         ],
@@ -657,7 +657,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
         await _safe_edit(
             query.edit_message_text,
-            "📢 <b>Annonce Film (2 slides : Affiche + Date)</b>\nChoisis le film à générer :",
+            "📢 <b>Annonce Film (1 slide : Affiche + Date + Infos)</b>\nChoisis le film à générer :",
             InlineKeyboardMarkup(rows),
         )
         return
@@ -678,10 +678,10 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.answer("Service indisponible.", show_alert=True)
             return
 
-        await query.answer("Génération des 2 slides Film...")
+        await query.answer("Génération de la slide Film...")
         await _safe_edit(
             query.edit_message_text,
-            f"📢 Génération de l'annonce <b>{html.escape(movie.title)}</b> (2 slides 1080×1920)...",
+            f"📢 Génération de l'annonce <b>{html.escape(movie.title)}</b> (1080×1920 HD)...",
             None,
         )
         movie = await download_movie_images(movie)
@@ -696,8 +696,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                                 "parts": [
                                     {
                                         "text": (
-                                            "Traduis et résume en français ce synopsis de film anime en 2 phrases "
-                                            "percutantes (max 190 caractères, texte brut sans HTML) :\n"
+                                            "Traduis et résume en français ce synopsis de film anime en 1 ou 2 phrases "
+                                            "ultra courtes et percutantes (max 135 caractères, texte brut sans HTML) :\n"
                                             f"{movie.description}"
                                         )
                                     }
@@ -711,7 +711,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 if fr_desc:
                     movie = MovieAnnouncement(
                         title=movie.title,
-                        description=fr_desc[:220],
+                        description=fr_desc[:160],
                         release_date=movie.release_date,
                         release_year=movie.release_year,
                         is_official=movie.is_official,
@@ -727,22 +727,14 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 pass
         settings = context.bot_data.get(SETTINGS_KEY)
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
-        p1, p2 = MovieSlideRenderer(media_dir=media_dir).render_movie_pair_to_files(movie)
+        p1 = MovieSlideRenderer(media_dir=media_dir).render_announcement_to_file(movie)
 
         prev = service.list_slides(category=Category.ACTUS, active_only=False)
         service.create_slide(
             category=Category.ACTUS,
-            title=f"Annonce Film : {movie.title} (1/2)",
+            title=f"Annonce Film : {movie.title}",
             description=movie.description or "Nouvelle annonce film anime !",
             media_url=p1,
-            action_url=movie.source_url,
-            action_label="Fiche AniList" if movie.source_url else None,
-        )
-        service.create_slide(
-            category=Category.ACTUS,
-            title=f"Date de sortie : {movie.title} (2/2)",
-            description=movie.description or "Retrouve la date et les infos du film.",
-            media_url=p2,
             action_url=movie.source_url,
             action_label="Fiche AniList" if movie.source_url else None,
         )
@@ -752,7 +744,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         await _safe_edit(
             query.edit_message_text,
-            f"✅ <b>2 slides Annonce Film</b> prêtes pour <b>{html.escape(movie.title)}</b> !",
+            f"✅ <b>Slide Annonce Film</b> prête pour <b>{html.escape(movie.title)}</b> !",
             build_studio_actions_keyboard(Category.ACTUS),
         )
         await send_carousel(update, context, category=Category.ACTUS, start_index=0)

@@ -88,9 +88,10 @@ def test_movie_renderer_outputs_two_1080x1920_slides() -> None:
         image_bytes=_sample_jpg((40, 70, 140)),
     )
     renderer = MovieSlideRenderer(fonts_dir=None)
+    single = renderer.render_announcement_slide_bytes(movie)
     p1 = renderer.render_cover_slide_bytes(movie)
     p2 = renderer.render_date_slide_bytes(movie)
-    for raw in (p1, p2):
+    for raw in (single, p1, p2):
         with Image.open(io.BytesIO(raw)) as img:
             assert img.format == "PNG"
             assert img.size == (SLIDE_WIDTH, SLIDE_HEIGHT)

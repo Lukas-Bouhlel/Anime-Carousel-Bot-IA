@@ -463,6 +463,164 @@ class MovieSlideRenderer:
         canvas.convert("RGB").save(buf, format="PNG", optimize=True)
         return buf.getvalue()
 
+    def render_announcement_slide_bytes(self, movie: MovieAnnouncement) -> bytes:
+        """All-in-one cinema poster slide: HD key visual + prominent date + status + short synopsis."""
+        canvas = _full_bleed_bg(movie.image_bytes, dark_overlay=20)
+
+        # Clean top vignette & rich bottom anchor gradient so the poster art shines across the top 55%
+        vig = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        vdraw = ImageDraw.Draw(vig)
+        for y in range(280):
+            t = 1.0 - y / 280
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(165 * (t**1.3))))
+        for y in range(820, SLIDE_HEIGHT):
+            t = min(1.0, (y - 820) / 560)
+            smooth = t * t * (3.0 - 2.0 * t)
+            vdraw.line([(0, y), (SLIDE_WIDTH, y)], fill=(*_BG_OBSIDIAN, int(242 * smooth)))
+        canvas = Image.alpha_composite(canvas, vig)
+        draw = ImageDraw.Draw(canvas)
+
+        kicker_font = _load_font(23, "semibold", self._fonts_dir)
+        badge_font = _load_font(20, "semibold", self._fonts_dir)
+        date_font = _load_font(40, "display", self._fonts_dir)
+        title_font = _load_font(76, "impact", self._fonts_dir)
+        meta_font = _load_font(22, "semibold", self._fonts_dir)
+        body_font = _load_font(30, "body", self._fonts_dir)
+        wm_font = _load_font(24, "semibold", self._fonts_dir)
+
+        # Top safe bar: ANNONCE FILM + OFFICIEL / LEAK pill
+        draw.ellipse([_SAFE_LEFT, _SAFE_TOP + 13, _SAFE_LEFT + 10, _SAFE_TOP + 23], fill=(*_BRAND_RED, 255))
+        _draw_tracked_text(
+            draw,
+            (_SAFE_LEFT + 22, _SAFE_TOP + 4),
+            "ANNONCE FILM",
+            kicker_font,
+            (255, 255, 255, 235),
+            tracking=4,
+            shadow=True,
+        )
+        status_label = "OFFICIEL" if movie.is_official else "LEAK"
+        status_color = _ACCENT_GREEN if movie.is_official else _ACCENT_AMBER
+        sbox = draw.textbbox((0, 0), status_label, font=badge_font)
+        sw = int(sbox[2] - sbox[0]) + 34
+        px2 = SLIDE_WIDTH - _SAFE_RIGHT
+        draw.rounded_rectangle(
+            [px2 - sw, _SAFE_TOP - 4, px2, _SAFE_TOP + 38],
+            radius=19,
+            fill=(*status_color, 245),
+        )
+        draw.text((px2 - sw // 2, _SAFE_TOP + 17), status_label, font=badge_font, fill=(10, 12, 18, 255), anchor="mm")
+
+        # Measure bottom-anchored stack so date, title, meta & short synopsis never overflow
+        title_upper = movie.title.strip().upper()
+        title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
+        if len(title_lines) > 2:
+            title_font = _load_font(62, "impact", self._fonts_dir)
+            title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)[:3]
+        if len(title_lines) > 2:
+            title_font = _load_font(54, "impact", self._fonts_dir)
+            title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)[:3]
+        title_h = _measure_block_height(draw, title_lines, title_font, 8)
+
+        meta_parts: list[str] = []
+        if movie.studio:
+            meta_parts.append(movie.studio.upper())
+        if movie.has_trailer:
+            meta_parts.append("TRAILER DISPO")
+        meta_txt = " • ".join(meta_parts)
+
+        desc_lines = (
+            _wrap_to_pixel_width(draw, movie.description.strip(), body_font, _CONTENT_W - 26)[:3]
+            if movie.description.strip()
+            else []
+        )
+        desc_h = _measure_block_height(draw, desc_lines, body_font, 9) if desc_lines else 0
+
+        date_pill_h = 68
+        meta_h = 38 if meta_txt else 0
+        footer_h = 54
+        stack_h = (
+            date_pill_h
+            + 20
+            + title_h
+            + (14 + meta_h if meta_txt else 0)
+            + (18 + desc_h if desc_lines else 0)
+            + 26
+            + footer_h
+        )
+        y = max(_SAFE_TOP + 380, _SAFE_BOTTOM - stack_h)
+
+        # Prominent crimson release-date badge right on slide 1
+        date_str = _format_movie_date(movie)
+        date_label = f"SORTIE · {date_str}" if date_str != "À VENIR" else "DATE À CONFIRMER"
+        dbox = draw.textbbox((0, 0), date_label, font=date_font)
+        dw = int(dbox[2] - dbox[0]) + 46
+        draw.rounded_rectangle(
+            [_SAFE_LEFT, y, _SAFE_LEFT + dw, y + date_pill_h],
+            radius=12,
+            fill=(*_BRAND_RED, 250),
+        )
+        draw.text(
+            (_SAFE_LEFT + dw // 2, y + date_pill_h // 2),
+            date_label,
+            font=date_font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+        )
+        y += date_pill_h + 20
+
+        # Massive movie title
+        for line in title_lines:
+            bbox = draw.textbbox((_SAFE_LEFT, y), line, font=title_font)
+            draw.text((_SAFE_LEFT + 4, y + 4), line, font=title_font, fill=(0, 0, 0, 220))
+            draw.text((_SAFE_LEFT, y), line, font=title_font, fill=(255, 255, 255, 255))
+            y = int(bbox[3]) + 8
+
+        if meta_txt:
+            y += 10
+            _draw_tracked_text(
+                draw,
+                (_SAFE_LEFT, y),
+                meta_txt,
+                meta_font,
+                (*_BRAND_RED_BRIGHT, 250),
+                tracking=3,
+                shadow=True,
+            )
+            y += meta_h
+
+        if desc_lines:
+            y += 12
+            rail_top = y + 3
+            dy = y
+            for line in desc_lines:
+                bbox = draw.textbbox((_SAFE_LEFT + 26, dy), line, font=body_font)
+                draw.text((_SAFE_LEFT + 26 + 2, dy + 2), line, font=body_font, fill=(0, 0, 0, 185))
+                draw.text((_SAFE_LEFT + 26, dy), line, font=body_font, fill=(244, 246, 250, 255))
+                dy = int(bbox[3]) + 9
+            draw.rounded_rectangle([_SAFE_LEFT, rail_top, _SAFE_LEFT + 5, dy - 9], radius=3, fill=(*_BRAND_RED, 255))
+            y = dy + 16
+        else:
+            y += 22
+
+        fy = _SAFE_BOTTOM - 36
+        draw.line([(_SAFE_LEFT, fy - 18), (_SAFE_LEFT + _CONTENT_W, fy - 18)], fill=(255, 255, 255, 52), width=1)
+        draw.text((_SAFE_LEFT, fy), self._handle, font=wm_font, fill=(255, 255, 255, 210), anchor="lt")
+        cta = "ABONNE-TOI"
+        cw = _measure_tracked_width(draw, cta, wm_font, tracking=2)
+        _draw_tracked_text(draw, (_SAFE_LEFT + _CONTENT_W - cw, fy), cta, wm_font, (*_BRAND_RED_BRIGHT, 245), tracking=2)
+
+        buf = io.BytesIO()
+        canvas.convert("RGB").save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+    def render_announcement_to_file(self, movie: MovieAnnouncement) -> str:
+        """Save the single all-in-one movie announcement slide as a PNG under `media_dir`."""
+        self._media_dir.mkdir(parents=True, exist_ok=True)
+        out_path = self._media_dir / f"film_{uuid.uuid4().hex[:8]}.png"
+        out_path.write_bytes(self.render_announcement_slide_bytes(movie))
+        return str(out_path)
+
     def render_movie_pair_to_files(self, movie: MovieAnnouncement) -> tuple[str, str]:
         """Save both slides (Cover 1/2 + Date 2/2) as PNGs under `media_dir`."""
         self._media_dir.mkdir(parents=True, exist_ok=True)
