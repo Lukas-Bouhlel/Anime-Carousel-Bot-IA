@@ -111,7 +111,7 @@ async def handle_extra_studio_callback(
         service.create_slide(
             category=Category.TOP_MOIS,
             title="Abonne-toi — @actumangaanime",
-            description="Like, commente ton anime #1 en 2027 et enregistre ce Top 5 pour ne rien rater !",
+            description="Et toi, quelles sont tes attentes pour 2027 ? Like & enregistre pour ne rien rater !",
             media_url=outro_path,
         )
         for old in prev:
