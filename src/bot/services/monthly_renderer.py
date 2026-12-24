@@ -197,7 +197,7 @@ def _draw_banner_row(
         )
 
     # CENTER COLUMN: completely unobstructed, bright anime artwork
-    art_w = 430
+    art_w = 390
     art_x = 290
     art = _render_feathered_center_art(entry.image_bytes, art_w, height)
     if art is not None:
@@ -208,21 +208,21 @@ def _draw_banner_row(
     bdraw.line([(0, height - 2), (SLIDE_WIDTH, height - 2)], fill=(255, 255, 255, 38), width=2)
 
     # LEFT COLUMN: Title + ONLY OFFICIEL/LEAK pill, vertically centered inside safe margin
-    left_x = 52
+    left_x = 68
     upper_title = entry.title.strip().upper()
     title_lines = textwrap.wrap(upper_title, width=12)[:3]
     if len(title_lines) == 3 and len(upper_title) > 36:
         title_lines[-1] = title_lines[-1].rstrip(".,;: ") + "…"
 
-    line_step = 44
-    pill_h = 30
-    block_h = len(title_lines) * line_step + 14 + pill_h
+    line_step = 42
+    pill_h = 28
+    block_h = len(title_lines) * line_step + 12 + pill_h
     ty = (height - block_h) // 2
     for line in title_lines:
         _draw_shadow_text(bdraw, (left_x, ty), line, font=title_font)
         ty += line_step
 
-    pill_y = ty + 8
+    pill_y = ty + 6
     pill_text = "OFFICIEL" if entry.is_official else "LEAK"
     pill_color = (*_ACCENT_GREEN, 245) if entry.is_official else (*_ACCENT_AMBER, 245)
     pbox = bdraw.textbbox((0, 0), pill_text, font=badge_font)
@@ -230,13 +230,13 @@ def _draw_banner_row(
     bdraw.rounded_rectangle([left_x, pill_y, left_x + pw, pill_y + pill_h], radius=10, fill=pill_color)
     bdraw.text((left_x + pw // 2, pill_y + pill_h // 2), pill_text, font=badge_font, fill=(10, 14, 22, 255), anchor="mm")
 
-    # RIGHT COLUMN: shifted clear of TikTok's right-side action buttons (x <= 940)
-    right_cx = 825
+    # RIGHT COLUMN: shifted clear of TikTok's right-side action buttons (x <= 920; icons start at 949)
+    right_cx = 795
     if entry.studio:
         studio_label = entry.studio.strip().upper()[:16]
         _draw_shadow_text(
             bdraw,
-            (right_cx, height // 2 - 68),
+            (right_cx, height // 2 - 64),
             studio_label,
             font=studio_font,
             fill=(*_ACCENT_CYAN, 255),
@@ -250,13 +250,13 @@ def _draw_banner_row(
         date_text = "À VENIR"
         date_color = (*_ACCENT_AMBER, 255)
 
-    _draw_shadow_text(bdraw, (right_cx, height // 2 - 10), date_text, font=date_font, fill=date_color, anchor="mm")
+    _draw_shadow_text(bdraw, (right_cx, height // 2 - 8), date_text, font=date_font, fill=date_color, anchor="mm")
 
     season_txt = entry.season_label.capitalize()
     detail_txt = f"{season_txt} • Trailer dispo" if entry.has_trailer else season_txt
     _draw_shadow_text(
         bdraw,
-        (right_cx, height // 2 + 46),
+        (right_cx, height // 2 + 44),
         detail_txt,
         font=note_font,
         fill=(235, 240, 252, 255),
@@ -289,44 +289,45 @@ class MonthlySlideRenderer:
         page_index: int,
         total_pages: int,
     ) -> bytes:
-        """Render one page of up to 6 edge-to-edge anime banners as PNG bytes."""
-        canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 10, 18, 255))
+        """Render one page of up to 4 edge-to-edge anime banners as 1080x1920 PNG bytes."""
+        # Pure obsidian top band (0..400) & bottom band (1612..1920) calibrated to TikTok's -132px feed offset
+        canvas = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (7, 8, 13, 255))
         visible = list(entries[:4])
-        # Strict TikTok HUD safe zone: y in [195 .. 1505]
-        header_h = 166
-        banner_h = 286
-        block_top = 195
+        # Clears top tabs (0..365), right rail (x>=949), and bottom swipe dots (1706+)
+        header_h = 156
+        banner_h = 264
+        block_top = 400
 
         _draw_decorative_header(canvas, block_top, header_h)
         draw = ImageDraw.Draw(canvas)
 
-        kicker_font = _load_styled_font(24, "badge", self._fonts_dir)
-        header_font = _load_styled_font(58, "date", self._fonts_dir)
-        pill_font = _load_styled_font(30, "date", self._fonts_dir)
-        title_font = _load_styled_font(38, "title", self._fonts_dir)
+        kicker_font = _load_styled_font(23, "badge", self._fonts_dir)
+        header_font = _load_styled_font(56, "date", self._fonts_dir)
+        pill_font = _load_styled_font(28, "date", self._fonts_dir)
+        title_font = _load_styled_font(36, "title", self._fonts_dir)
         badge_font = _load_styled_font(18, "badge", self._fonts_dir)
-        studio_font = _load_styled_font(20, "badge", self._fonts_dir)
-        date_font = _load_styled_font(52, "date", self._fonts_dir)
-        note_font = _load_styled_font(20, "sub", self._fonts_dir)
-        watermark_font = _load_styled_font(26, "sub", self._fonts_dir)
+        studio_font = _load_styled_font(19, "badge", self._fonts_dir)
+        date_font = _load_styled_font(48, "date", self._fonts_dir)
+        note_font = _load_styled_font(19, "sub", self._fonts_dir)
+        watermark_font = _load_styled_font(25, "sub", self._fonts_dir)
 
-        _draw_shadow_text(draw, (52, block_top + 38), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
+        _draw_shadow_text(draw, (68, block_top + 34), "ACTUS ANIME DU MOIS", font=kicker_font, fill=(*_ACCENT_CYAN, 255))
         month_title = f"{_FR_MONTHS.get(month, str(month))} {year}"
-        _draw_shadow_text(draw, (52, block_top + 68), month_title, font=header_font)
+        _draw_shadow_text(draw, (68, block_top + 64), month_title, font=header_font)
 
         page_label = f"{page_index}/{total_pages}"
         pbox = draw.textbbox((0, 0), page_label, font=pill_font)
         pw = int(pbox[2] - pbox[0]) + 40
-        pill_right = SLIDE_WIDTH - 138  # Clears TikTok right-side buttons
+        pill_right = SLIDE_WIDTH - 160  # 920 px -> 29px clear left of TikTok right-side buttons (949)
         draw.rounded_rectangle(
-            [pill_right - pw, block_top + 74, pill_right, block_top + 132],
+            [pill_right - pw, block_top + 70, pill_right, block_top + 126],
             radius=18,
             fill=(32, 12, 16, 235),
             outline=(*_ACCENT_CYAN, 220),
             width=2,
         )
         draw.text(
-            (pill_right - pw // 2, block_top + 103),
+            (pill_right - pw // 2, block_top + 98),
             page_label,
             font=pill_font,
             fill=(255, 255, 255, 255),
