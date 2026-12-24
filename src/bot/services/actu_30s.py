@@ -35,6 +35,7 @@ from bot.services.anime_sources import (
 )
 from bot.services.elevenlabs_client import ElevenLabsClient
 from bot.services.image_enhancer import enhance_image_bytes
+from bot.services.music_sync import MusicAnalysis, analyze_music_track, snap_to_beat
 from bot.services.narrated_video import (
     _DEFAULT_CLIPS_DIR,
     _DEFAULT_MUSIC_VOLUME,
@@ -168,6 +169,8 @@ class Actu30VideoResult:
     body_shot_count: int
     music_name: str | None = None
     used_trailer_clips: bool = False
+    music_bpm: float | None = None
+    music_start_s: float = 0.0
 
 
 def _clean_short(raw: str | None, max_len: int = 360) -> str:
@@ -584,15 +587,24 @@ def build_4beat_segments(
     anime_clips: Sequence[Path] = (),
     bg_clips: Sequence[Path] = (),
     full_trailer_path: Path | None = None,
+    opening_s: float | None = None,
+    closing_s: float | None = None,
 ) -> tuple[list[BeatSegment], int]:
     """Assemble the Actu 30s timeline (`0–3s` cover → continuous trailer → `26–30s` closing).
 
+    `opening_s` and `closing_s` optionally snap transitions onto the detected music drop/beat.
     Falls back to multi-shot visuals when no continuous trailer is available.
     Returns `(segments, body_shot_count)`.
     """
     if not image_paths:
         raise VideoBuildError("Au moins un visuel HD est requis pour construire les 4 séquences.")
     b1, b2, b3, b4 = compute_beat_durations(total_duration_s)
+    if opening_s is not None and closing_s is not None and total_duration_s >= 16.0:
+        b1 = max(2.0, min(4.8, opening_s))
+        b4 = max(2.8, min(5.2, closing_s))
+        middle = max(6.0, total_duration_s - b1 - b4)
+        b3 = min(6.0, max(2.5, round(middle * (6.0 / 23.0), 3)))
+        b2 = max(3.0, middle - b3)
     ov1, ov2, ov3, ov4 = overlay_paths
 
     key_visual = image_paths[0]
@@ -672,21 +684,28 @@ def _build_actu30_ffmpeg_cmd(
     *,
     duration_s: float,
     music_path: Path | None = None,
+    music_start_s: float = 0.0,
     music_volume: float = _DEFAULT_MUSIC_VOLUME,
+    transition_s: float = 0.45,
     fps: int = 30,
 ) -> list[str]:
-    """Assemble the 4-beat Actu 30s MP4 (muted clips/visuals + RGBA overlays + karaoke + BGM)."""
+    """Assemble Actu 30s MP4 (muted trailer + overlays + beat-synced xfade + karaoke + drop-aligned BGM)."""
     if not segments:
         raise VideoBuildError("No beat segments provided for Actu 30s.")
 
+    n = len(segments)
+    min_seg_d = min(s.duration_s for s in segments)
+    safe_trans = max(0.0, min(transition_s, min_seg_d * 0.35)) if n > 1 else 0.0
+
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    seg_input_indices: list[tuple[int, int, int | None]] = []
+    seg_input_indices: list[tuple[int, int, int | None, float]] = []
     next_idx = 0
-    for seg in segments:
+    for idx, seg in enumerate(segments):
+        render_d = seg.duration_s + (safe_trans if idx < n - 1 else 0.0)
         a_in = next_idx
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             # Video clips are ALWAYS muted (we never map their audio stream)
-            cmd.extend(["-stream_loop", "-1", "-t", f"{seg.duration_s:.3f}", "-i", str(seg.asset_path)])
+            cmd.extend(["-stream_loop", "-1", "-t", f"{render_d:.3f}", "-i", str(seg.asset_path)])
         else:
             cmd.extend(["-i", str(seg.asset_path)])
         next_idx += 1
@@ -698,7 +717,7 @@ def _build_actu30_ffmpeg_cmd(
             ov2_in = next_idx
             cmd.extend(["-i", str(seg.second_overlay_path)])
             next_idx += 1
-        seg_input_indices.append((a_in, ov_in, ov2_in))
+        seg_input_indices.append((a_in, ov_in, ov2_in, render_d))
 
     audio_idx = next_idx
     cmd.extend(["-i", str(audio_path)])
@@ -706,12 +725,14 @@ def _build_actu30_ffmpeg_cmd(
     bgm_idx: int | None = None
     if music_path is not None:
         bgm_idx = next_idx
+        if music_start_s > 0.05:
+            cmd.extend(["-ss", f"{music_start_s:.2f}"])
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
 
     filters: list[str] = []
-    concat_labels: list[str] = []
-    for idx, (seg, (a_in, ov_in, ov2_in)) in enumerate(zip(segments, seg_input_indices, strict=True)):
-        frames = max(1, int(round(seg.duration_s * fps)))
+    seg_labels: list[str] = []
+    for idx, (seg, (a_in, ov_in, ov2_in, render_d)) in enumerate(zip(segments, seg_input_indices, strict=True)):
+        frames = max(1, int(round(render_d * fps)))
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             base_chain = (
                 f"[{a_in}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
@@ -746,12 +767,29 @@ def _build_actu30_ffmpeg_cmd(
                 f"[{ov_in}:v]format=rgba[ov{idx}];"
                 f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{idx}]"
             )
-        concat_labels.append(f"[v{idx}]")
+        seg_labels.append(f"[v{idx}]")
 
-    n = len(segments)
+    # Smooth cinema xfade transitions (smoothleft -> fadeblack) matching video_builder.py
+    if n == 1 or safe_trans <= 0.05:
+        joined_expr = f"{''.join(seg_labels)}concat=n={n}:v=1:a=0,"
+    else:
+        transitions = ("smoothleft", "fadeblack")
+        prev_lbl = seg_labels[0]
+        cum_offset = segments[0].duration_s
+        for idx in range(1, n):
+            out_lbl = f"[xf{idx}]"
+            trans = transitions[(idx - 1) % len(transitions)]
+            filters.append(
+                f"{prev_lbl}{seg_labels[idx]}xfade=transition={trans}:"
+                f"duration={safe_trans:.3f}:offset={cum_offset:.3f}{out_lbl}"
+            )
+            prev_lbl = out_lbl
+            cum_offset += segments[idx].duration_s
+        joined_expr = prev_lbl
+
     ass_escaped = escape_ass_filter_path(ass_path)
     filters.append(
-        f"{''.join(concat_labels)}concat=n={n}:v=1:a=0,"
+        f"{joined_expr}"
         f"drawbox=x=74:y=1528:w=900:h=8:color=white@0.22:t=fill[base];"
         f"color=c=black@0.0:s=900x8:r={fps}:d={duration_s:.3f},format=rgba[trk];"
         f"color=c=#FF2A2A@0.95:s=900x8:r={fps}:d={duration_s:.3f},format=rgba[bar];"
@@ -767,7 +805,7 @@ def _build_actu30_ffmpeg_cmd(
         filters.append(
             f"[{audio_idx}:a]volume=1.0[voice];"
             f"[{bgm_idx}:a]volume={music_volume:.2f},"
-            f"afade=t=in:st=0:d=0.6,"
+            f"afade=t=in:st=0:d=0.45,"
             f"afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
             f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
         )
@@ -839,6 +877,17 @@ async def build_actu_30s_video(
         audio_path.write_bytes(speech.audio_bytes)
         duration_s = _probe_audio_duration(audio_path, speech.duration_s + 0.45)
 
+        music_analysis: MusicAnalysis | None = None
+        opening_s: float | None = None
+        closing_s: float | None = None
+        if chosen_music is not None:
+            music_analysis = await asyncio.to_thread(analyze_music_track, chosen_music, duration_s)
+            if music_analysis.drop_offset_s is not None and 2.2 <= music_analysis.drop_offset_s <= 4.4:
+                opening_s = music_analysis.drop_offset_s
+            else:
+                opening_s = snap_to_beat(3.0, music_analysis.beat_s, min_s=2.4, max_s=4.2)
+            closing_s = snap_to_beat(4.0, music_analysis.beat_s, min_s=3.4, max_s=4.8)
+
         ass_path = tmp / "captions.ass"
         ass_path.write_text(build_tiktok_ass(speech.words), encoding="utf-8")
 
@@ -861,6 +910,8 @@ async def build_actu_30s_video(
             anime_clips=anime_clips,
             bg_clips=bg_clips,
             full_trailer_path=full_trailer,
+            opening_s=opening_s,
+            closing_s=closing_s,
         )
 
         cmd = _build_actu30_ffmpeg_cmd(
@@ -871,6 +922,8 @@ async def build_actu_30s_video(
             final_path,
             duration_s=duration_s,
             music_path=chosen_music,
+            music_start_s=music_analysis.start_s if music_analysis is not None else 0.0,
+            transition_s=0.45,
         )
         proc = await asyncio.to_thread(
             subprocess.run,
@@ -893,4 +946,6 @@ async def build_actu_30s_video(
         body_shot_count=body_count,
         music_name=chosen_music.name if chosen_music is not None else None,
         used_trailer_clips=used_yt_trailer,
+        music_bpm=music_analysis.bpm if music_analysis is not None else None,
+        music_start_s=music_analysis.start_s if music_analysis is not None else 0.0,
     )

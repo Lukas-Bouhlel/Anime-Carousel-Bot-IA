@@ -217,7 +217,15 @@ async def handle_extra_studio_callback(
             src_note = "Clips locaux coupés du son + visuels HD"
         else:
             src_note = "Visuels officiels HD (zoom lent)"
-        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
+        if result.music_name and result.music_bpm:
+            music_note = (
+                f" • ♪ {html.escape(result.music_name)} "
+                f"({result.music_bpm:.0f} BPM • drop @{result.music_start_s:.0f}s)"
+            )
+        elif result.music_name:
+            music_note = f" • ♪ {html.escape(result.music_name)}"
+        else:
+            music_note = ""
         msg = update.effective_message
         details_part = "" if result.used_trailer_clips else f"{result.body_shot_count} plans détails • "
         if msg is not None:
