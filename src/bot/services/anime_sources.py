@@ -535,12 +535,12 @@ class AniListClient:
 
     async def _post_graphql(self, variables: dict[str, Any]) -> dict[str, Any]:
         body = {"query": _MEDIA_QUERY, "variables": variables}
-        if self._external_client is not None:
-            response = await self._external_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
-        else:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
         try:
+            if self._external_client is not None:
+                response = await self._external_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
+            else:
+                async with httpx.AsyncClient() as client:
+                    response = await client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AnimeSourceError(f"AniList HTTP error: {exc}") from exc
@@ -581,12 +581,15 @@ class AniListClient:
         """Download a remote image and return `(bytes, mime_type)`."""
         if not url.startswith(("http://", "https://")):
             raise AnimeSourceError(f"Refusing non-http(s) image URL: {url!r}")
-        if self._external_client is not None:
-            response = await self._external_client.get(url, timeout=20.0)
-        else:
-            async with httpx.AsyncClient(follow_redirects=True) as client:
-                response = await client.get(url, timeout=20.0)
         try:
+            if self._external_client is not None:
+                response = await self._external_client.get(url, timeout=20.0)
+            else:
+                async with httpx.AsyncClient(
+                    follow_redirects=True,
+                    headers={"User-Agent": "AnimeCarouselBotIA/1.0"},
+                ) as client:
+                    response = await client.get(url, timeout=20.0)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AnimeSourceError(f"Failed to download image {url!r}: {exc}") from exc

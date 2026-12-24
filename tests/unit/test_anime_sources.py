@@ -70,6 +70,14 @@ async def test_download_image_rejects_non_http() -> None:
         await client.download_image("file:///etc/passwd")
 
 
+async def test_download_image_wraps_remote_protocol_error() -> None:
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.get.side_effect = httpx.RemoteProtocolError("Server disconnected")
+    client = AniListClient(http_client=mock_http)
+    with pytest.raises(AnimeSourceError, match="Failed to download image"):
+        await client.download_image("https://example.com/dropped.jpg")
+
+
 async def test_enrich_and_store_from_sources_pipeline(
     service: CarouselService,
     tmp_path: Path,
