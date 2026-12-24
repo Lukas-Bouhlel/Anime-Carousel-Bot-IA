@@ -1037,49 +1037,53 @@ class Expected2027Renderer:
             draw.text((cx, ry), ln, font=reason_font, fill=(238, 242, 246, 238), anchor="mt")
             ry = int(bb[3]) + 8
 
-        # Subtle centered red accent divider separating reason from question
-        div_y = ry + 34
-        canvas = _draw_fading_rule(canvas, cx - 140, cx + 140, div_y, _VIVID_RED, max_alpha=180, thickness=3, dot=False)
+        # Subtle centered symmetric red accent line separating reason from question
+        div_y = ry + 38
+        div_ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        ddraw = ImageDraw.Draw(div_ov)
+        half_w = 130
+        for dx in range(-half_w, half_w + 1):
+            a = int(205 * ((1.0 - abs(dx) / half_w) ** 1.35))
+            if a > 0:
+                ddraw.line([(cx + dx, div_y), (cx + dx, div_y + 2)], fill=(*_VIVID_RED, a))
+        canvas = Image.alpha_composite(canvas, div_ov)
 
-        # Specific engaging question card
-        q_text = question_text or f"Et toi, quelles sont tes attentes pour {year} ?"
-        card_x1, card_x2 = _SAFE_X + 10, _SAFE_X + _CONTENT_W - 10
-        card_y1, card_y2 = div_y + 42, div_y + 216
-        canvas = _draw_glowing_pill(
-            canvas,
-            (card_x1, card_y1, card_x2, card_y2),
-            (22, 24, 34),
-            (11, 13, 20),
-            radius=26,
-            glow_alpha=68,
-            glow_blur=14,
-            border_rgba=(255, 255, 255, 58),
-        )
+        # Clean floating engaging question (no clunky box behind it)
         cd = ImageDraw.Draw(canvas)
+        q_text = question_text or f"Et toi, quelles sont tes attentes pour {year} ?"
         k_font = _load_font(20, "semibold", self._fonts_dir)
         k_label = kicker or "DIS-LE EN COMMENTAIRE"
         kw = _measure_tracked_width(cd, k_label, k_font, tracking=3)
-        _draw_tracked_text(cd, (cx - kw // 2, card_y1 + 30), k_label, k_font, (*_VIVID_RED, 255), tracking=3, shadow=False)
+        ky = div_y + 42
+        _draw_tracked_text(cd, (cx - kw // 2, ky), k_label, k_font, (*_VIVID_RED, 255), tracking=3, shadow=True)
 
-        q_font = _load_font(35, "semibold", self._fonts_dir)
-        q_lines = _wrap_to_pixel_width(cd, q_text, q_font, (card_x2 - card_x1) - 64)[:2]
+        q_font = _load_font(38, "semibold", self._fonts_dir)
+        max_qw = _CONTENT_W - 24
+        q_lines = _wrap_to_pixel_width(cd, q_text, q_font, max_qw)[:2]
         # Balance 2-line questions evenly so '2027 ?' isn't stranded alone on line 2
         if len(q_lines) == 2 and len(q_lines[1].split()) <= 2:
             words = q_text.split()
             mid = len(words) // 2
             l1, l2 = " ".join(words[:mid]), " ".join(words[mid:])
-            max_qw = (card_x2 - card_x1) - 64
             if cd.textlength(l1, font=q_font) <= max_qw and cd.textlength(l2, font=q_font) <= max_qw:
                 q_lines = [l1, l2]
+        qy = ky + 56
         if len(q_lines) == 1:
-            cd.text((cx, card_y1 + 108), q_lines[0], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
+            cd.text((cx + 2, qy + 2), q_lines[0], font=q_font, fill=(0, 0, 0, 215), anchor="mt")
+            cd.text((cx, qy), q_lines[0], font=q_font, fill=(255, 255, 255, 255), anchor="mt")
+            hint_y = qy + 82
         else:
-            cd.text((cx, card_y1 + 92), q_lines[0], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
-            cd.text((cx, card_y1 + 138), q_lines[1], font=q_font, fill=(255, 255, 255, 255), anchor="mm")
+            for ln in q_lines:
+                bb = cd.textbbox((cx, qy), ln, font=q_font, anchor="mt")
+                cd.text((cx + 2, qy + 2), ln, font=q_font, fill=(0, 0, 0, 215), anchor="mt")
+                cd.text((cx, qy), ln, font=q_font, fill=(255, 255, 255, 255), anchor="mt")
+                qy = int(bb[3]) + 10
+            hint_y = qy + 30
 
-        # Gentle save/like reminder underneath the question card
+        # Gentle save/like reminder underneath the floating question
         hint_font = _load_body_font(23, self._fonts_dir)
-        cd.text((cx, card_y2 + 34), "Like & enregistre pour ne rien rater", font=hint_font, fill=(208, 214, 224, 200), anchor="mt")
+        cd.text((cx + 1, hint_y + 2), "Like & enregistre pour ne rien rater", font=hint_font, fill=(0, 0, 0, 190), anchor="mt")
+        cd.text((cx, hint_y), "Like & enregistre pour ne rien rater", font=hint_font, fill=(214, 220, 230, 210), anchor="mt")
 
         canvas = self._draw_footer(canvas, cta="À TRÈS VITE")
         buf = io.BytesIO()
