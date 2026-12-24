@@ -16,7 +16,9 @@ from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH
 from bot.services.tribute_service import (
     TributeCandidate,
     TributeSlideRenderer,
+    _is_placeholder_url,
     _merge_tribute_sources,
+    _names_match,
     parse_ann_tributes,
     parse_wikipedia_anime_deaths,
     parse_wikipedia_general_deaths,
@@ -203,3 +205,12 @@ def test_tribute_cover_renders_exact_count_1080x1920() -> None:
     with Image.open(io.BytesIO(png)) as img:
         assert img.format == "PNG"
         assert img.size == (SLIDE_WIDTH, SLIDE_HEIGHT)
+
+
+def test_placeholder_url_filter_and_name_match() -> None:
+    assert _is_placeholder_url("https://s4.anilist.co/file/anilistcdn/staff/large/default.jpg") is True
+    assert _is_placeholder_url("https://upload.wikimedia.org/sig.svg") is True
+    assert _is_placeholder_url("https://s4.anilist.co/file/anilistcdn/staff/large/n123.png") is False
+    assert _names_match("Kōzō Shioya", "Kozo Shioya") is True
+    assert _names_match("Tetsuya Chiba", "Chiba Tetsuya") is True
+    assert _names_match("Keiichi Noda", "Keiichi Takasawa") is False

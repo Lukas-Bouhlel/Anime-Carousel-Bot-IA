@@ -423,8 +423,9 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
         img_model = settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image"
 
-        # Lazy-hydrate selected artists (AniList + Wikipedia HD portrait + Real-ESRGAN photo upscale)
-        hydrated: list[tuple[TributeCandidate, bytes | None]] = []
+        # Lazy-hydrate selected artists; STRICT rule: skip anyone without portrait AND >=1 work medallion
+        hydrated: list[tuple[TributeCandidate, bytes]] = []
+        skipped_names: list[str] = []
         for idx, cand in enumerate(chosen, start=1):
             await _safe_edit(
                 query.edit_message_text,
@@ -436,20 +437,25 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             pass_date = cand.passing_date
             w_imgs = cand.work_images
             w_titles = cand.work_titles
-            if p_bytes is None:
-                ap_bytes, a_byear, a_dod, a_wimgs, a_wtitles = await fetch_staff_tribute_assets(cand.person_name)
-                p_bytes = ap_bytes
+            if p_bytes is None or not w_imgs:
+                ap_bytes, a_byear, a_dod, a_wimgs, a_wtitles = await fetch_staff_tribute_assets(
+                    cand.person_name,
+                    fallback_work_titles=w_titles,
+                )
+                p_bytes = p_bytes or ap_bytes
                 byear = byear or a_byear
                 if a_dod is not None and a_dod.year == cand.passing_date.year:
                     pass_date = a_dod
                 w_imgs = w_imgs or a_wimgs
                 w_titles = w_titles or a_wtitles
-            if p_bytes:
-                p_bytes = await restore_portrait_with_ai(
-                    p_bytes,
-                    api_key=gemini_key,
-                    model=img_model,
-                )
+            if p_bytes is None or not w_imgs:
+                skipped_names.append(cand.person_name)
+                continue
+            p_bytes = await restore_portrait_with_ai(
+                p_bytes,
+                api_key=gemini_key,
+                model=img_model,
+            )
             hydrated_cand = TributeCandidate(
                 person_name=cand.person_name,
                 headline=cand.headline,
@@ -463,9 +469,17 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             )
             hydrated.append((hydrated_cand, p_bytes))
 
-        # Build mosaic cover slide AFTER hydration so it displays real HD portraits
+        if not hydrated:
+            await _safe_edit(
+                query.edit_message_text,
+                "⚠️ Aucun artiste retenu : aucune photo vérifiée ou œuvre disponible pour la sélection.",
+                build_studio_category_keyboard(),
+            )
+            return
+
+        # Build mosaic cover slide AFTER hydration so count & portraits match reality exactly
         if len(hydrated) >= 2:
-            portrait_pool = tuple(pb for _c, pb in hydrated if pb is not None)
+            portrait_pool = tuple(pb for _c, pb in hydrated)
             cover_path = tribute_renderer.render_cover_to_file(
                 period_label=period_label,
                 total_people=len(hydrated),
@@ -500,9 +514,14 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 service.delete_slide(old.id)
 
         cover_note = "1 couverture + " if len(hydrated) >= 2 else ""
+        skip_note = (
+            f"\n⚠️ Ignoré(s) (portrait ou œuvre introuvable) : {html.escape(', '.join(skipped_names[:10]))}"
+            if skipped_names
+            else ""
+        )
         await _safe_edit(
             query.edit_message_text,
-            f"🕯️ <b>Carrousel Hommage prêt</b> : {cover_note}<b>{len(hydrated)} slide(s)</b> ({html.escape(period_label)}) !",
+            f"🕯️ <b>Carrousel Hommage prêt</b> : {cover_note}<b>{len(hydrated)} slide(s)</b> ({html.escape(period_label)}) !{skip_note}",
             build_studio_actions_keyboard(Category.ACTUS),
         )
         await send_carousel(update, context, category=Category.ACTUS, start_index=0)
@@ -526,8 +545,18 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         await query.answer("Récupération de la vraie photo & œuvres...")
         portrait_bytes, birth_year, staff_dod, work_images, work_titles = await fetch_staff_tribute_assets(
-            cand.person_name
+            cand.person_name,
+            fallback_work_titles=cand.work_titles,
         )
+        raw_portrait = portrait_bytes or cand.image_bytes
+        final_works = work_images or cand.work_images
+        if raw_portrait is None or not final_works:
+            await _safe_edit(
+                query.edit_message_text,
+                f"⚠️ Slide non générée : photo vérifiée ou œuvre introuvable pour <b>{html.escape(cand.person_name)}</b>.",
+                build_studio_category_keyboard(),
+            )
+            return
         final_date = staff_dod or cand.passing_date
         message_text = f"Auteur de {', '.join(work_titles[:2])}" if work_titles else (cand.summary or cand.headline)
         ai_gen = context.bot_data.get(AI_GENERATOR_KEY)
@@ -560,7 +589,6 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         settings = context.bot_data.get(SETTINGS_KEY)
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
         tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
-        raw_portrait = portrait_bytes or cand.image_bytes
         if raw_portrait:
             gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
             img_model = (
@@ -579,7 +607,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             passing_date=final_date,
             image_bytes=raw_portrait,
             birth_year=birth_year or cand.birth_year,
-            work_images=work_images or cand.work_images,
+            work_images=final_works,
         )
         prev = service.list_slides(category=Category.ACTUS, active_only=False)
         service.create_slide(

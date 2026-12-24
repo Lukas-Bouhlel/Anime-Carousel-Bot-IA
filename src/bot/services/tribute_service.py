@@ -104,7 +104,7 @@ query ($search: String) {
       month
       day
     }
-    staffMedia(sort: [POPULARITY_DESC], perPage: 6) {
+    staffMedia(sort: [POPULARITY_DESC], perPage: 10) {
       nodes {
         type
         title {
@@ -117,7 +117,7 @@ query ($search: String) {
         }
       }
     }
-    characters(sort: [FAVOURITES_DESC], perPage: 8) {
+    characters(sort: [FAVOURITES_DESC], perPage: 12) {
       nodes {
         name {
           full
@@ -250,12 +250,28 @@ async def _download_bytes(client: httpx.AsyncClient, url: str) -> bytes | None:
     if not url.startswith(("http://", "https://")):
         return None
     try:
-        r = await client.get(url, timeout=15.0)
+        r = await client.get(
+            url,
+            headers={"User-Agent": _WIKI_USER_AGENT},
+            timeout=15.0,
+        )
         if r.status_code == 200 and len(r.content) <= MAX_IMAGE_BYTES:
             return r.content
     except httpx.HTTPError:
         pass
     return None
+
+
+def _is_placeholder_url(url: str) -> bool:
+    low = url.lower()
+    return (
+        not low.startswith(("http://", "https://"))
+        or "/default." in low
+        or "default.jpg" in low
+        or "default.png" in low
+        or ".svg" in low
+        or "signature" in low
+    )
 
 
 def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], list[str]]:
@@ -276,7 +292,7 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
             cover = node.get("coverImage") or {}
             c_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
             fkey = _franchise_key(t) or t.lower()
-            if not t or not c_url or fkey in seen_keys:
+            if not t or _is_placeholder_url(c_url) or fkey in seen_keys:
                 continue
             seen_keys.add(fkey)
             work_titles.append(t)
@@ -295,6 +311,8 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
             if c_name.lower() in {"narrator", "announcer", "extra", "background"}:
                 continue
             c_img = str(((cnode.get("image") or {}).get("large")) or "").strip()
+            if _is_placeholder_url(c_img):
+                c_img = ""
             c_media_nodes = ((cnode.get("media") or {}).get("nodes")) or []
             media_title = ""
             media_cover = ""
@@ -302,7 +320,8 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
                 mt = c_media_nodes[0].get("title") or {}
                 media_title = str(mt.get("english") or mt.get("romaji") or "").strip()
                 mc = c_media_nodes[0].get("coverImage") or {}
-                media_cover = str(mc.get("extraLarge") or mc.get("large") or "").strip()
+                raw_mc = str(mc.get("extraLarge") or mc.get("large") or "").strip()
+                media_cover = "" if _is_placeholder_url(raw_mc) else raw_mc
             label = media_title or c_name
             url = c_img or media_cover
             fkey = _franchise_key(label) or label.lower()
@@ -316,12 +335,90 @@ def _extract_staff_works_and_urls(staff: dict[str, object]) -> tuple[list[str], 
     return work_urls, work_titles
 
 
+def _names_match(expected: str, actual: str) -> bool:
+    exp_toks = set(_normalize_person_key(expected).split())
+    act_toks = set(_normalize_person_key(actual).split())
+    return bool(exp_toks and act_toks and exp_toks == act_toks)
+
+
+async def _fetch_wiki_portrait_url(
+    person_name: str,
+    client: httpx.AsyncClient,
+) -> tuple[str | None, int | None]:
+    """Check en.wikipedia AND ja.wikipedia (via langlinks) for a verified portrait & birth year."""
+    encoded = person_name.strip().replace(" ", "_")
+    wiki_title = person_name.strip()
+    birth_year: int | None = None
+    best_url: str | None = None
+
+    try:
+        wr = await client.get(
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{encoded}",
+            headers={"User-Agent": _WIKI_USER_AGENT},
+            timeout=10.0,
+        )
+        if wr.status_code == 200:
+            payload = wr.json()
+            wiki_title = str(payload.get("title") or wiki_title)
+            orig = payload.get("originalimage") or {}
+            src = str(orig.get("source") or "").strip()
+            if not _is_placeholder_url(src):
+                best_url = src
+            extract = str(payload.get("extract") or "")
+            ym = re.search(
+                r"\b(19\d{2})\s*[–-]\s*(?:19|20)\d{2}\b|\bborn\b[^.]{0,35}?\b(19\d{2}|20\d{2})\b",
+                extract,
+            )
+            if ym:
+                birth_year = int(ym.group(1) or ym.group(2))
+    except (httpx.HTTPError, ValueError):
+        pass
+
+    if best_url is not None:
+        return best_url, birth_year
+
+    # Fallback: Japanese Wikipedia often has real archival photos missing on en.wikipedia
+    try:
+        lr = await client.get(
+            WIKIPEDIA_API_URL,
+            params={
+                "action": "query",
+                "titles": wiki_title,
+                "prop": "langlinks",
+                "lllang": "ja",
+                "redirects": "1",
+                "format": "json",
+                "formatversion": "2",
+            },
+            headers={"User-Agent": _WIKI_USER_AGENT},
+            timeout=10.0,
+        )
+        pages = (lr.json().get("query") or {}).get("pages") or []
+        lls = pages[0].get("langlinks") if pages and isinstance(pages[0], dict) else None
+        if isinstance(lls, list) and lls and isinstance(lls[0], dict):
+            ja_title = str(lls[0].get("title") or "").strip()
+            if ja_title:
+                jr = await client.get(
+                    f"https://ja.wikipedia.org/api/rest_v1/page/summary/{ja_title}",
+                    headers={"User-Agent": _WIKI_USER_AGENT},
+                    timeout=10.0,
+                )
+                if jr.status_code == 200:
+                    jorig = jr.json().get("originalimage") or {}
+                    jsrc = str(jorig.get("source") or "").strip()
+                    if not _is_placeholder_url(jsrc):
+                        best_url = jsrc
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        pass
+    return best_url, birth_year
+
+
 async def _pick_highest_res_portrait(
     person_name: str,
     anilist_bytes: bytes | None,
     client: httpx.AsyncClient,
-) -> bytes | None:
-    """Only use identity-verified portraits (AniList Staff & Wikipedia) — NEVER risk wrong person."""
+) -> tuple[bytes | None, int | None]:
+    """Only use identity-verified portraits (AniList Staff, en/ja Wikipedia) — NEVER wrong person."""
     def _pixel_score(raw: bytes) -> tuple[int, int]:
         try:
             with Image.open(io.BytesIO(raw)) as im:
@@ -334,27 +431,82 @@ async def _pick_highest_res_portrait(
     best_bytes = anilist_bytes
     best_score = _pixel_score(anilist_bytes) if anilist_bytes else (0, 0)
 
-    # Check exact Wikipedia article portrait (safe, identity-verified; ignore SVGs/signatures)
-    try:
-        wiki_url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{person_name.strip().replace(' ', '_')}"
-        wr = await client.get(
-            wiki_url,
-            headers={"User-Agent": "AnimeCarouselBotIA/1.0"},
-            timeout=10.0,
-        )
-        if wr.status_code == 200:
-            orig = wr.json().get("originalimage") or {}
-            src = str(orig.get("source") or "").strip()
-            if src.startswith("https://") and ".svg" not in src.lower() and "signature" not in src.lower():
-                raw = await _download_bytes(client, src)
-                if raw:
-                    score = _pixel_score(raw)
-                    if score[1] > best_score[1] and score[1] >= 60_000:
-                        best_bytes = raw
-                        best_score = score
-    except (httpx.HTTPError, ValueError):
-        pass
-    return best_bytes
+    wiki_src, wiki_birth = await _fetch_wiki_portrait_url(person_name, client)
+    if wiki_src:
+        raw = await _download_bytes(client, wiki_src)
+        if raw:
+            score = _pixel_score(raw)
+            if best_bytes is None or (score[1] > best_score[1] and score[1] >= 60_000):
+                best_bytes = raw
+                best_score = score
+    return best_bytes, wiki_birth
+
+
+async def _fetch_fallback_work_cover_urls(
+    work_titles: tuple[str, ...],
+    existing_keys: set[str],
+    needed: int,
+    client: httpx.AsyncClient,
+) -> list[tuple[str, str]]:
+    """Fetch official anime/manga covers from AniList Media / Kitsu for known work titles."""
+    if needed <= 0 or not work_titles:
+        return []
+    found: list[tuple[str, str]] = []
+    media_q = """
+    query ($search: String) {
+      Page(page: 1, perPage: 1) {
+        media(search: $search, sort: [POPULARITY_DESC]) {
+          title { english romaji }
+          coverImage { extraLarge large }
+        }
+      }
+    }
+    """
+    for raw_title in work_titles:
+        if len(found) >= needed:
+            break
+        cleaned = raw_title.strip()
+        fkey = _franchise_key(cleaned) or cleaned.lower()
+        if not cleaned or fkey in existing_keys:
+            continue
+        cover_url: str | None = None
+        # 1. Try Kitsu first (zero AniList 429 pressure & often higher native resolution)
+        try:
+            kr = await client.get(
+                "https://kitsu.io/api/edge/anime",
+                params={"filter[text]": cleaned, "page[limit]": "2"},
+                timeout=10.0,
+            )
+            if kr.status_code == 200:
+                for entry in kr.json().get("data") or []:
+                    attrs = entry.get("attributes") or {}
+                    c_url = str(((attrs.get("posterImage") or {}).get("original")) or "").strip()
+                    if not _is_placeholder_url(c_url):
+                        cover_url = c_url
+                        break
+        except (httpx.HTTPError, ValueError):
+            pass
+        # 2. Fallback to AniList Media search (covers manga-only works too)
+        if cover_url is None:
+            try:
+                ar = await client.post(
+                    ANILIST_GRAPHQL_URL,
+                    json={"query": media_q, "variables": {"search": cleaned}},
+                    timeout=10.0,
+                )
+                if ar.status_code == 200:
+                    nodes = ((ar.json().get("data") or {}).get("Page") or {}).get("media") or []
+                    if nodes and isinstance(nodes[0], dict):
+                        ci = nodes[0].get("coverImage") or {}
+                        c_url = str(ci.get("extraLarge") or ci.get("large") or "").strip()
+                        if not _is_placeholder_url(c_url):
+                            cover_url = c_url
+            except (httpx.HTTPError, ValueError):
+                pass
+        if cover_url:
+            existing_keys.add(fkey)
+            found.append((cleaned, cover_url))
+    return found
 
 
 async def restore_portrait_with_ai(
@@ -408,51 +560,77 @@ async def restore_portrait_with_ai(
 async def fetch_staff_tribute_assets(
     person_name: str,
     *,
+    fallback_work_titles: tuple[str, ...] = (),
     http_client: httpx.AsyncClient | None = None,
 ) -> tuple[bytes | None, int | None, date | None, tuple[bytes, ...], tuple[str, ...]]:
-    """Fetch real mangaka/seiyū photo, birth/death year, and top 3 iconic works via AniList Staff."""
-    body = {"query": _STAFF_SEARCH_QUERY, "variables": {"search": person_name}}
+    """Fetch verified portrait (AniList + en/ja Wikipedia) and up to 3 real work medallions."""
+    search_name = _normalize_person_key(person_name) or person_name
+    body = {"query": _STAFF_SEARCH_QUERY, "variables": {"search": search_name}}
+    staff: dict[str, object] | None = None
     try:
         if http_client is not None:
             resp = await http_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=15.0)
-            resp.raise_for_status()
-            payload = resp.json()
         else:
             async with httpx.AsyncClient(follow_redirects=True) as client:
                 resp = await client.post(ANILIST_GRAPHQL_URL, json=body, timeout=15.0)
-                resp.raise_for_status()
-                payload = resp.json()
+        if resp.status_code == 200:
+            candidate_staff = (resp.json().get("data") or {}).get("Staff")
+            if isinstance(candidate_staff, dict):
+                ret_name = str(((candidate_staff.get("name") or {}).get("full")) or "")
+                if _names_match(person_name, ret_name):
+                    staff = candidate_staff
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("AniList Staff search failed for %r: %s", person_name, exc)
-        return None, None, None, (), ()
+        logger.debug("AniList Staff search skipped for %r: %s", person_name, exc)
 
-    staff = (payload.get("data") or {}).get("Staff")
-    if not isinstance(staff, dict):
-        return None, None, None, (), ()
-
-    dob = staff.get("dateOfBirth") or {}
-    birth_year = int(dob["year"]) if isinstance(dob.get("year"), int) else None
-
-    dod = staff.get("dateOfDeath") or {}
+    birth_year: int | None = None
     death_date: date | None = None
-    if isinstance(dod.get("year"), int) and isinstance(dod.get("month"), int) and isinstance(dod.get("day"), int):
-        try:
-            death_date = date(dod["year"], dod["month"], dod["day"])
-        except ValueError:
-            death_date = None
+    portrait_url: str | None = None
+    work_urls: list[str] = []
+    work_titles: list[str] = []
 
-    portrait_url = str(((staff.get("image") or {}).get("large")) or "").strip() or None
-    work_urls, work_titles = _extract_staff_works_and_urls(staff)
+    if staff is not None:
+        dob = staff.get("dateOfBirth") or {}
+        if isinstance(dob, dict) and isinstance(dob.get("year"), int):
+            birth_year = int(dob["year"])
+        dod = staff.get("dateOfDeath") or {}
+        if (
+            isinstance(dod, dict)
+            and isinstance(dod.get("year"), int)
+            and isinstance(dod.get("month"), int)
+            and isinstance(dod.get("day"), int)
+        ):
+            try:
+                death_date = date(dod["year"], dod["month"], dod["day"])
+            except ValueError:
+                death_date = None
+        img_obj = staff.get("image")
+        raw_p_url = str(img_obj.get("large") or "").strip() if isinstance(img_obj, dict) else ""
+        portrait_url = None if _is_placeholder_url(raw_p_url) else raw_p_url
+        work_urls, work_titles = _extract_staff_works_and_urls(staff)
 
     async with httpx.AsyncClient(follow_redirects=True) as dl_client:
+        # Fill missing medallions up to 3 using known Wikipedia work titles (Kitsu / AniList Media)
+        if len(work_urls) < 3 and fallback_work_titles:
+            existing_keys = {_franchise_key(t) or t.lower() for t in work_titles}
+            extras = await _fetch_fallback_work_cover_urls(
+                fallback_work_titles,
+                existing_keys,
+                3 - len(work_urls),
+                dl_client,
+            )
+            for etitle, eurl in extras:
+                work_titles.append(etitle)
+                work_urls.append(eurl)
+
         portrait_task = _download_bytes(dl_client, portrait_url) if portrait_url else asyncio.sleep(0, result=None)
         work_tasks = [_download_bytes(dl_client, u) for u in work_urls]
         results = await asyncio.gather(portrait_task, *work_tasks)
 
-    portrait_bytes = results[0] if isinstance(results[0], bytes) else None
-    async with httpx.AsyncClient(follow_redirects=True) as hd_client:
-        portrait_bytes = await _pick_highest_res_portrait(person_name, portrait_bytes, hd_client)
-    work_bytes = tuple(b for b in results[1:] if isinstance(b, bytes))
+        anilist_portrait = results[0] if isinstance(results[0], bytes) else None
+        portrait_bytes, wiki_birth = await _pick_highest_res_portrait(person_name, anilist_portrait, dl_client)
+        birth_year = birth_year or wiki_birth
+        work_bytes = tuple(b for b in results[1:] if isinstance(b, bytes))
+
     return portrait_bytes, birth_year, death_date, work_bytes, tuple(work_titles)
 
 
