@@ -134,7 +134,7 @@ async def handle_extra_studio_callback(
             "⚡ Recherche des <b>annonces anime chaudes</b> sur AniList...",
             None,
         )
-        hot_items = await fetch_hot_announcements(limit=6)
+        hot_items = await fetch_hot_announcements(limit=12)
         if not hot_items:
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
@@ -145,12 +145,13 @@ async def handle_extra_studio_callback(
 
         context.bot_data[_PENDING_ACTU30_KEY] = hot_items
         rows: list[list[InlineKeyboardButton]] = []
-        for idx, cand in enumerate(hot_items[:6]):
+        for idx, cand in enumerate(hot_items[:12]):
             tag = "OFF" if cand.is_official else "ANN"
+            icon = "🎬" if cand.trailer_id else "⚡"
             rows.append(
                 [
                     InlineKeyboardButton(
-                        f"⚡ [{tag}] {cand.title[:34]}",
+                        f"{icon} [{tag}] {cand.title[:34]}",
                         callback_data=f"s:a30ok:{idx}",
                     )
                 ]
@@ -159,8 +160,8 @@ async def handle_extra_studio_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             "⚡ <b>1 Actu en 30s (Vidéo TikTok)</b>\n"
-            "Choisis l'annonce à monter :\n"
-            "<i>Découpage 4 temps : 0–3s Choc • 3–20s Détails (4–5 plans) • 20–26s Pourquoi • 26–30s « Ton avis ? »</i>",
+            "Choisis l'annonce à monter (🎬 = trailer vidéo auto) :\n"
+            "<i>0–3s Couverture • 3–26s Trailer continu (muet) • 26–30s « Ton avis ? »</i>",
             InlineKeyboardMarkup(rows),
         )
         return True
