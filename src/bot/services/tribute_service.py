@@ -718,12 +718,68 @@ def _merge_tribute_sources(*source_lists: list[TributeCandidate]) -> list[Tribut
     return result
 
 
+def _is_mangaka_or_seiyu(cand: TributeCandidate) -> bool:
+    return cand.summary.startswith(("Mangaka", "Seiyū"))
+
+
+async def rank_tributes_by_popularity(
+    candidates: list[TributeCandidate],
+    client: httpx.AsyncClient,
+) -> list[TributeCandidate]:
+    """Prioritize mangaka & seiyū first, ranked by Wikipedia global language count (0.5s, no key)."""
+    if len(candidates) <= 1:
+        return candidates
+    counts: dict[str, int] = {}
+    for offset in range(0, len(candidates), 45):
+        chunk = candidates[offset : offset + 45]
+        titles = "|".join(c.person_name for c in chunk)
+        try:
+            resp = await client.get(
+                WIKIPEDIA_API_URL,
+                params={
+                    "action": "query",
+                    "titles": titles,
+                    "prop": "langlinkscount",
+                    "redirects": "1",
+                    "format": "json",
+                    "formatversion": "2",
+                },
+                headers={"User-Agent": _WIKI_USER_AGENT},
+                timeout=12.0,
+            )
+            resp.raise_for_status()
+            qdata = resp.json().get("query") or {}
+            norm = {str(n["from"]): str(n["to"]) for n in qdata.get("normalized", []) if isinstance(n, dict)}
+            redir = {str(n["from"]): str(n["to"]) for n in qdata.get("redirects", []) if isinstance(n, dict)}
+            page_counts = {
+                str(p["title"]): int(p.get("langlinkscount") or 0)
+                for p in qdata.get("pages", [])
+                if isinstance(p, dict) and not p.get("missing")
+            }
+            for c in chunk:
+                resolved = redir.get(norm.get(c.person_name, c.person_name), norm.get(c.person_name, c.person_name))
+                counts[c.person_name] = page_counts.get(resolved, 0)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.debug("Wikipedia popularity ranking skipped: %s", exc)
+
+    return sorted(
+        candidates,
+        key=lambda c: (
+            1 if _is_mangaka_or_seiyu(c) else 0,
+            counts.get(c.person_name, 0),
+            c.passing_date.toordinal(),
+        ),
+        reverse=True,
+    )
+
+
 async def fetch_period_tributes(
     year: int,
     month: int | None = None,
     *,
     max_pages: int = 0,
-    limit: int = 30,
+    limit: int = 50,
+    prioritize_popular: bool = True,
     hydrate_assets: bool = False,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[TributeCandidate]:
@@ -733,10 +789,13 @@ async def fetch_period_tributes(
     1. Wikipedia `{year}_in_anime#Deaths` (curated, exact death date + notable works)
     2. Wikipedia `Deaths_in_{year}` (catches newest breaking deaths not yet moved)
     3. Anime News Network RSS (catches announcements from the last days)
+    Sorted by popularity (mangaka & seiyū first) via Wikipedia `langlinkscount`.
     """
     del max_pages  # Kept only for backwards-compatible signature.
 
-    async def _collect(client: httpx.AsyncClient) -> tuple[list[TributeCandidate], list[TributeCandidate], list[TributeCandidate]]:
+    async def _collect(
+        client: httpx.AsyncClient,
+    ) -> list[TributeCandidate]:
         wiki_anime_task = _fetch_wikipedia_wikitext(f"{year}_in_anime", client)
         wiki_gen_task = _fetch_wikipedia_wikitext(f"Deaths_in_{year}", client)
         ann_task = fetch_today_tributes(
@@ -753,15 +812,17 @@ async def fetch_period_tributes(
             c for c in ann_entries
             if c.passing_date.year == year and (month is None or c.passing_date.month == month)
         ]
-        return anime_list, gen_list, ann_filtered
+        merged_all = _merge_tribute_sources(anime_list, gen_list, ann_filtered)
+        if prioritize_popular and merged_all:
+            merged_all = await rank_tributes_by_popularity(merged_all, client)
+        return merged_all[:limit]
 
     if http_client is not None:
-        anime_list, gen_list, ann_filtered = await _collect(http_client)
+        merged = await _collect(http_client)
     else:
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            anime_list, gen_list, ann_filtered = await _collect(client)
+            merged = await _collect(client)
 
-    merged = _merge_tribute_sources(anime_list, gen_list, ann_filtered)[:limit]
     if not hydrate_assets or not merged:
         return merged
 
@@ -1061,15 +1122,24 @@ class TributeSlideRenderer:
         draw = ImageDraw.Draw(canvas)
         center_x = SLIDE_WIDTH // 2
         kicker_font = _load_font(26, "semibold", self._fonts_dir)
-        title_font = _load_font(74, "title", self._fonts_dir)
+        title_font = _load_font(68, "title", self._fonts_dir)
         sub_font = _load_font(35, "body", self._fonts_dir)
-        pill_font = _load_font(30, "title", self._fonts_dir)
+        pill_font = _load_font(28, "title", self._fonts_dir)
         wm_font = _load_font(28, "semibold", self._fonts_dir)
 
         kicker = "EN MÉMOIRE"
-        headline = f"Ceux qui nous ont quittés {period_label}"
-        t_lines = _wrap_to_pixel_width(draw, headline.upper(), title_font, 920)[:3]
-        badge_txt = f"{total_people} HOMMAGE" if total_people == 1 else f"{total_people} HOMMAGES"
+        # Glue the final two tokens (e.g. "EN 2026" or "DÉCEMBRE 2026") so the year is never orphaned
+        p_parts = period_label.strip().upper().split()
+        if len(p_parts) >= 2:
+            glued_period = " ".join([*p_parts[:-2], f"{p_parts[-2]}\u00a0{p_parts[-1]}"])
+        else:
+            glued_period = " ".join(p_parts)
+        if total_people == 1:
+            headline = f"1 GRAND ARTISTE NOUS A QUITTÉS {glued_period}"
+        else:
+            headline = f"{total_people} GRANDS ARTISTES NOUS ONT QUITTÉS {glued_period}"
+        t_lines = _wrap_to_pixel_width(draw, headline, title_font, 940)[:4]
+        badge_txt = "MANGAKA & SEIYŪ"
         poetic = (
             "Leurs mondes, leurs traits et leurs voix continueront de vivre "
             "à jamais dans nos mémoires. Merci pour tout."

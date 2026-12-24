@@ -5,6 +5,9 @@ from __future__ import annotations
 import io
 from datetime import date
 
+from unittest.mock import AsyncMock
+
+import httpx
 from PIL import Image
 
 from bot.handlers.studio import build_studio_category_keyboard
@@ -17,6 +20,7 @@ from bot.services.tribute_service import (
     parse_ann_tributes,
     parse_wikipedia_anime_deaths,
     parse_wikipedia_general_deaths,
+    rank_tributes_by_popularity,
 )
 from bot.ui.keyboards import CALLBACK_MAX_BYTES
 
@@ -149,3 +153,53 @@ def test_parse_wikipedia_general_deaths_and_accent_dedup() -> None:
     merged = _merge_tribute_sources(primary, gen)
     assert len(merged) == 1
     assert merged[0].person_name == "Kazuhisa Kondō"
+
+
+async def test_rank_tributes_prioritizes_popular_mangaka_and_seiyu() -> None:
+    candidates = [
+        TributeCandidate(
+            person_name="Popular Director",
+            headline="Réalisateur",
+            summary="Réalisateur anime (Show), nous a quittés à 70 ans.",
+            passing_date=date(2026, 12, 1),
+        ),
+        TributeCandidate(
+            person_name="Minor Seiyu",
+            headline="Seiyū",
+            summary="Seiyū (Other), nous a quittés à 55 ans.",
+            passing_date=date(2026, 5, 1),
+        ),
+        TributeCandidate(
+            person_name="Legend Mangaka",
+            headline="Mangaka",
+            summary="Mangaka (Classic), nous a quittés à 87 ans.",
+            passing_date=date(2026, 10, 22),
+        ),
+    ]
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.get.return_value = httpx.Response(
+        200,
+        json={
+            "query": {
+                "pages": [
+                    {"title": "Popular Director", "langlinkscount": 25},
+                    {"title": "Minor Seiyu", "langlinkscount": 2},
+                    {"title": "Legend Mangaka", "langlinkscount": 18},
+                ]
+            }
+        },
+        request=httpx.Request("GET", "https://en.wikipedia.org/w/api.php"),
+    )
+    ranked = await rank_tributes_by_popularity(candidates, mock_http)
+    assert [c.person_name for c in ranked] == ["Legend Mangaka", "Minor Seiyu", "Popular Director"]
+
+
+def test_tribute_cover_renders_exact_count_1080x1920() -> None:
+    png = TributeSlideRenderer(fonts_dir=None).render_cover_bytes(
+        period_label="en 2026",
+        total_people=33,
+        portrait_images=(_sample_jpg((60, 60, 60)),),
+    )
+    with Image.open(io.BytesIO(png)) as img:
+        assert img.format == "PNG"
+        assert img.size == (SLIDE_WIDTH, SLIDE_HEIGHT)

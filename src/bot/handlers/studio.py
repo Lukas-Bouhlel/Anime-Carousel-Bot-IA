@@ -72,7 +72,7 @@ def _build_tribute_selector_keyboard(
     """Build an interactive multi-select Telegram checklist before generating tributes."""
     lines = [
         f"🕊️ <b>Hommages trouvés {html.escape(period_label)}</b> ({len(selected)}/{len(people)} sélectionné(s)) :",
-        "<i>Coche/décoche les artistes puis appuie sur <b>Valider & générer</b>.</i>\n",
+        "<i>Triés par popularité (mangaka &amp; seiyū en priorité). Max 34/carrousel (+1 couverture = 35 max TikTok).</i>\n",
     ]
     rows: list[list[InlineKeyboardButton]] = []
     for idx, cand in enumerate(people):
@@ -329,7 +329,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         people = await fetch_period_tributes(
             today.year,
             today.month if is_month else None,
-            limit=30,
+            limit=50,
+            prioritize_popular=True,
             hydrate_assets=False,
         )
         if not people:
