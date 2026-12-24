@@ -26,12 +26,12 @@ _SAFE_BOTTOM: Final[int] = 1495
 
 _BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
 _BRAND_RED: Final[tuple[int, int, int]] = (239, 68, 68)
-_BRAND_RED_BRIGHT: Final[tuple[int, int, int]] = (248, 113, 113)
+_BRAND_RED_BRIGHT: Final[tuple[int, int, int]] = (255, 42, 42)  # Vivid punchy red (no pastel pink)
 _ACCENT_COLORS: Final[dict[Category, tuple[int, int, int]]] = {
     Category.TOP_MOIS: (245, 158, 11),
-    Category.ACTUS: _BRAND_RED,
-    Category.POWER_LEVEL: _BRAND_RED,
-    Category.ANECDOTE: _BRAND_RED,
+    Category.ACTUS: _BRAND_RED_BRIGHT,
+    Category.POWER_LEVEL: _BRAND_RED_BRIGHT,
+    Category.ANECDOTE: _BRAND_RED_BRIGHT,
 }
 
 _ANECDOTE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
@@ -294,14 +294,14 @@ class SlideRenderer:
 
         # Load poster-grade typography hierarchy (bigger punchy copy for short Anecdotes)
         is_anecdote = data.category is Category.ANECDOTE
-        kicker_font = _load_font(24 if is_anecdote else 23, "semibold", self._fonts_dir)
+        kicker_font = _load_font(26 if is_anecdote else 23, "semibold", self._fonts_dir)
         pill_font = _load_font(22, "display", self._fonts_dir)
         ghost_font = _load_font(260, "display", self._fonts_dir)
         headline_font = _load_font(88 if is_anecdote else 76, "impact", self._fonts_dir)
         body_font = _load_font(46 if is_anecdote else 33, "semibold" if is_anecdote else "body", self._fonts_dir)
         chip_idx_font = _load_font(18, "semibold", self._fonts_dir)
         chip_text_font = _load_font(25, "semibold", self._fonts_dir)
-        wm_font = _load_font(24, "semibold", self._fonts_dir)
+        wm_font = _load_font(26 if is_anecdote else 24, "semibold", self._fonts_dir)
 
         # Dummy draw for pixel-accurate layout measurements
         probe_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
@@ -315,8 +315,9 @@ class SlideRenderer:
             headline_font = _load_font(62 if is_anecdote else 54, "impact", self._fonts_dir)
             headline_lines = _wrap_to_pixel_width(probe_draw, headline_text, headline_font, _CONTENT_W)[:2]
 
-        body_x = _SAFE_LEFT + 28
-        body_max_w = _CONTENT_W - 28
+        # Anecdotes: flush-left paragraph without the side rail for cleaner, wider lines
+        body_x = _SAFE_LEFT if is_anecdote else _SAFE_LEFT + 28
+        body_max_w = _CONTENT_W if is_anecdote else _CONTENT_W - 28
         desc_lines = _wrap_to_pixel_width(probe_draw, data.description.strip(), body_font, body_max_w)
 
         # No bullet points on Anecdotes -> bigger text, cleaner poster & faster TikTok reading
@@ -428,7 +429,7 @@ class SlideRenderer:
         draw.rounded_rectangle([_SAFE_LEFT, y, _SAFE_LEFT + 110, y + 6], radius=3, fill=(*accent, 255))
         y += 26
 
-        # 3. Open editorial paragraph with vertical crimson quote rail (NO boxed UI border!)
+        # 3. Clean editorial paragraph (no left red rail on Anecdotes)
         if desc_lines:
             rail_top = y + 4
             dy = y
@@ -438,11 +439,12 @@ class SlideRenderer:
                 draw.text((body_x, dy), line, font=body_font, fill=(255, 255, 255, 255) if is_anecdote else (244, 246, 250, 255))
                 dy = int(bbox[3]) + body_line_gap
             rail_bottom = dy - body_line_gap
-            draw.rounded_rectangle(
-                [_SAFE_LEFT, rail_top, _SAFE_LEFT + 5, rail_bottom],
-                radius=3,
-                fill=(*accent, 255),
-            )
+            if not is_anecdote:
+                draw.rounded_rectangle(
+                    [_SAFE_LEFT, rail_top, _SAFE_LEFT + 5, rail_bottom],
+                    radius=3,
+                    fill=(*accent, 255),
+                )
             y = rail_bottom + 34
 
         # 4. Minimal 2-column hairline takeaway strip (magazine style, ZERO heavy boxes!)
@@ -479,14 +481,14 @@ class SlideRenderer:
                     ty = int(bbox[3]) + 7
             y = col_top + pts_max_h + 22
 
-        # 5. Clean hairline footer with flush right-aligned tracked swipe/CTA label
+        # 5. Clean hairline footer with vivid red right-aligned SWIPE / ABONNE-TOI CTA
         draw.line(
             [(_SAFE_LEFT, y), (_SAFE_LEFT + _CONTENT_W, y)],
             fill=(255, 255, 255, 50),
             width=1,
         )
         fy = y + 18
-        draw.text((_SAFE_LEFT, fy), "@actumangaanime", font=wm_font, fill=(255, 255, 255, 205), anchor="lt")
+        draw.text((_SAFE_LEFT, fy), "@actumangaanime", font=wm_font, fill=(255, 255, 255, 215), anchor="lt")
         cta_text = "SWIPE →" if data.index < data.total else "ABONNE-TOI"
         cta_w = _measure_tracked_width(draw, cta_text, wm_font, tracking=2)
         _draw_tracked_text(
@@ -494,8 +496,9 @@ class SlideRenderer:
             (_SAFE_LEFT + _CONTENT_W - cta_w, fy),
             cta_text,
             wm_font,
-            (*_BRAND_RED_BRIGHT, 242),
+            (*_BRAND_RED_BRIGHT, 255),
             tracking=2,
+            shadow=True,
         )
 
         buf = io.BytesIO()

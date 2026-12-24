@@ -354,13 +354,16 @@ def score_funny_pil_image(img: Image.Image) -> float:
     pixels = float(w * h)
     res_score = min(pixels / 1_000_000.0, 2.0) * 40.0
     ratio = w / h
-    # Strongly prefer clean single-frame reaction shots (square/4:3/16:9) over tall 2-panel meme strips
-    if 0.85 <= ratio <= 1.95:
-        aspect_score = 45.0
-    elif 0.50 <= ratio <= 2.15:
-        aspect_score = 18.0
+    # Strongly prefer well-framed single-frame close-ups (near square / 4:3 / soft portrait)
+    # that won't crop heads or split characters when fitted into the 1080px hero poster.
+    if 0.72 <= ratio <= 1.50:
+        aspect_score = 52.0
+    elif 1.50 < ratio <= 1.85:
+        aspect_score = 32.0
+    elif 0.50 <= ratio < 0.72:
+        aspect_score = 16.0
     else:
-        aspect_score = -30.0
+        aspect_score = -35.0
 
     thumb = img.convert("RGB")
     thumb.thumbnail((96, 96))
@@ -386,7 +389,7 @@ def search_funny_anime_urls(title: str, max_results: int = 8) -> list[str]:
         logger.debug("ddgs is not installed; skipping funny anime screenshot search.")
         return []
 
-    query = f"{title} funny face anime screenshot -subtitles -meme"
+    query = f"{title} funny face closeup anime screenshot -edit -cosplay -subtitles -meme"
     try:
         results = list(DDGS().images(query, max_results=max_results))
     except Exception as exc:
