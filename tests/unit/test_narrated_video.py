@@ -15,7 +15,11 @@ from bot.services.elevenlabs_client import (
     WordTimestamp,
     group_chars_to_words,
 )
-from bot.services.narrated_video import _build_narrated_ffmpeg_cmd, find_local_clips
+from bot.services.narrated_video import (
+    _build_narrated_ffmpeg_cmd,
+    find_local_clips,
+    pick_background_music,
+)
 from bot.services.subtitle_builder import build_tiktok_ass, chunk_words, escape_ass_filter_path
 from bot.ui.keyboards import CALLBACK_MAX_BYTES
 
@@ -82,7 +86,14 @@ def test_find_local_clips_matches_anime_subfolder(tmp_path: Path) -> None:
     assert found == [clip]
 
 
-def test_narrated_ffmpeg_command_includes_ass_progress_and_audio() -> None:
+def test_narrated_ffmpeg_command_includes_ass_progress_bgm_and_audio(tmp_path: Path) -> None:
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    track = songs / "musique_1.mp3"
+    track.write_bytes(b"mp3")
+    picked = pick_background_music(songs_dir=songs, fallback_dir=tmp_path / "missing")
+    assert picked == track
+
     cmd = _build_narrated_ffmpeg_cmd(
         "ffmpeg",
         [Path("a.png"), Path("b.png")],
@@ -90,11 +101,14 @@ def test_narrated_ffmpeg_command_includes_ass_progress_and_audio() -> None:
         Path("captions.ass"),
         Path("out.mp4"),
         duration_s=10.0,
+        music_path=picked,
     )
     joined = " ".join(cmd)
     assert "ass=" in joined
     assert "zoompan=" in joined
     assert "overlay=" in joined
+    assert "amix=" in joined and "normalize=0" in joined
+    assert "afade=" in joined
     assert "aac" in cmd and "libx264" in cmd
 
 

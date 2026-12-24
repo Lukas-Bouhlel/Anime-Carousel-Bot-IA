@@ -108,13 +108,14 @@ async def handle_extra_studio_callback(
 
         fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
         clip_note = " • Clips locaux" if result.used_local_clips else " • Visuels HD Ken Burns"
+        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
         msg = update.effective_message
         if msg is not None:
             await msg.reply_video(
                 video=result.mp4_path.read_bytes(),
                 caption=(
                     f"🎙️ <b>{html.escape(result.title)}</b>\n"
-                    f"⏱ {result.duration_s:.1f}s{clip_note} • Sous-titres karaoké{fb_note}"
+                    f"⏱ {result.duration_s:.1f}s{clip_note}{music_note} • Sous-titres karaoké{fb_note}"
                 ),
                 parse_mode=ParseMode.HTML,
                 supports_streaming=True,
@@ -394,13 +395,14 @@ async def handle_extra_studio_callback(
             return True
 
         fb_note = "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>" if result.voice_fallback_used else ""
+        music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
         msg = update.effective_message
         if msg is not None:
             await msg.reply_video(
                 video=result.mp4_path.read_bytes(),
                 caption=(
                     f"🎙️ <b>{html.escape(category.label)}</b> — Voix off ElevenLabs + sous-titres karaoké "
-                    f"({result.duration_s:.1f}s){fb_note}"
+                    f"({result.duration_s:.1f}s){music_note}{fb_note}"
                 ),
                 parse_mode=ParseMode.HTML,
                 supports_streaming=True,

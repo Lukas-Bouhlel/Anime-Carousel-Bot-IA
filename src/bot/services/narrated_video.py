@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import shutil
 import subprocess
@@ -34,7 +35,10 @@ logger = logging.getLogger(__name__)
 
 _VIDEO_EXTS: Final[frozenset[str]] = frozenset({".mp4", ".mov", ".webm", ".mkv"})
 _IMAGE_EXTS: Final[frozenset[str]] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_AUDIO_EXTS: Final[frozenset[str]] = frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg"})
 _DEFAULT_CLIPS_DIR: Final[Path] = Path("assets/clips")
+_DEFAULT_SONGS_DIR: Final[Path] = Path("data/songs")
+_DEFAULT_MUSIC_VOLUME: Final[float] = 0.14  # ~ -17 dB under crisp narration
 _TARGET_SHOT_SECONDS: Final[float] = 2.8
 
 _VOICE_TOPIC_QUERY: Final[str] = """
@@ -69,6 +73,21 @@ class NarratedVideoResult:
     duration_s: float
     voice_fallback_used: bool
     used_local_clips: bool
+    music_name: str | None = None
+
+
+def pick_background_music(
+    songs_dir: str | Path = _DEFAULT_SONGS_DIR,
+    fallback_dir: str | Path = "assets/music",
+) -> Path | None:
+    """Pick a background track from `data/songs/` (or fallback `assets/music/`)."""
+    for folder in (Path(songs_dir), Path(fallback_dir)):
+        if not folder.is_dir():
+            continue
+        tracks = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _AUDIO_EXTS)
+        if tracks:
+            return random.choice(tracks)
+    return None
 
 
 def _slugify(name: str) -> str:
@@ -130,9 +149,11 @@ def _build_narrated_ffmpeg_cmd(
     output_path: Path,
     *,
     duration_s: float,
+    music_path: Path | None = None,
+    music_volume: float = _DEFAULT_MUSIC_VOLUME,
     fps: int = 30,
 ) -> list[str]:
-    """Assemble fast-cut images/video clips + karaoke ASS subtitles + ElevenLabs voice MP3."""
+    """Assemble fast-cut images/video clips + karaoke ASS subtitles + ElevenLabs voice (+ BGM)."""
     if not visual_paths:
         raise VideoBuildError("No visual assets provided for narrated video.")
 
@@ -150,6 +171,10 @@ def _build_narrated_ffmpeg_cmd(
             cmd.extend(["-i", str(p)])
     audio_idx = len(shot_list)
     cmd.extend(["-i", str(audio_path)])
+    bgm_idx: int | None = None
+    if music_path is not None:
+        bgm_idx = audio_idx + 1
+        cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
 
     filters: list[str] = []
     concat_labels: list[str] = []
@@ -191,6 +216,20 @@ def _build_narrated_ffmpeg_cmd(
         f"ass='{ass_escaped}'[vout]"
     )
 
+    audio_map = f"{audio_idx}:a"
+    if bgm_idx is not None:
+        fade_out_d = min(1.8, max(0.3, duration_s * 0.2))
+        fade_start = max(0.0, duration_s - fade_out_d)
+        # normalize=0 keeps narration at full crisp loudness while BGM sits cleanly at -17 dB
+        filters.append(
+            f"[{audio_idx}:a]volume=1.0[voice];"
+            f"[{bgm_idx}:a]volume={music_volume:.2f},"
+            f"afade=t=in:st=0:d=0.6,"
+            f"afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
+            f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+        audio_map = "[aout]"
+
     cmd.extend(
         [
             "-filter_complex",
@@ -198,7 +237,7 @@ def _build_narrated_ffmpeg_cmd(
             "-map",
             "[vout]",
             "-map",
-            f"{audio_idx}:a",
+            audio_map,
             "-c:v",
             "libx264",
             "-preset",
@@ -360,11 +399,13 @@ async def build_narrated_video(
     visual_files: Sequence[Path] = (),
     visual_bytes: Sequence[bytes] = (),
     clips_dir: str | Path = _DEFAULT_CLIPS_DIR,
+    songs_dir: str | Path = _DEFAULT_SONGS_DIR,
+    music_path: Path | None = None,
     output_dir: str | Path = "data/videos",
     output_name: str | None = None,
     prefer_local_clips: bool = True,
 ) -> NarratedVideoResult:
-    """Synthesize ElevenLabs voice, build ASS karaoke captions, and assemble 1080x1920 MP4."""
+    """Synthesize ElevenLabs voice, build ASS karaoke captions, mix BGM, and assemble 1080x1920 MP4."""
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
     ffmpeg_bin = resolve_ffmpeg_bin()
     out_dir = Path(output_dir)
@@ -373,6 +414,7 @@ async def build_narrated_video(
 
     local_clips = find_local_clips(title, clips_dir) if prefer_local_clips else []
     used_clips = bool(local_clips)
+    chosen_music = music_path if music_path is not None else pick_background_music(songs_dir)
 
     with tempfile.TemporaryDirectory(prefix="narrated_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -403,6 +445,7 @@ async def build_narrated_video(
             ass_path,
             final_path,
             duration_s=duration_s,
+            music_path=chosen_music,
         )
         proc = await asyncio.to_thread(
             subprocess.run,
@@ -422,6 +465,7 @@ async def build_narrated_video(
         duration_s=duration_s,
         voice_fallback_used=speech.fallback_used,
         used_local_clips=used_clips,
+        music_name=chosen_music.name if chosen_music is not None else None,
     )
 
 
