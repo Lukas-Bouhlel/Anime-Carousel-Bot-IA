@@ -19,6 +19,7 @@ from bot.services.actu_30s import (
 from bot.services.expected_2027 import (
     Expected2027Renderer,
     ExpectedAnime,
+    _compact_title_fallback,
     _format_date_label,
     _format_type_label,
     fetch_expected_2027,
@@ -43,6 +44,12 @@ def test_expected_2027_renderer_outputs_1080x1920_pack(tmp_path: Path) -> None:
     assert _format_type_label("TV") == "ANIME"
     assert _format_type_label("ONA") == "ANIME"
     assert _format_type_label("MOVIE") == "FILM"
+    assert (
+        _compact_title_fallback("MASHLE: MAGIC AND MUSCLES The Tri-Magicathlon Divine Visionary Final Exam Arc")
+        == "MASHLE Final Exam Arc"
+    )
+    assert _compact_title_fallback("Sousou no Frieren 3rd Season") == "Frieren Saison 3"
+    assert _compact_title_fallback("DAN DA DAN Season 3") == "DAN DA DAN Saison 3"
 
     items = [
         ExpectedAnime(

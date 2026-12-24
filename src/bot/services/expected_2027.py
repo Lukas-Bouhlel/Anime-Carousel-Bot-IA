@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import logging
 import re
 import uuid
@@ -33,17 +34,19 @@ from bot.services.slide_renderer import (
     _add_subtle_film_grain,
     _draw_tracked_text,
     _load_font,
-    _measure_block_height,
     _measure_tracked_width,
     _wrap_to_pixel_width,
 )
 
 logger = logging.getLogger(__name__)
 
-# Symmetrical horizontal safe margins so every slide is cleanly centered on all phone screens
+# Symmetrical horizontal safe margins + IDENTICAL locked Y-anchors across all 5 slides
 _SAFE_X: Final[int] = 90
 _CONTENT_W: Final[int] = SLIDE_WIDTH - 2 * _SAFE_X  # 900 px, centered at x=540
 _TOP_Y: Final[int] = 212
+_PILL_Y: Final[int] = 1036
+_TITLE_SLOT_TOP: Final[int] = 1100
+_TITLE_SLOT_BOT: Final[int] = 1226
 _META_Y: Final[int] = 1244
 _PITCH_Y: Final[int] = 1294
 _DIVIDER_Y: Final[int] = 1460
@@ -52,11 +55,12 @@ _FOOTER_Y: Final[int] = 1480
 _BG_OBSIDIAN: Final[tuple[int, int, int]] = (7, 8, 13)
 _GOLD_TOP: Final[tuple[int, int, int]] = (255, 244, 202)
 _GOLD_BOT: Final[tuple[int, int, int]] = (217, 182, 107)
-_CRIMSON_TOP: Final[tuple[int, int, int]] = (218, 42, 56)
-_CRIMSON_BOT: Final[tuple[int, int, int]] = (255, 62, 62)
-_CORAL_META: Final[tuple[int, int, int]] = (242, 121, 107)
-_CORAL_CTA: Final[tuple[int, int, int]] = (255, 76, 76)
+# Single unified vivid red palette matching SWIPE → across pills, meta, dot, line & CTA
 _VIVID_RED: Final[tuple[int, int, int]] = (255, 42, 42)
+_CRIMSON_TOP: Final[tuple[int, int, int]] = (218, 28, 36)
+_CRIMSON_BOT: Final[tuple[int, int, int]] = _VIVID_RED
+_META_RED: Final[tuple[int, int, int]] = _VIVID_RED
+_CTA_RED: Final[tuple[int, int, int]] = _VIVID_RED
 _EMERALD_TOP: Final[tuple[int, int, int]] = (52, 211, 153)
 _EMERALD_BOT: Final[tuple[int, int, int]] = (110, 231, 183)
 _AMBER_TOP: Final[tuple[int, int, int]] = (245, 197, 66)
@@ -145,6 +149,31 @@ def _format_type_label(fmt_raw: str) -> str:
     if upper == "MOVIE":
         return "FILM"
     return "ANIME"
+
+
+def _compact_title_fallback(raw_title: str) -> str:
+    """Shorten bloated AniList official subtitles to the punchy name anime fans actually use."""
+    t = " ".join(raw_title.strip().split())
+    if not t:
+        return t
+    # Common Japanese romaji prefix -> iconic short franchise name
+    t = re.sub(r"^Sousou no Frieren\b", "Frieren", t, flags=re.IGNORECASE)
+    # Frenchify season suffixes concisely
+    t = re.sub(r"\b(\d+)(?:st|nd|rd|th)\s+Season\b", r"Saison \1", t, flags=re.IGNORECASE)
+    t = re.sub(r"\bSeason\s+(\d+)\b", r"Saison \1", t, flags=re.IGNORECASE)
+    # Long "BASE: Long Subtitle ... Final Exam Arc" -> "BASE FINAL EXAM ARC"
+    if len(t) > 36 and ":" in t:
+        base, rest = t.split(":", 1)
+        base = base.strip()
+        words = rest.strip().split()
+        if re.search(r"\bArc\b$", rest.strip(), flags=re.IGNORECASE) and len(words) >= 3:
+            t = f"{base} {' '.join(words[-3:])}"
+        elif len(words) > 4:
+            t = f"{base}: {' '.join(words[:3])}"
+    # Hard safety cap so titles never crowd the locked slot
+    if len(t) > 40:
+        t = t[:39].rsplit(" ", 1)[0].rstrip(".,;: -")
+    return t
 
 
 def _format_date_label(sd: dict[str, object], season: str | None, year: int) -> tuple[str, bool]:
@@ -386,29 +415,44 @@ async def fetch_expected_2027(
             hd_bytes, _ = await enhance_image_bytes(img_bytes, mode="anime", min_width=1080)
 
             raw_desc = _clean_short(entry.get("description"))
+            display_title = _compact_title_fallback(title)
             pitch = raw_desc or f"L'un des animes les plus attendus de {year}."
             if generator is not None and raw_desc:
                 prompt = (
-                    f"Résume en français pourquoi l'anime « {title} » ({year}) est hyper attendu "
-                    "en UNE seule phrase punchy et factuelle (max 125 caractères, texte brut sans HTML, n'invente rien) :\n"
-                    f"{raw_desc}"
+                    "Réponds UNIQUEMENT en JSON valide sans Markdown :\n"
+                    '{"short_title": "...", "pitch": "..."}\n'
+                    f"- short_title : nom COURT tel que les fans français l'appellent (max 30 caractères, "
+                    "retire les longs sous-titres d'arc ; ex: 'MASHLE: MAGIC AND MUSCLES The Tri-Magicathlon Divine Visionary Final Exam Arc' "
+                    "-> 'Mashle Final Exam Arc', 'Sousou no Frieren 3rd Season' -> 'Frieren Saison 3').\n"
+                    f"- pitch : UNE phrase courte et factuelle en français expliquant pourquoi « {title} » ({year}) "
+                    "est attendu (max 105 caractères, texte brut sans HTML, n'invente rien).\n"
+                    f"Titre officiel : {title}\nSynopsis : {raw_desc}"
                 )
                 try:
                     data = await generator._post_json(
                         f"{GEMINI_API_BASE}/{generator._text_model}:generateContent",
-                        {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.5}},
+                        {
+                            "contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
+                        },
                         timeout=20.0,
                     )
-                    fr = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-                    if fr:
-                        pitch = fr[:145]
-                except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError):
+                    raw_json = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+                    parsed = json.loads(raw_json)
+                    if isinstance(parsed, dict):
+                        st = str(parsed.get("short_title") or "").strip()
+                        pf = str(parsed.get("pitch") or "").strip()
+                        if st and len(st) <= 36:
+                            display_title = st
+                        if pf:
+                            pitch = pf[:125]
+                except (AIGenerationError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                     pass
 
             items.append(
                 ExpectedAnime(
                     rank=rank,
-                    title=title,
+                    title=display_title,
                     pitch_fr=pitch,
                     format_label=fmt_label,
                     date_label=date_label,
@@ -452,7 +496,7 @@ class Expected2027Renderer:
             (_SAFE_X + _CONTENT_W - cw, _FOOTER_Y + 1),
             cta,
             cta_font,
-            (*_CORAL_CTA, 248),
+            (*_CTA_RED, 250),
             tracking=2,
             shadow=True,
         )
@@ -683,30 +727,46 @@ class Expected2027Renderer:
         )
         canvas = Image.alpha_composite(canvas, ghost)
 
-        # Auto-sized title anchored cleanly just above fixed _META_Y (1–2 crisp balanced lines)
+        # Locked title slot [_TITLE_SLOT_TOP .. _TITLE_SLOT_BOT] so pill & meta NEVER jump across slides
         draw = ImageDraw.Draw(canvas)
         title_upper = item.title.upper()
-        title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = _load_font(76, "impact", self._fonts_dir)
+        title_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = _load_font(68, "impact", self._fonts_dir)
         title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
-        line_gap = 6
+        # Prefer breaking cleanly right after ':' instead of leaving a 1-word orphan on line 2
+        if len(title_lines) == 2 and ":" in title_upper:
+            left_part, right_part = title_upper.split(":", 1)
+            candidate_pair = [f"{left_part.strip()}:", right_part.strip()]
+            if all(
+                (int(draw.textbbox((0, 0), p, font=title_font)[2]) <= _CONTENT_W)
+                for p in candidate_pair
+                if p
+            ):
+                title_lines = [p for p in candidate_pair if p]
+        line_gap = 8
         if len(title_lines) > 2:
-            for size in (64, 54, 46, 40):
+            for size in (60, 52, 46, 40):
                 title_font = _load_font(size, "impact", self._fonts_dir)
                 title_lines = _wrap_to_pixel_width(draw, title_upper, title_font, _CONTENT_W)
                 if len(title_lines) <= 2:
                     break
-            title_lines = title_lines[:3]
-        title_h = _measure_block_height(draw, title_lines, title_font, line_gap)
-        title_top_y = _META_Y - 22 - title_h
+            title_lines = title_lines[:2]
+        # Measure tight visual ink height so 1-line and 2-line titles sit balanced inside the exact same slot
+        line_heights: list[int] = []
+        for ln in title_lines:
+            bb = draw.textbbox((0, 0), ln, font=title_font)
+            line_heights.append(int(bb[3] - bb[1]))
+        total_title_h = sum(line_heights) + line_gap * max(0, len(title_lines) - 1)
+        slot_h = _TITLE_SLOT_BOT - _TITLE_SLOT_TOP
+        # Anchor slightly lower on 1-line titles so gap above stays visually cohesive with the fixed SORTIE pill
+        title_start_y = _TITLE_SLOT_TOP + (slot_h - total_title_h) // 2 if len(title_lines) >= 2 else _TITLE_SLOT_TOP + int((slot_h - total_title_h) * 0.65)
 
-        # Glowing crimson SORTIE pill right above the gold title
+        # Glowing vivid-red SORTIE pill FIXED at _PILL_Y on every single slide
         date_font = _load_font(23, "semibold", self._fonts_dir)
         date_txt = f"SORTIE  ·  {item.date_label}"
         dw = _measure_tracked_width(draw, date_txt, date_font, tracking=2) + 48
-        pill_y = title_top_y - 68
         canvas = _draw_glowing_pill(
             canvas,
-            (_SAFE_X, pill_y, _SAFE_X + dw, pill_y + 48),
+            (_SAFE_X, _PILL_Y, _SAFE_X + dw, _PILL_Y + 48),
             _CRIMSON_TOP,
             _CRIMSON_BOT,
             radius=24,
@@ -717,7 +777,7 @@ class Expected2027Renderer:
         draw = ImageDraw.Draw(canvas)
         _draw_tracked_text(
             draw,
-            (_SAFE_X + 24, pill_y + 12),
+            (_SAFE_X + 24, _PILL_Y + 12),
             date_txt,
             date_font,
             (255, 255, 255, 255),
@@ -725,14 +785,15 @@ class Expected2027Renderer:
             shadow=False,
         )
 
-        # Warm champagne-gold title lines
-        cur_y = title_top_y
-        for ln in title_lines:
-            bbox = ImageDraw.Draw(canvas).textbbox((_SAFE_X, cur_y), ln, font=title_font)
-            canvas = _draw_gold_text_line(canvas, (_SAFE_X, cur_y), ln, title_font, anchor="la", shadow_offset=4)
-            cur_y = int(bbox[3]) + line_gap
+        # Warm champagne-gold title lines rendered inside the locked slot
+        cur_y = title_start_y
+        for ln, lh in zip(title_lines, line_heights, strict=True):
+            bb0 = ImageDraw.Draw(canvas).textbbox((0, 0), ln, font=title_font)
+            y_draw = cur_y - int(bb0[1])
+            canvas = _draw_gold_text_line(canvas, (_SAFE_X, y_draw), ln, title_font, anchor="la", shadow_offset=4)
+            cur_y += lh + line_gap
 
-        # Meta row (ANIME / FILM • STUDIO • TRAILER DISPO) + dot + fading horizontal line
+        # Meta row (ANIME / FILM • STUDIO • TRAILER DISPO) + dot + fading line in SAME vivid red as SWIPE →
         meta_font = _load_font(19, "semibold", self._fonts_dir)
         meta_parts = [item.format_label]
         if item.studio:
@@ -747,7 +808,7 @@ class Expected2027Renderer:
             (_SAFE_X, _META_Y),
             meta_txt,
             meta_font,
-            (*_CORAL_META, 245),
+            (*_META_RED, 250),
             tracking=2,
             shadow=True,
         )
@@ -757,16 +818,21 @@ class Expected2027Renderer:
             rule_start,
             _SAFE_X + _CONTENT_W,
             _META_Y + 12,
-            _CORAL_META,
-            max_alpha=120,
+            _META_RED,
+            max_alpha=125,
             thickness=2,
             dot=True,
         )
 
-        # Clean editorial body pitch locked at _PITCH_Y
+        # Clean editorial body pitch locked at _PITCH_Y (max 2 balanced lines for uniform card height)
         draw = ImageDraw.Draw(canvas)
         body_font = _load_body_font(31, self._fonts_dir)
-        pitch_lines = _wrap_to_pixel_width(draw, item.pitch_fr, body_font, _CONTENT_W)[:3]
+        all_pitch = _wrap_to_pixel_width(draw, item.pitch_fr, body_font, _CONTENT_W)
+        if len(all_pitch) > 2:
+            second = all_pitch[1].rstrip(".,;: ")
+            pitch_lines = [all_pitch[0], f"{second}…"]
+        else:
+            pitch_lines = all_pitch
         py = _PITCH_Y
         for ln in pitch_lines:
             bbox = draw.textbbox((_SAFE_X, py), ln, font=body_font)
