@@ -122,13 +122,12 @@ def test_voice_callbacks_under_64_bytes() -> None:
 
 
 def test_normalize_french_tts_punctuation_restores_apostrophes_and_months() -> None:
-    raw = "C est l anime d un studio culte,sorti le 02 AVR. 2027 et qu il faut voir  , mais j ai hate"
+    raw = "C est l anime d un studio culte,sorti le 02 AVR. 2027 et qu il faut voir  , ca va etre tres lourd deja"
     out = normalize_french_tts_punctuation(raw)
     assert "C'est l'anime d'un" in out
     assert "02 avril 2027" in out
     assert "qu'il" in out
-    assert "j'ai" in out
+    assert "ça va être très lourd déjà." in out
     assert ", sorti" in out
-    assert out.endswith(".")
     # Curly quotes & spaced apostrophes normalized cleanly
     assert normalize_french_tts_punctuation("L’ anime c ' est top !") == "L'anime c'est top !"

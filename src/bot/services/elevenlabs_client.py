@@ -40,15 +40,42 @@ _MONTH_ABBR_FR: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\bNOV\.", re.IGNORECASE), "novembre"),
     (re.compile(r"\bDÉC\.", re.IGNORECASE), "décembre"),
 )
+# Only 100% unambiguous French words missing accents (safe alongside English anime titles)
+_FR_ACCENT_FIXES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"\bdeja\b"), "déjà"),
+    (re.compile(r"\bDeja\b"), "Déjà"),
+    (re.compile(r"\btres\b"), "très"),
+    (re.compile(r"\bTres\b"), "Très"),
+    (re.compile(r"\bapres\b"), "après"),
+    (re.compile(r"\bApres\b"), "Après"),
+    (re.compile(r"\bmeme\b"), "même"),
+    (re.compile(r"\bMeme\b"), "Même"),
+    (re.compile(r"\betre\b"), "être"),
+    (re.compile(r"\bEtre\b"), "Être"),
+    (re.compile(r"\bepisode\b"), "épisode"),
+    (re.compile(r"\bepisodes\b"), "épisodes"),
+    (re.compile(r"\bEpisode\b"), "Épisode"),
+    (re.compile(r"\bEpisodes\b"), "Épisodes"),
+    (re.compile(r"\bca\b"), "ça"),
+    (re.compile(r"\bCa\b"), "Ça"),
+    (re.compile(r"\ba venir\b"), "à venir"),
+    (re.compile(r"\bA venir\b"), "À venir"),
+    (re.compile(r"\bcree\b"), "créé"),
+    (re.compile(r"\bcreee\b"), "créée"),
+    (re.compile(r"\bevenement\b"), "événement"),
+    (re.compile(r"\bevenements\b"), "événements"),
+)
 
 
 def normalize_french_tts_punctuation(text: str) -> str:
-    """Preserve & restore French apostrophes, spacing, month names, and ending punctuation for TTS."""
+    """Preserve & restore French apostrophes, accents, spacing, month names, and ending punctuation."""
     out = " ".join(_CURLY_APOS_RE.sub("'", text).strip().split())
     if not out:
         return ""
     out = _SPACE_AROUND_APOS_RE.sub(r"\1'", out)
     for pattern, repl in _FR_ELISION_PAIRS:
+        out = pattern.sub(repl, out)
+    for pattern, repl in _FR_ACCENT_FIXES:
         out = pattern.sub(repl, out)
     for pattern, full_month in _MONTH_ABBR_FR:
         out = pattern.sub(full_month, out)
