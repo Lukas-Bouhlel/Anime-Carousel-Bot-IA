@@ -8,6 +8,7 @@ import html
 import io
 import logging
 import re
+import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -34,9 +35,51 @@ from bot.services.slide_renderer import (
 logger = logging.getLogger(__name__)
 
 ANN_RSS_URL: Final[str] = "https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w"
+WIKIPEDIA_API_URL: Final[str] = "https://en.wikipedia.org/w/api.php"
+_WIKI_USER_AGENT: Final[str] = "AnimeCarouselBotIA/1.0 (https://github.com/Lukas-Bouhlel/Anime-Carousel-Bot-IA)"
 _SAFE_TOP: Final[int] = 205
 _SAFE_BOTTOM: Final[int] = 1500
 _CRIMSON_PILL: Final[tuple[int, int, int]] = (196, 30, 42)
+
+_EN_MONTH_MAP: Final[dict[str, int]] = {
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+}
+_JP_ROLE_RE: Final[re.Pattern[str]] = re.compile(
+    r"\bJapanese\b.{0,90}?\b("
+    r"manga\s+(?:artist|author|creator)|mangaka|"
+    r"voice\s+(?:actor|actress)|seiy[uū]|"
+    r"anime\s+director|director|animator|"
+    r"screenwriter|scriptwriter|composer|character\s+designer|"
+    r"illustrator|lyricist|art\s+director"
+    r")\b",
+    re.IGNORECASE,
+)
+_REF_BLOCK_RE: Final[re.Pattern[str]] = re.compile(r"<ref[^>]*>.*?</ref>|<ref[^>]*/>", re.S | re.I)
+_WIKILINK_RE: Final[re.Pattern[str]] = re.compile(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]")
+_ITALIC_WORK_RE: Final[re.Pattern[str]] = re.compile(r"''(?!')(.+?)(?<!')''")
+_DATE_BULLET_RE: Final[re.Pattern[str]] = re.compile(
+    r"^'''(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})\s*:?'''\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_DEATHS_HEADER_DATE_RE: Final[re.Pattern[str]] = re.compile(
+    r"^===\s*(\d{1,2})\s*===$"
+)
+_DEATHS_HEADER_MONTH_RE: Final[re.Pattern[str]] = re.compile(
+    r"^==\s*(January|February|March|April|May|June|July|August|September|October|November|December)\s*==$",
+    re.IGNORECASE,
+)
+_AGE_RE: Final[re.Pattern[str]] = re.compile(r"\bage\s+(\d{2,3})\b|\b,\s*(\d{2,3})\s*,\s*Japanese", re.IGNORECASE)
 
 _DEATH_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(passes away|passed away|dies at|dead at|obituary|mourns|death of)\b",
@@ -433,163 +476,315 @@ def format_french_date(d: date) -> str:
     return f"{d.day} {_FR_MONTHS_LOWER.get(d.month, str(d.month))} {d.year}"
 
 
-_STAFF_PAGE_QUERY: Final[str] = """
-query ($page: Int) {
-  Page(page: $page, perPage: 50) {
-    pageInfo {
-      hasNextPage
-    }
-    staff(sort: [FAVOURITES_DESC]) {
-      name {
-        full
-      }
-      image {
-        large
-      }
-      dateOfBirth {
-        year
-      }
-      dateOfDeath {
-        year
-        month
-        day
-      }
-      staffMedia(sort: [POPULARITY_DESC], perPage: 6) {
-        nodes {
-          title {
-            english
-            romaji
-          }
-          coverImage {
-            large
-            extraLarge
-          }
-        }
-      }
-      characters(sort: [FAVOURITES_DESC], perPage: 8) {
-        nodes {
-          name {
-            full
-          }
-          image {
-            large
-          }
-          media(sort: [POPULARITY_DESC], perPage: 1) {
-            nodes {
-              title {
-                english
-                romaji
-              }
-              coverImage {
-                large
-                extraLarge
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-"""
+def _normalize_person_key(name: str) -> str:
+    """Fold accents, parentheticals and spacing so cross-source names deduplicate reliably."""
+    base = re.sub(r"\([^)]*\)", "", name)
+    folded = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii")
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", folded.lower()).split())
+
+
+def _strip_wikitext(raw: str) -> str:
+    txt = _REF_BLOCK_RE.sub("", raw)
+    txt = _WIKILINK_RE.sub(r"\1", txt)
+    txt = txt.replace("'''", "").replace("''", "")
+    txt = _TAG_RE.sub(" ", html.unescape(txt))
+    return " ".join(txt.split())
+
+
+def _role_to_french(role_en: str) -> str:
+    low = role_en.lower()
+    if "manga" in low or "mangaka" in low:
+        return "Mangaka"
+    if "voice actress" in low:
+        return "Seiyū"
+    if "voice actor" in low or "seiy" in low:
+        return "Seiyū"
+    if "art director" in low:
+        return "Directeur artistique"
+    if "anime director" in low or "director" in low:
+        return "Réalisateur anime"
+    if "animator" in low:
+        return "Animateur"
+    if "character designer" in low:
+        return "Character designer"
+    if "screenwriter" in low or "scriptwriter" in low:
+        return "Scénariste"
+    if "composer" in low:
+        return "Compositeur"
+    if "lyricist" in low:
+        return "Parolier"
+    if "illustrator" in low:
+        return "Illustrateur"
+    return "Artiste anime"
+
+
+def _extract_notable_works(raw_line: str) -> tuple[str, ...]:
+    """Pull up to 2 clean italicized anime/manga titles from a Wikipedia bullet."""
+    # Strip <ref> blocks and bold markers first so paired ''...'' never leak citations or prose.
+    no_refs = _REF_BLOCK_RE.sub("", raw_line).replace("'''", "")
+    works: list[str] = []
+    seen: set[str] = set()
+    for match in _ITALIC_WORK_RE.finditer(no_refs):
+        inner = _WIKILINK_RE.sub(r"\1", match.group(1))
+        title = _TAG_RE.sub(" ", html.unescape(inner)).strip(" ,.;:()[]{}")
+        title = re.sub(
+            r"\s*\([^)]*(?:TV series|film|manga|video game)[^)]*\)\s*$",
+            "",
+            title,
+            flags=re.I,
+        ).strip()
+        if not title or len(title) < 2 or len(title) > 46 or "[[" in title or "]]" in title:
+            continue
+        key = title.lower()
+        if key in seen or key in {"voice of", "dies", "manga", "series"}:
+            continue
+        seen.add(key)
+        works.append(title)
+        if len(works) >= 2:
+            break
+    return tuple(works)
+
+
+def _build_wiki_tribute_entry(
+    raw_content: str,
+    pass_date: date,
+    source_url: str,
+) -> TributeCandidate | None:
+    role_match = _JP_ROLE_RE.search(_strip_wikitext(raw_content))
+    if role_match is None:
+        return None
+    cleaned = _strip_wikitext(raw_content)
+    person_name = cleaned.split(",", 1)[0].strip()[:60]
+    if not person_name or len(person_name.split()) > 5:
+        return None
+    role_fr = _role_to_french(role_match.group(1))
+    works = _extract_notable_works(raw_content)
+    age_match = _AGE_RE.search(cleaned)
+    age_str = (age_match.group(1) or age_match.group(2)) if age_match else None
+
+    if works and age_str:
+        summary = f"{role_fr} ({', '.join(works)}), nous a quittés à {age_str} ans."
+    elif works:
+        summary = f"{role_fr} célèbre pour {', '.join(works)}."
+    elif age_str:
+        summary = f"{role_fr}, nous a quittés à {age_str} ans."
+    else:
+        summary = f"{role_fr} ayant marqué l'animation et le manga."
+
+    return TributeCandidate(
+        person_name=person_name,
+        headline=f"{role_fr} : {person_name}",
+        summary=summary,
+        passing_date=pass_date,
+        source_url=source_url,
+        work_titles=works,
+    )
+
+
+def parse_wikipedia_anime_deaths(
+    wikitext: str,
+    year: int,
+    month: int | None = None,
+) -> list[TributeCandidate]:
+    """Parse Wikipedia's curated `YYYY_in_anime` Deaths section for verified Japanese creators/seiyū."""
+    sec_match = re.search(r"==\s*Deaths\s*==\s*(.*?)(?:\n==[^=]|\Z)", wikitext, re.S | re.I)
+    if sec_match is None:
+        return []
+    section = sec_match.group(1)
+    source_url = f"https://en.wikipedia.org/wiki/{year}_in_anime#Deaths"
+
+    results: list[TributeCandidate] = []
+    current_date: date | None = None
+    for raw_line in section.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("*"):
+            continue
+        is_sub = line.startswith("**")
+        body = line.lstrip("*").strip()
+
+        if not is_sub:
+            if body.lower().startswith("'''date unknown"):
+                current_date = None
+                continue
+            dmatch = _DATE_BULLET_RE.match(body)
+            if dmatch is None:
+                current_date = None
+                continue
+            m_num = _EN_MONTH_MAP[dmatch.group(1).lower()]
+            day_num = int(dmatch.group(2))
+            try:
+                current_date = date(year, m_num, day_num)
+            except ValueError:
+                current_date = None
+                continue
+            entry_text = dmatch.group(3).strip()
+            if not entry_text:
+                continue
+        else:
+            if current_date is None:
+                continue
+            entry_text = body
+
+        if month is not None and current_date.month != month:
+            continue
+        cand = _build_wiki_tribute_entry(entry_text, current_date, source_url)
+        if cand is not None:
+            results.append(cand)
+    return results
+
+
+def parse_wikipedia_general_deaths(
+    wikitext: str,
+    year: int,
+    month: int | None = None,
+) -> list[TributeCandidate]:
+    """Cross-check Wikipedia `Deaths_in_YYYY` for Japanese mangaka/seiyū/anime staff."""
+    source_url = f"https://en.wikipedia.org/wiki/Deaths_in_{year}"
+    results: list[TributeCandidate] = []
+    cur_month: int | None = None
+    cur_day: int | None = None
+
+    for raw_line in wikitext.splitlines():
+        line = raw_line.strip()
+        m_hdr = _DEATHS_HEADER_MONTH_RE.match(line)
+        if m_hdr:
+            cur_month = _EN_MONTH_MAP[m_hdr.group(1).lower()]
+            cur_day = None
+            continue
+        d_hdr = _DEATHS_HEADER_DATE_RE.match(line)
+        if d_hdr:
+            cur_day = int(d_hdr.group(1))
+            continue
+        if not line.startswith("*") or cur_month is None or cur_day is None:
+            continue
+        if month is not None and cur_month != month:
+            continue
+        cleaned_check = _strip_wikitext(line[1:])
+        if not re.search(
+            r"\bJapanese\b.{0,50}?\b(manga\s+artist|mangaka|voice\s+(?:actor|actress)|anime\s+director|animator)\b",
+            cleaned_check,
+            re.I,
+        ):
+            continue
+        try:
+            pass_date = date(year, cur_month, cur_day)
+        except ValueError:
+            continue
+        cand = _build_wiki_tribute_entry(line[1:].strip(), pass_date, source_url)
+        if cand is not None:
+            results.append(cand)
+    return results
+
+
+async def _fetch_wikipedia_wikitext(title: str, client: httpx.AsyncClient) -> str | None:
+    try:
+        resp = await client.get(
+            WIKIPEDIA_API_URL,
+            params={
+                "action": "query",
+                "titles": title,
+                "prop": "revisions",
+                "rvprop": "content",
+                "rvslots": "main",
+                "redirects": "1",
+                "format": "json",
+                "formatversion": "2",
+            },
+            headers={"User-Agent": _WIKI_USER_AGENT},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        pages = (resp.json().get("query") or {}).get("pages") or []
+        if not pages or pages[0].get("missing"):
+            return None
+        content = pages[0]["revisions"][0]["slots"]["main"]["content"]
+        return str(content) if content else None
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.debug("Wikipedia wikitext fetch skipped for %s: %s", title, exc)
+        return None
+
+
+def _merge_tribute_sources(*source_lists: list[TributeCandidate]) -> list[TributeCandidate]:
+    """Deduplicate tribute entries across sources, keeping the first (highest-priority) entry."""
+    merged: dict[str, TributeCandidate] = {}
+    for entries in source_lists:
+        for cand in entries:
+            key = _normalize_person_key(cand.person_name)
+            if not key or key in merged:
+                continue
+            merged[key] = cand
+    result = list(merged.values())
+    result.sort(key=lambda c: c.passing_date, reverse=True)
+    return result
 
 
 async def fetch_period_tributes(
     year: int,
     month: int | None = None,
     *,
-    max_pages: int = 12,
-    limit: int = 10,
+    max_pages: int = 0,
+    limit: int = 30,
+    hydrate_assets: bool = False,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[TributeCandidate]:
-    """Find notable mangaka/seiyū/directors who passed in `year` (and optional `month`)."""
-    async def _fetch_page(client: httpx.AsyncClient, page: int) -> list[dict[str, object]]:
-        try:
-            r = await client.post(
-                ANILIST_GRAPHQL_URL,
-                json={"query": _STAFF_PAGE_QUERY, "variables": {"page": page}},
-                timeout=20.0,
-            )
-            r.raise_for_status()
-            nodes = ((r.json().get("data") or {}).get("Page") or {}).get("staff") or []
-            return [n for n in nodes if isinstance(n, dict)]
-        except (httpx.HTTPError, ValueError) as exc:
-            logger.debug("AniList staff page %s skipped: %s", page, exc)
-            return []
+    """Multi-source verified tributes for `year` (and optional `month`).
+
+    Cross-checks:
+    1. Wikipedia `{year}_in_anime#Deaths` (curated, exact death date + notable works)
+    2. Wikipedia `Deaths_in_{year}` (catches newest breaking deaths not yet moved)
+    3. Anime News Network RSS (catches announcements from the last days)
+    """
+    del max_pages  # Kept only for backwards-compatible signature.
+
+    async def _collect(client: httpx.AsyncClient) -> tuple[list[TributeCandidate], list[TributeCandidate], list[TributeCandidate]]:
+        wiki_anime_task = _fetch_wikipedia_wikitext(f"{year}_in_anime", client)
+        wiki_gen_task = _fetch_wikipedia_wikitext(f"Deaths_in_{year}", client)
+        ann_task = fetch_today_tributes(
+            target_date=date.today(),
+            max_age_days=31 if month is not None else 366,
+            http_client=client,
+        )
+        wiki_anime_txt, wiki_gen_txt, ann_entries = await asyncio.gather(
+            wiki_anime_task, wiki_gen_task, ann_task
+        )
+        anime_list = parse_wikipedia_anime_deaths(wiki_anime_txt, year, month) if wiki_anime_txt else []
+        gen_list = parse_wikipedia_general_deaths(wiki_gen_txt, year, month) if wiki_gen_txt else []
+        ann_filtered = [
+            c for c in ann_entries
+            if c.passing_date.year == year and (month is None or c.passing_date.month == month)
+        ]
+        return anime_list, gen_list, ann_filtered
 
     if http_client is not None:
-        pages = await asyncio.gather(*(_fetch_page(http_client, p) for p in range(1, max_pages + 1)))
+        anime_list, gen_list, ann_filtered = await _collect(http_client)
     else:
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            pages = await asyncio.gather(*(_fetch_page(client, p) for p in range(1, max_pages + 1)))
+            anime_list, gen_list, ann_filtered = await _collect(client)
 
-    matched: list[dict[str, object]] = []
-    seen_names: set[str] = set()
-    for page_nodes in pages:
-        for node in page_nodes:
-            dod = node.get("dateOfDeath")
-            if not isinstance(dod, dict) or dod.get("year") != year:
-                continue
-            if month is not None and dod.get("month") != month:
-                continue
-            name_obj = node.get("name")
-            full_name = str(name_obj.get("full") or "").strip() if isinstance(name_obj, dict) else ""
-            if not full_name or full_name.lower() in seen_names:
-                continue
-            seen_names.add(full_name.lower())
-            matched.append(node)
-            if len(matched) >= limit:
-                break
-        if len(matched) >= limit:
-            break
+    merged = _merge_tribute_sources(anime_list, gen_list, ann_filtered)[:limit]
+    if not hydrate_assets or not merged:
+        return merged
 
-    candidates: list[TributeCandidate] = []
-    async with httpx.AsyncClient(follow_redirects=True) as dl_client:
-        for node in matched:
-            name_obj = node.get("name")
-            full_name = str(name_obj.get("full") or "").strip() if isinstance(name_obj, dict) else ""
-            dob = node.get("dateOfBirth")
-            birth_year = int(dob["year"]) if isinstance(dob, dict) and isinstance(dob.get("year"), int) else None
-            dod = node.get("dateOfDeath")
-            d_year = int(dod["year"]) if isinstance(dod, dict) and isinstance(dod.get("year"), int) else year
-            d_month = int(dod["month"]) if isinstance(dod, dict) and isinstance(dod.get("month"), int) else (month or 1)
-            d_day = int(dod["day"]) if isinstance(dod, dict) and isinstance(dod.get("day"), int) else 1
-            try:
-                pass_date = date(d_year, d_month, d_day)
-            except ValueError:
-                pass_date = date(year, month or 1, 1)
+    sem = asyncio.Semaphore(4)
 
-            img_obj = node.get("image")
-            portrait_url = str(img_obj.get("large") or "").strip() if isinstance(img_obj, dict) else ""
+    async def _hydrate(cand: TributeCandidate) -> TributeCandidate:
+        async with sem:
+            p_bytes, byear, dod, w_imgs, w_titles = await fetch_staff_tribute_assets(cand.person_name)
+        final_date = dod if (dod is not None and dod.year == year) else cand.passing_date
+        merged_titles = cand.work_titles or w_titles
+        return TributeCandidate(
+            person_name=cand.person_name,
+            headline=cand.headline,
+            summary=cand.summary,
+            passing_date=final_date,
+            source_url=cand.source_url,
+            image_bytes=p_bytes or cand.image_bytes,
+            birth_year=byear or cand.birth_year,
+            work_images=w_imgs or cand.work_images,
+            work_titles=merged_titles,
+        )
 
-            work_urls, work_titles = _extract_staff_works_and_urls(node)
-
-            p_task = _download_bytes(dl_client, portrait_url) if portrait_url else asyncio.sleep(0, result=None)
-            w_tasks = [_download_bytes(dl_client, u) for u in work_urls]
-            dl_res = await asyncio.gather(p_task, *w_tasks)
-            p_bytes = dl_res[0] if isinstance(dl_res[0], bytes) else None
-            p_bytes = await _pick_highest_res_portrait(full_name, p_bytes, dl_client)
-            w_bytes = tuple(b for b in dl_res[1:] if isinstance(b, bytes))
-
-            summary = (
-                f"Créateur et artiste derrière {', '.join(work_titles[:2])}, son œuvre restera éternelle."
-                if work_titles
-                else "Une grande figure de l'animation et du manga qui a marqué notre passion."
-            )
-            candidates.append(
-                TributeCandidate(
-                    person_name=full_name,
-                    headline=f"Hommage à {full_name}",
-                    summary=summary,
-                    passing_date=pass_date,
-                    image_bytes=p_bytes,
-                    birth_year=birth_year,
-                    work_images=w_bytes,
-                    work_titles=tuple(work_titles),
-                )
-            )
-    candidates.sort(key=lambda c: c.passing_date, reverse=True)
-    return candidates
+    return list(await asyncio.gather(*(_hydrate(c) for c in merged)))
 
 
 def _make_poster_card(

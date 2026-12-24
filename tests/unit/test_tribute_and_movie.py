@@ -10,7 +10,14 @@ from PIL import Image
 from bot.handlers.studio import build_studio_category_keyboard
 from bot.services.movie_announcement import MovieAnnouncement, MovieSlideRenderer
 from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH
-from bot.services.tribute_service import TributeSlideRenderer, parse_ann_tributes
+from bot.services.tribute_service import (
+    TributeCandidate,
+    TributeSlideRenderer,
+    _merge_tribute_sources,
+    parse_ann_tributes,
+    parse_wikipedia_anime_deaths,
+    parse_wikipedia_general_deaths,
+)
 from bot.ui.keyboards import CALLBACK_MAX_BYTES
 
 
@@ -94,3 +101,51 @@ def test_studio_menu_tribute_and_film_callbacks_under_64_bytes() -> None:
     assert "s:trib" in cbs
     assert "s:film" in cbs
     assert all(len(c.encode("utf-8")) <= CALLBACK_MAX_BYTES for c in cbs)
+
+
+def test_parse_wikipedia_anime_deaths_filters_and_cleans_wikitext() -> None:
+    wikitext = """
+== Deaths ==
+* '''April 14''': [[Kazuo Ebisawa]], Japanese art director (''[[Today's Menu for the Emiya Family]]'', ''[[Demon Slayer: Kimetsu no Yaiba (TV series)|Demon Slayer: Kimetsu no Yaiba]]'').<ref>{{cite web|title=news}}</ref>
+* '''September 30''':
+** [[Peppino Mazzullo]], Italian actor and voice actor (''[[Topo Gigio]]''), dies at age 99.
+** Kenichirō Katsura, Japanese animator and director (''[[Macross 7]]''), dies at age 59.
+* '''October 22''': [[Tetsuya Chiba]], Japanese manga artist (''[[Ashita no Joe]]''), dies from [[myelodysplastic syndrome]] at age 87.<ref>ref</ref>
+* '''Date unknown''': Minoru Nonaka, Japanese manga artist (''[[Armored Trooper Votoms]]'').
+"""
+    entries = parse_wikipedia_anime_deaths(wikitext, year=2026)
+    names = [e.person_name for e in entries]
+    assert names == ["Kazuo Ebisawa", "Kenichirō Katsura", "Tetsuya Chiba"]
+    assert entries[0].work_titles == ("Today's Menu for the Emiya Family", "Demon Slayer: Kimetsu no Yaiba")
+    assert entries[1].passing_date == date(2026, 9, 30)
+    assert entries[2].summary == "Mangaka (Ashita no Joe), nous a quittés à 87 ans."
+    assert "<ref" not in entries[2].summary and "[[" not in entries[2].summary
+
+    oct_only = parse_wikipedia_anime_deaths(wikitext, year=2026, month=10)
+    assert [e.person_name for e in oct_only] == ["Tetsuya Chiba"]
+
+
+def test_parse_wikipedia_general_deaths_and_accent_dedup() -> None:
+    wikitext = """
+== December ==
+=== 11 ===
+*[[Kazuhisa Kondo]], 67, Japanese manga artist (''[[Mobile Suit Gundam]]'').<ref>forbes</ref>
+*[[John Doe]], 70, American actor.
+"""
+    gen = parse_wikipedia_general_deaths(wikitext, year=2026, month=12)
+    assert len(gen) == 1
+    assert gen[0].person_name == "Kazuhisa Kondo"
+    assert gen[0].passing_date == date(2026, 12, 11)
+
+    primary = [
+        TributeCandidate(
+            person_name="Kazuhisa Kondō",
+            headline="Mangaka",
+            summary="Mangaka (Mobile Suit Gundam 0079), nous a quittés à 67 ans.",
+            passing_date=date(2026, 12, 11),
+            source_url="https://en.wikipedia.org/wiki/2026_in_anime#Deaths",
+        )
+    ]
+    merged = _merge_tribute_sources(primary, gen)
+    assert len(merged) == 1
+    assert merged[0].person_name == "Kazuhisa Kondō"

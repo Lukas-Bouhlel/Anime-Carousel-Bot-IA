@@ -329,7 +329,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         people = await fetch_period_tributes(
             today.year,
             today.month if is_month else None,
-            limit=10,
+            limit=30,
+            hydrate_assets=False,
         )
         if not people:
             if is_month:
@@ -347,7 +348,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             else:
                 await _safe_edit(
                     query.edit_message_text,
-                    f"🕊️ Aucun hommage répertorié pour <b>{today.year}</b> sur AniList pour le moment.",
+                    f"🕊️ Aucun hommage répertorié pour <b>{today.year}</b> dans nos sources vérifiées (Wikipedia / Anime News Network / AniList).",
                     build_studio_category_keyboard(),
                 )
             return
@@ -396,7 +397,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not isinstance(people_obj, list) or not isinstance(selected_obj, set):
             await query.answer("Session expirée, relance 🕊️ Hommages.", show_alert=True)
             return
-        chosen = [people_obj[i] for i in sorted(selected_obj) if 0 <= i < len(people_obj)]
+        chosen = [people_obj[i] for i in sorted(selected_obj) if 0 <= i < len(people_obj)][:34]
         if not chosen:
             await query.answer("Sélectionne au moins 1 artiste avant de valider.", show_alert=True)
             return
@@ -409,7 +410,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer(f"Génération de {len(chosen)} hommage(s)...")
         await _safe_edit(
             query.edit_message_text,
-            f"🕊️ Génération en cours ({len(chosen)} hommage(s) {html.escape(period_label)})...",
+            f"🕊️ Récupération des portraits HD & œuvres ({len(chosen)} hommage(s) {html.escape(period_label)})...",
             None,
         )
 
@@ -418,31 +419,65 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         tribute_renderer = TributeSlideRenderer(media_dir=media_dir)
         prev = service.list_slides(category=Category.ACTUS, active_only=False)
 
-        # Include mosaic cover slide when generating 2+ tributes
-        if len(chosen) >= 2:
-            portrait_pool = tuple(c.image_bytes for c in chosen if c.image_bytes is not None)
+        gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
+        img_model = settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image"
+
+        # Lazy-hydrate selected artists (AniList + Wikipedia HD portrait + Real-ESRGAN photo upscale)
+        hydrated: list[tuple[TributeCandidate, bytes | None]] = []
+        for idx, cand in enumerate(chosen, start=1):
+            await _safe_edit(
+                query.edit_message_text,
+                f"🕊️ Préparation <b>{idx}/{len(chosen)}</b> : {html.escape(cand.person_name)} (portrait HD + œuvres)...",
+                None,
+            )
+            p_bytes = cand.image_bytes
+            byear = cand.birth_year
+            pass_date = cand.passing_date
+            w_imgs = cand.work_images
+            w_titles = cand.work_titles
+            if p_bytes is None:
+                ap_bytes, a_byear, a_dod, a_wimgs, a_wtitles = await fetch_staff_tribute_assets(cand.person_name)
+                p_bytes = ap_bytes
+                byear = byear or a_byear
+                if a_dod is not None and a_dod.year == cand.passing_date.year:
+                    pass_date = a_dod
+                w_imgs = w_imgs or a_wimgs
+                w_titles = w_titles or a_wtitles
+            if p_bytes:
+                p_bytes = await restore_portrait_with_ai(
+                    p_bytes,
+                    api_key=gemini_key,
+                    model=img_model,
+                )
+            hydrated_cand = TributeCandidate(
+                person_name=cand.person_name,
+                headline=cand.headline,
+                summary=cand.summary,
+                passing_date=pass_date,
+                source_url=cand.source_url,
+                image_bytes=p_bytes,
+                birth_year=byear,
+                work_images=w_imgs,
+                work_titles=w_titles,
+            )
+            hydrated.append((hydrated_cand, p_bytes))
+
+        # Build mosaic cover slide AFTER hydration so it displays real HD portraits
+        if len(hydrated) >= 2:
+            portrait_pool = tuple(pb for _c, pb in hydrated if pb is not None)
             cover_path = tribute_renderer.render_cover_to_file(
                 period_label=period_label,
-                total_people=len(chosen),
+                total_people=len(hydrated),
                 portrait_images=portrait_pool,
             )
             service.create_slide(
                 category=Category.ACTUS,
                 title=f"En mémoire — Hommages {period_label}",
-                description=f"{len(chosen)} grand(s) artiste(s) honoré(s). Merci pour leur héritage.",
+                description=f"{len(hydrated)} grand(s) artiste(s) honoré(s). Merci pour leur héritage.",
                 media_url=cover_path,
             )
 
-        gemini_key = settings.gemini_api_key if isinstance(settings, Settings) else None
-        img_model = settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image"
-        for cand in chosen:
-            final_portrait = cand.image_bytes
-            if final_portrait:
-                final_portrait = await restore_portrait_with_ai(
-                    final_portrait,
-                    api_key=gemini_key,
-                    model=img_model,
-                )
+        for cand, final_portrait in hydrated:
             png_path = tribute_renderer.render_to_file(
                 person_name=cand.person_name,
                 tribute_message=cand.summary,
@@ -456,15 +491,17 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 title=f"Hommage à {cand.person_name}",
                 description=f"{cand.summary}\n\n† {format_french_date(cand.passing_date)}"[:800],
                 media_url=png_path,
+                action_url=cand.source_url,
+                action_label="Source vérifiée" if cand.source_url else None,
             )
         for old in prev:
             if old.id is not None:
                 service.delete_slide(old.id)
 
-        cover_note = "1 couverture + " if len(chosen) >= 2 else ""
+        cover_note = "1 couverture + " if len(hydrated) >= 2 else ""
         await _safe_edit(
             query.edit_message_text,
-            f"🕯️ <b>Carrousel Hommage prêt</b> : {cover_note}<b>{len(chosen)} slide(s)</b> ({html.escape(period_label)}) !",
+            f"🕯️ <b>Carrousel Hommage prêt</b> : {cover_note}<b>{len(hydrated)} slide(s)</b> ({html.escape(period_label)}) !",
             build_studio_actions_keyboard(Category.ACTUS),
         )
         await send_carousel(update, context, category=Category.ACTUS, start_index=0)
