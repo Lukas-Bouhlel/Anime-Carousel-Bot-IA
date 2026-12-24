@@ -185,7 +185,7 @@ async def handle_extra_studio_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
-            "1/3 Script 4 temps • 2/3 Meilleurs extraits trailer (muets) + Visuels HD + Voix • 3/3 Karaoké & MP4",
+            "1/3 Script 4 temps • 2/3 Couverture + Trailer continu (muet) + Fermeture • 3/3 Voix & Karaoké",
             None,
         )
         try:
@@ -212,22 +212,22 @@ async def handle_extra_studio_callback(
             else ""
         )
         if result.used_trailer_clips:
-            src_note = "Extraits trailer auto (meilleurs moments, muets)"
+            src_note = "Trailer officiel en continu (muet)"
         elif result.used_local_clips:
             src_note = "Clips locaux coupés du son + visuels HD"
         else:
             src_note = "Visuels officiels HD (zoom lent)"
         music_note = f" • ♪ {html.escape(result.music_name)}" if result.music_name else ""
         msg = update.effective_message
+        details_part = "" if result.used_trailer_clips else f"{result.body_shot_count} plans détails • "
         if msg is not None:
             await msg.reply_video(
                 video=result.mp4_path.read_bytes(),
                 caption=(
                     f"⚡ <b>1 Actu en 30s — {html.escape(result.title)}</b>\n"
-                    f"⏱ {result.duration_s:.1f}s • {result.body_shot_count} plans détails • "
+                    f"⏱ {result.duration_s:.1f}s • {details_part}"
                     f"{src_note}{music_note}\n"
-                    "<i>Modèle 4 temps : 0–3s Choc • 3–20s Détails • 20–26s Enjeu • 26–30s « Ton avis ? »\n"
-                    "Astuce droits : pour un trailer, garde des plans courts coupés du son dans assets/clips/.</i>"
+                    "<i>Structure : 0–3s Couverture • Trailer continu (muet) • 26–30s « Ton avis ? »</i>"
                     f"{fb_note}"
                 ),
                 parse_mode=ParseMode.HTML,

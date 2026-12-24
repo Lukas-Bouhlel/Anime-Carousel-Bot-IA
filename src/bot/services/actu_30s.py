@@ -53,7 +53,7 @@ from bot.services.slide_renderer import (
     _wrap_to_pixel_width,
 )
 from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
-from bot.services.trailer_extractor import extract_best_trailer_clips
+from bot.services.trailer_extractor import fetch_full_muted_trailer
 from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
 
 logger = logging.getLogger(__name__)
@@ -151,6 +151,8 @@ class BeatSegment:
     asset_path: Path
     overlay_path: Path
     zoom_in: bool
+    second_overlay_path: Path | None = None
+    second_overlay_at_s: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,9 +583,11 @@ def build_4beat_segments(
     overlay_paths: tuple[Path, Path, Path, Path],
     anime_clips: Sequence[Path] = (),
     bg_clips: Sequence[Path] = (),
+    full_trailer_path: Path | None = None,
 ) -> tuple[list[BeatSegment], int]:
-    """Assemble the exact 4-beat shot sequence (`0–3 / 3–20 / 20–26 / 26–30s`).
+    """Assemble the Actu 30s timeline (`0–3s` cover → continuous trailer → `26–30s` closing).
 
+    Falls back to multi-shot visuals when no continuous trailer is available.
     Returns `(segments, body_shot_count)`.
     """
     if not image_paths:
@@ -593,6 +597,26 @@ def build_4beat_segments(
 
     key_visual = image_paths[0]
     why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
+
+    # Preferred mode: Opening cover -> continuous rolling muted trailer -> closing "TON AVIS ?"
+    if full_trailer_path is not None:
+        return (
+            [
+                BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
+                BeatSegment(
+                    beat=2,
+                    start_s=b1,
+                    duration_s=b2 + b3,
+                    asset_path=full_trailer_path,
+                    overlay_path=ov2,
+                    zoom_in=False,
+                    second_overlay_path=ov3,
+                    second_overlay_at_s=b2,
+                ),
+                BeatSegment(beat=4, start_s=b1 + b2 + b3, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True),
+            ],
+            1,
+        )
 
     # Build a pool of 4–5 distinct trailer/visual shots for Beat 2 (3–20s)
     # When 4+ muted trailer clips exist, dedicate the full 3–20s details window to dynamic trailer shots!
@@ -656,27 +680,37 @@ def _build_actu30_ffmpeg_cmd(
         raise VideoBuildError("No beat segments provided for Actu 30s.")
 
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    # Input order: [seg0_asset, seg0_ov, seg1_asset, seg1_ov, ..., voice, (bgm)]
+    seg_input_indices: list[tuple[int, int, int | None]] = []
+    next_idx = 0
     for seg in segments:
+        a_in = next_idx
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             # Video clips are ALWAYS muted (we never map their audio stream)
             cmd.extend(["-stream_loop", "-1", "-t", f"{seg.duration_s:.3f}", "-i", str(seg.asset_path)])
         else:
             cmd.extend(["-i", str(seg.asset_path)])
+        next_idx += 1
+        ov_in = next_idx
         cmd.extend(["-i", str(seg.overlay_path)])
+        next_idx += 1
+        ov2_in: int | None = None
+        if seg.second_overlay_path is not None:
+            ov2_in = next_idx
+            cmd.extend(["-i", str(seg.second_overlay_path)])
+            next_idx += 1
+        seg_input_indices.append((a_in, ov_in, ov2_in))
 
-    audio_idx = len(segments) * 2
+    audio_idx = next_idx
     cmd.extend(["-i", str(audio_path)])
+    next_idx += 1
     bgm_idx: int | None = None
     if music_path is not None:
-        bgm_idx = audio_idx + 1
+        bgm_idx = next_idx
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
 
     filters: list[str] = []
     concat_labels: list[str] = []
-    for idx, seg in enumerate(segments):
-        a_in = idx * 2
-        ov_in = a_in + 1
+    for idx, (seg, (a_in, ov_in, ov2_in)) in enumerate(zip(segments, seg_input_indices, strict=True)):
         frames = max(1, int(round(seg.duration_s * fps)))
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             base_chain = (
@@ -697,11 +731,21 @@ def _build_actu30_ffmpeg_cmd(
                 f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={fps},"
                 f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[b{idx}]"
             )
-        filters.append(
-            f"{base_chain};"
-            f"[{ov_in}:v]format=rgba[ov{idx}];"
-            f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{idx}]"
-        )
+        if ov2_in is not None:
+            sw = seg.second_overlay_at_s
+            filters.append(
+                f"{base_chain};"
+                f"[{ov_in}:v]format=rgba[ov{idx}];"
+                f"[{ov2_in}:v]format=rgba[ov2_{idx}];"
+                f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1:enable='lt(t,{sw:.3f})'[t{idx}];"
+                f"[t{idx}][ov2_{idx}]overlay=0:0:format=auto:repeatlast=1:enable='gte(t,{sw:.3f})',format=yuv420p[v{idx}]"
+            )
+        else:
+            filters.append(
+                f"{base_chain};"
+                f"[{ov_in}:v]format=rgba[ov{idx}];"
+                f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{idx}]"
+            )
         concat_labels.append(f"[v{idx}]")
 
     n = len(segments)
@@ -772,14 +816,13 @@ async def build_actu_30s_video(
     """Produce a complete 4-beat `1 Actu en 30s` 1080×1920 MP4 with ElevenLabs voice + BGM."""
     script_text = await write_actu30_script(item, generator)
     hd_imgs, anime_clips, bg_clips = await download_actu30_assets(item, clips_dir=clips_dir)
-    trailer_clips: list[Path] = []
-    if not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
-        trailer_clips = await extract_best_trailer_clips(
-            item.trailer_id,
-            trailer_site=item.trailer_site,
-            shot_count=5,
-        )
-    effective_clips = anime_clips or trailer_clips
+    full_trailer: Path | None = None
+    used_yt_trailer = False
+    if len(anime_clips) == 1:
+        full_trailer = anime_clips[0]
+    elif not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
+        full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
+        used_yt_trailer = full_trailer is not None
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
 
     ffmpeg_bin = resolve_ffmpeg_bin()
@@ -815,8 +858,9 @@ async def build_actu_30s_video(
             total_duration_s=duration_s,
             image_paths=img_paths,
             overlay_paths=(ov_paths[0], ov_paths[1], ov_paths[2], ov_paths[3]),
-            anime_clips=effective_clips,
+            anime_clips=anime_clips,
             bg_clips=bg_clips,
+            full_trailer_path=full_trailer,
         )
 
         cmd = _build_actu30_ffmpeg_cmd(
@@ -848,5 +892,5 @@ async def build_actu_30s_video(
         used_local_clips=bool(anime_clips or bg_clips),
         body_shot_count=body_count,
         music_name=chosen_music.name if chosen_music is not None else None,
-        used_trailer_clips=bool(trailer_clips),
+        used_trailer_clips=used_yt_trailer,
     )

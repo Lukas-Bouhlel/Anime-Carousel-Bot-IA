@@ -238,3 +238,35 @@ def test_build_4beat_segments_dedicates_beat2_to_trailer_clips(tmp_path: Path) -
     assert body_count == 5
     beat2_assets = [s.asset_path for s in segments if s.beat == 2]
     assert beat2_assets == clips
+
+
+def test_build_4beat_segments_continuous_trailer_cover_and_outro(tmp_path: Path) -> None:
+    cover = tmp_path / "cover.png"
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    trailer = tmp_path / "full_muted.mp4"
+    trailer.write_bytes(b"mp4")
+    segments, body_count = build_4beat_segments(
+        total_duration_s=30.0,
+        image_paths=[cover],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+    )
+    assert body_count == 1
+    assert len(segments) == 3
+    assert segments[0].beat == 1 and segments[0].duration_s == 3.0 and segments[0].asset_path == cover
+    assert segments[1].beat == 2 and segments[1].duration_s == 23.0 and segments[1].asset_path == trailer
+    assert segments[1].second_overlay_path == ovs[2] and segments[1].second_overlay_at_s == 17.0
+    assert segments[2].beat == 4 and segments[2].duration_s == 4.0 and segments[2].asset_path == cover
+
+    cmd = _build_actu30_ffmpeg_cmd(
+        "ffmpeg",
+        segments,
+        tmp_path / "voice.mp3",
+        tmp_path / "cap.ass",
+        tmp_path / "out.mp4",
+        duration_s=30.0,
+    )
+    joined = " ".join(cmd)
+    assert "enable='lt(t,17.000)'" in joined
+    assert "enable='gte(t,17.000)'" in joined
+    assert "[2:a]" not in joined

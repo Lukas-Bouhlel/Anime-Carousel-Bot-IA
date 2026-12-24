@@ -338,3 +338,120 @@ async def extract_best_trailer_clips(
         shot_count=shot_count,
         shot_duration_s=shot_duration_s,
     )
+
+
+def _download_full_muted_sync(
+    trailer_id: str,
+    cache_dir: Path,
+    *,
+    max_duration_s: float = 90.0,
+) -> Path | None:
+    out_dir = cache_dir / trailer_id
+    dest = out_dir / "full_muted.mp4"
+    if dest.is_file() and dest.stat().st_size > 10_240:
+        return dest
+
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    url = f"https://www.youtube.com/watch?v={trailer_id}"
+    with tempfile.TemporaryDirectory(prefix="tr_full_") as td:
+        tmp_out = Path(td) / "trailer.mp4"
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            "--retries",
+            "2",
+            "--format",
+            "bestvideo[ext=mp4][height<=1080]/best[ext=mp4][height<=1080]/best[height<=720]",
+            "-o",
+            str(tmp_out),
+            url,
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_DOWNLOAD_TIMEOUT_S,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("Full trailer download unavailable for %s: %s", trailer_id, exc)
+            return None
+
+        if proc.returncode != 0 or not tmp_out.is_file():
+            detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            short_msg = detail[-1][:180] if detail else f"exit {proc.returncode}"
+            logger.warning("Full trailer download skipped for %s: %s", trailer_id, short_msg)
+            return None
+
+        duration = _probe_video_duration(tmp_out)
+        # Trim very brief leading studio logo only on longer trailers (> 35s)
+        start_s = 3.5 if duration > 35.0 else 0.0
+        out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            ff = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{start_s:.2f}",
+                    "-t",
+                    f"{max_duration_s:.2f}",
+                    "-i",
+                    str(tmp_out),
+                    "-an",
+                    "-vf",
+                    f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                    f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps=30,setsar=1,format=yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "19",
+                    "-movflags",
+                    "+faststart",
+                    str(dest),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_FFMPEG_TIMEOUT_S * 2,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("Full trailer transcode failed for %s: %s", trailer_id, exc)
+            return None
+
+        if ff.returncode == 0 and dest.is_file() and dest.stat().st_size > 10_240:
+            return dest
+        return None
+
+
+async def fetch_full_muted_trailer(
+    trailer_id: str | None,
+    *,
+    trailer_site: str | None = "youtube",
+    cache_dir: str | Path = DEFAULT_TRAILER_CACHE_DIR,
+    max_duration_s: float = 90.0,
+) -> Path | None:
+    """Download an official YouTube trailer continuously (100% muted, 1080x1920@30fps, cached).
+
+    Returns `None` on any block/error/unsupported host so callers fall back to HD key visuals.
+    """
+    if (trailer_site or "").lower() != "youtube" or not is_valid_youtube_id(trailer_id):
+        return None
+    assert trailer_id is not None
+    return await asyncio.to_thread(
+        _download_full_muted_sync,
+        trailer_id.strip(),
+        Path(cache_dir),
+        max_duration_s=max_duration_s,
+    )
