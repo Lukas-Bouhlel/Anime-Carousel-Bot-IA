@@ -944,8 +944,20 @@ async def build_actu_30s_video(
             text=True,
             check=False,
         )
+        # Rare Windows FFmpeg/x264 crash (e.g. 0xC000001D = 3221225501, 0xC0000005 = 3221225477):
+        # retry once with conservative filter + encoder threading.
+        if proc.returncode in {3221225501, 3221225477}:
+            logger.warning("FFmpeg transient crash (%s); retrying Actu 30s with single-threaded filter.", proc.returncode)
+            retry_cmd = [cmd[0], "-threads", "2", "-filter_threads", "1", "-filter_complex_threads", "1", *cmd[1:]]
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                retry_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "FFmpeg error").strip()[:320]
+            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:320]
             raise VideoBuildError(f"FFmpeg Actu 30s failed ({proc.returncode}): {detail}")
 
     return Actu30VideoResult(

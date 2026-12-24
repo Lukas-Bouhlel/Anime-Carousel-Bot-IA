@@ -94,21 +94,31 @@ class TikTokClient:
                 "total_chunk_count": 1,
             }
         }
-        if self._external_client is not None:
-            response = await self._external_client.post(
-                TIKTOK_INBOX_INIT_URL,
-                headers=self._auth_headers(),
-                json=body,
-                timeout=30.0,
-            )
-        else:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
+        async def _post_init() -> httpx.Response:
+            if self._external_client is not None:
+                return await self._external_client.post(
                     TIKTOK_INBOX_INIT_URL,
                     headers=self._auth_headers(),
                     json=body,
                     timeout=30.0,
                 )
+            async with httpx.AsyncClient() as client:
+                return await client.post(
+                    TIKTOK_INBOX_INIT_URL,
+                    headers=self._auth_headers(),
+                    json=body,
+                    timeout=30.0,
+                )
+
+        response = await _post_init()
+        if (
+            response.status_code == 401
+            and self._client_key
+            and self._client_secret
+            and self._refresh_token
+        ):
+            await self.refresh_access_token()
+            response = await _post_init()
 
         try:
             response.raise_for_status()

@@ -115,3 +115,31 @@ async def test_upload_photo_carousel_draft_sends_pull_from_url() -> None:
     assert sent["media_type"] == "PHOTO"
     assert sent["post_mode"] == "MEDIA_UPLOAD"
     assert sent["source_info"]["photo_images"] == urls
+
+
+async def test_init_inbox_video_upload_refreshes_on_401() -> None:
+    req_init = httpx.Request("POST", "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/")
+    req_tok = httpx.Request("POST", "https://open.tiktokapis.com/v2/oauth/token/")
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.side_effect = [
+        httpx.Response(401, json={"error": {"code": "access_token_invalid"}}, request=req_init),
+        httpx.Response(200, json={"access_token": "fresh_tok", "refresh_token": "fresh_rt"}, request=req_tok),
+        httpx.Response(
+            200,
+            json={
+                "data": {"publish_id": "v_pub_retry", "upload_url": "https://upload.example/1"},
+                "error": {"code": "ok"},
+            },
+            request=req_init,
+        ),
+    ]
+    client = TikTokClient(
+        access_token="expired",
+        client_key="ck",
+        client_secret="cs",
+        refresh_token="rt",
+        http_client=mock_http,
+    )
+    res = await client.init_inbox_video_upload(2048)
+    assert res.publish_id == "v_pub_retry"
+    assert mock_http.post.await_count == 3
