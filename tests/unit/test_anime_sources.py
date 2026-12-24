@@ -18,6 +18,7 @@ from bot.services.anime_sources import (
     AnimeSourceError,
     RawAnimeItem,
     fetch_raw_items,
+    score_funny_pil_image,
     score_image_quality,
     score_pil_image,
 )
@@ -150,6 +151,17 @@ def test_score_pil_image_penalizes_white_background_logo() -> None:
         for y in range(0, 700):
             vibrant.putpixel((x, y), (220, 70, 50))
     assert score_pil_image(vibrant) > score_pil_image(white_card) + 50.0
+
+
+def test_score_funny_pil_image_prefers_single_frame_over_meme_strip() -> None:
+    single = Image.new("RGB", (1280, 960), (40, 80, 140))
+    meme_strip = Image.new("RGB", (900, 1650), (40, 80, 140))
+    for img in (single, meme_strip):
+        for x in range(0, img.width // 2):
+            for y in range(0, img.height // 2):
+                img.putpixel((x, y), (220, 90, 50))
+    assert score_funny_pil_image(single) > score_funny_pil_image(meme_strip)
+    assert score_funny_pil_image(Image.new("RGB", (200, 200), (80, 80, 80))) < 0
 
 
 async def test_select_best_image_picks_latest_arc_hd_portrait() -> None:

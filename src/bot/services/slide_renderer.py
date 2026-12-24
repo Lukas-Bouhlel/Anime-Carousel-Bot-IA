@@ -127,11 +127,13 @@ def _build_full_bleed_poster(
                 rgb = raw.convert("RGB")
                 # Cover-fit upper hero region at full width (keeps character faces centered & sharp)
                 hero_h = art_bottom_y + 120
+                # Keep wide/square funny reaction faces centered cleanly, tall portraits near top
+                center_y = 0.34 if rgb.width >= rgb.height else 0.20
                 hero = ImageOps.fit(
                     rgb,
                     (SLIDE_WIDTH, hero_h),
                     method=Image.Resampling.LANCZOS,
-                    centering=(0.5, 0.20),
+                    centering=(0.5, center_y),
                 )
                 hero = ImageEnhance.Color(hero).enhance(1.13)
                 hero = ImageEnhance.Contrast(hero).enhance(1.07)
@@ -290,12 +292,13 @@ class SlideRenderer:
         accent = _ACCENT_COLORS[data.category]
         kicker_text, headline_text = _extract_display_headline(data.title, data.category)
 
-        # Load poster-grade typography hierarchy
-        kicker_font = _load_font(23, "semibold", self._fonts_dir)
+        # Load poster-grade typography hierarchy (bigger punchy copy for short Anecdotes)
+        is_anecdote = data.category is Category.ANECDOTE
+        kicker_font = _load_font(24 if is_anecdote else 23, "semibold", self._fonts_dir)
         pill_font = _load_font(22, "display", self._fonts_dir)
         ghost_font = _load_font(260, "display", self._fonts_dir)
-        headline_font = _load_font(76, "impact", self._fonts_dir)
-        body_font = _load_font(33, "body", self._fonts_dir)
+        headline_font = _load_font(88 if is_anecdote else 76, "impact", self._fonts_dir)
+        body_font = _load_font(46 if is_anecdote else 33, "semibold" if is_anecdote else "body", self._fonts_dir)
         chip_idx_font = _load_font(18, "semibold", self._fonts_dir)
         chip_text_font = _load_font(25, "semibold", self._fonts_dir)
         wm_font = _load_font(24, "semibold", self._fonts_dir)
@@ -306,18 +309,18 @@ class SlideRenderer:
         # Adapt headline font size so short titles hit hard & long ones fit on <= 2 crisp lines
         headline_lines = _wrap_to_pixel_width(probe_draw, headline_text, headline_font, _CONTENT_W)
         if len(headline_lines) > 1:
-            headline_font = _load_font(66, "impact", self._fonts_dir)
+            headline_font = _load_font(76 if is_anecdote else 66, "impact", self._fonts_dir)
             headline_lines = _wrap_to_pixel_width(probe_draw, headline_text, headline_font, _CONTENT_W)
         if len(headline_lines) > 2:
-            headline_font = _load_font(54, "impact", self._fonts_dir)
+            headline_font = _load_font(62 if is_anecdote else 54, "impact", self._fonts_dir)
             headline_lines = _wrap_to_pixel_width(probe_draw, headline_text, headline_font, _CONTENT_W)[:2]
 
-        body_x = _SAFE_LEFT + 26
-        body_max_w = _CONTENT_W - 26
+        body_x = _SAFE_LEFT + 28
+        body_max_w = _CONTENT_W - 28
         desc_lines = _wrap_to_pixel_width(probe_draw, data.description.strip(), body_font, body_max_w)
 
-        # 2-column editorial takeaway strip (no clunky boxes!)
-        points = [p.strip() for p in data.key_points[:2] if p.strip()]
+        # No bullet points on Anecdotes -> bigger text, cleaner poster & faster TikTok reading
+        points = [] if is_anecdote else [p.strip() for p in data.key_points[:2] if p.strip()]
         col_gap = 36
         col_w = (_CONTENT_W - col_gap) // 2 if len(points) == 2 else _CONTENT_W
         wrapped_points = [
@@ -327,8 +330,9 @@ class SlideRenderer:
 
         # Measure bottom-anchored editorial stack inside TikTok safe zone
         kicker_h = 34
+        body_line_gap = 14 if is_anecdote else 11
         headline_h = _measure_block_height(probe_draw, headline_lines, headline_font, 8)
-        desc_h = _measure_block_height(probe_draw, desc_lines, body_font, 11)
+        desc_h = _measure_block_height(probe_draw, desc_lines, body_font, body_line_gap)
         pts_max_h = max(
             (_measure_block_height(probe_draw, wp, chip_text_font, 7) + 28 for wp in wrapped_points),
             default=0,
@@ -430,10 +434,10 @@ class SlideRenderer:
             dy = y
             for line in desc_lines:
                 bbox = draw.textbbox((body_x, dy), line, font=body_font)
-                draw.text((body_x + 2, dy + 2), line, font=body_font, fill=(0, 0, 0, 170))
-                draw.text((body_x, dy), line, font=body_font, fill=(244, 246, 250, 255))
-                dy = int(bbox[3]) + 11
-            rail_bottom = dy - 11
+                draw.text((body_x + 3, dy + 3), line, font=body_font, fill=(0, 0, 0, 195))
+                draw.text((body_x, dy), line, font=body_font, fill=(255, 255, 255, 255) if is_anecdote else (244, 246, 250, 255))
+                dy = int(bbox[3]) + body_line_gap
+            rail_bottom = dy - body_line_gap
             draw.rounded_rectangle(
                 [_SAFE_LEFT, rail_top, _SAFE_LEFT + 5, rail_bottom],
                 radius=3,

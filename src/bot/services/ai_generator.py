@@ -243,15 +243,15 @@ class GeminiCarouselGenerator:
         """Send raw image + raw text to Gemini multimodal for enrichment."""
         if category is Category.ANECDOTE:
             editorial_rules = (
-                "Format spécial : « LE SAVAIS-TU DANS... ? » sur un anime ULTRA CONNU.\n"
-                "INTERDIT : les faits basiques ou clichés que tous les fans connaissent déjà.\n"
-                "OBLIGATOIRE : une anecdote VRAIE, vérifiée et MÉCONNUE (détail caché dans l'animation, "
-                "scène censurée/modifiée, fin alternative abandonnée, secret de coulisses du mangaka/studio, "
-                "inspiration réelle surprenante, record insolite de doublage).\n"
-                '- "title" : « Le savais-tu dans <anime> ? » (ULTRA COURT, max 50 caractères)\n'
-                '- "description" : raconte le secret en 2 phrases courtes et percutantes (max 190 caractères, français naturel, sans HTML, n\'invente rien)\n'
-                '- "key_points" : EXACTEMENT 2 faits choc ultra courts (max 42 caractères chacun, sans puce)\n'
-                '- "image_prompt" : prompt en anglais pour adapter/sublimer cette image en 9:16 sans texte\n'
+                "Format spécial : « ANECDOTE DRÔLE & ULTRA COURTE » sur un anime/manga ULTRA CONNU.\n"
+                "INTERDIT : les faits sérieux, tristes, scolaires ou déjà connus de tous.\n"
+                "OBLIGATOIRE : une anecdote VRAIE, vérifiée et HILARANTE / WTF / absurde "
+                "(gaffe ou délire de doublage, flemme/humour du mangaka, détail comique caché, "
+                "censure ridicule, inspiration complètement folle, record insolite). N'invente RIEN.\n"
+                '- "title" : « Le savais-tu dans <anime> ? » (ULTRA COURT, max 46 caractères)\n'
+                '- "description" : UNE seule phrase ultra courte, drôle et percutante (max 115 caractères, texte brut sans HTML)\n'
+                '- "key_points" : [] (OBLIGATOIRE : liste vide, aucun bullet point !)\n'
+                '- "image_prompt" : prompt en anglais pour une scène drôle de cet anime sans texte\n'
             )
         else:
             editorial_rules = (
@@ -301,11 +301,14 @@ class GeminiCarouselGenerator:
         title = str(parsed.get("title", item.title)).strip()[:120] or item.title
         description = str(parsed.get("description", item.raw_description)).strip()[:800]
         raw_points = parsed.get("key_points")
-        key_points: tuple[str, ...] = (
-            tuple(str(p).strip()[:80] for p in raw_points if str(p).strip())[:3]
-            if isinstance(raw_points, list)
-            else ()
-        )
+        if category is Category.ANECDOTE:
+            key_points: tuple[str, ...] = ()
+        else:
+            key_points = (
+                tuple(str(p).strip()[:80] for p in raw_points if str(p).strip())[:3]
+                if isinstance(raw_points, list)
+                else ()
+            )
         image_prompt = (
             str(parsed.get("image_prompt", "")).strip()
             or f"Enhanced vertical 9:16 anime visual based on {item.title}, vibrant lighting, no text"

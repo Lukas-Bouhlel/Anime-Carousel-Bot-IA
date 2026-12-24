@@ -333,15 +333,95 @@ _TRUSTED_ANIME_DOMAINS: Final[tuple[str, ...]] = (
 )
 
 
+_FUNNY_ANIME_DOMAINS: Final[tuple[str, ...]] = (
+    *_TRUSTED_ANIME_DOMAINS,
+    "srcdn.com",
+    "oricon-group.com",
+    "i.pinimg.com",
+)
+
+
 def _is_trusted_anime_image(url: str) -> bool:
     lowered = url.lower()
     return any(domain in lowered for domain in _TRUSTED_ANIME_DOMAINS)
 
 
+def score_funny_pil_image(img: Image.Image) -> float:
+    """Score a funny anime reaction/screenshot (accepts 16:9, square & vertical cleanly)."""
+    w, h = img.size
+    if w < 420 or h < 320:
+        return -90.0
+    pixels = float(w * h)
+    res_score = min(pixels / 1_000_000.0, 2.0) * 40.0
+    ratio = w / h
+    # Strongly prefer clean single-frame reaction shots (square/4:3/16:9) over tall 2-panel meme strips
+    if 0.85 <= ratio <= 1.95:
+        aspect_score = 45.0
+    elif 0.50 <= ratio <= 2.15:
+        aspect_score = 18.0
+    else:
+        aspect_score = -30.0
+
+    thumb = img.convert("RGB")
+    thumb.thumbnail((96, 96))
+    raw_bytes = thumb.tobytes()
+    total_pixels = max(1, len(raw_bytes) // 3)
+    near_white = sum(
+        1 for i in range(0, len(raw_bytes), 3)
+        if raw_bytes[i] > 235 and raw_bytes[i + 1] > 235 and raw_bytes[i + 2] > 235
+    )
+    white_ratio = near_white / total_pixels
+    stat = ImageStat.Stat(thumb.convert("L"))
+    stddev = float(stat.stddev[0]) if stat.stddev else 0.0
+    white_penalty = 85.0 if white_ratio > 0.42 else (25.0 if white_ratio > 0.28 else 0.0)
+    flat_penalty = 40.0 if stddev < 28.0 else 0.0
+    return res_score + aspect_score - white_penalty - flat_penalty
+
+
+def search_funny_anime_urls(title: str, max_results: int = 8) -> list[str]:
+    """Search DuckDuckGo for verified funny reaction/scene screenshots of a specific anime."""
+    try:
+        from ddgs import DDGS  # type: ignore[import-not-found]
+    except ImportError:
+        logger.debug("ddgs is not installed; skipping funny anime screenshot search.")
+        return []
+
+    query = f"{title} funny face anime screenshot -subtitles -meme"
+    try:
+        results = list(DDGS().images(query, max_results=max_results))
+    except Exception as exc:
+        logger.warning("Funny anime image search failed for %r: %s", title, exc)
+        return []
+
+    key_tokens = [tok for tok in _franchise_key(title).split() if len(tok) >= 3]
+    urls: list[str] = []
+    for entry in results:
+        if not isinstance(entry, dict):
+            continue
+        raw_url = str(entry.get("image") or "").strip()
+        if not raw_url.startswith(("http://", "https://")):
+            continue
+        low_url = raw_url.lower()
+        if not any(domain in low_url for domain in _FUNNY_ANIME_DOMAINS):
+            continue
+        # Reject unrelated wallpapers/cars by requiring all distinctive anime title tokens in metadata
+        meta = f"{entry.get('title') or ''} {low_url}".lower()
+        if key_tokens and not all(tok in meta for tok in key_tokens):
+            continue
+        raw_w = entry.get("width")
+        raw_h = entry.get("height")
+        if isinstance(raw_w, int) and raw_w > 0 and raw_w < 420:
+            continue
+        if isinstance(raw_h, int) and raw_h > 0 and raw_h < 320:
+            continue
+        urls.append(raw_url)
+    return urls
+
+
 def search_key_visual_urls(query: str, max_results: int = 6) -> list[str]:
     """Search the web for official anime key visual image URLs via DuckDuckGo (ddgs)."""
     try:
-        from ddgs import DDGS  # type: ignore[import-not-found]
+        from ddgs import DDGS
     except ImportError:
         logger.debug("ddgs is not installed; skipping web key visual search.")
         return []
@@ -444,10 +524,12 @@ class AniListClient:
         *,
         http_client: httpx.AsyncClient | None = None,
         key_visual_search: Callable[[str, int], list[str]] | None = None,
+        funny_image_search: Callable[[str, int], list[str]] | None = None,
         enable_kitsu_hd: bool | None = None,
     ) -> None:
         self._external_client = http_client
         self._key_visual_search = key_visual_search or search_key_visual_urls
+        self._funny_image_search = funny_image_search or search_funny_anime_urls
         # Enabled automatically in production; off by default when mock http_client is injected.
         self._enable_kitsu_hd = (http_client is None) if enable_kitsu_hd is None else enable_kitsu_hd
 
@@ -554,13 +636,26 @@ class AniListClient:
                     best_result = (raw_bytes, mime_type)
 
         if prefer_aesthetic_art:
-            # Anecdotes: ALWAYS trust authentic AniList HD artwork & main character portraits first
-            # (guarantees we never grab an unrelated web image like a car wallpaper).
-            await _probe(list(_dedupe_urls(base_urls)[:MAX_CANDIDATES_TO_PROBE]))
-            if use_key_visual_search and (best_result is None or best_score < 20.0):
-                query = build_aesthetic_art_query(item)
-                searched = await asyncio.to_thread(self._key_visual_search, query, 6)
-                await _probe(list(_dedupe_urls(searched)[:4]))
+            # Anecdotes: prioritize verified funny reaction/scene screenshots of THIS anime first,
+            # falling back cleanly to authentic AniList/Kitsu HD artwork if none pass validation.
+            if use_key_visual_search and self._external_client is None:
+                funny_urls = await asyncio.to_thread(self._funny_image_search, item.title, 8)
+                for url in list(_dedupe_urls(funny_urls)[:MAX_CANDIDATES_TO_PROBE]):
+                    try:
+                        raw_bytes, mime_type = await self.download_image(url)
+                    except AnimeSourceError as exc:
+                        last_error = exc
+                        continue
+                    try:
+                        with Image.open(io.BytesIO(raw_bytes)) as img:
+                            f_score = score_funny_pil_image(img)
+                    except OSError:
+                        continue
+                    if f_score >= 25.0 and (best_result is None or f_score > best_score):
+                        best_score = f_score
+                        best_result = (raw_bytes, mime_type)
+            if best_result is None:
+                await _probe(list(_dedupe_urls(base_urls)[:MAX_CANDIDATES_TO_PROBE]))
         elif is_long_running and use_key_visual_search:
             # Long-running shows (e.g. One Piece 1999): fetch latest arc key visual first
             query = build_key_visual_query(item)
