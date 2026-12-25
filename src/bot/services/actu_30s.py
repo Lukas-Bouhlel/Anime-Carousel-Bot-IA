@@ -218,13 +218,185 @@ def compute_beat_durations(total_duration_s: float) -> tuple[float, float, float
     return (b1, b2, b3, b4)
 
 
-async def fetch_hot_announcements(
+_SEARCH_ANNOUNCEMENTS_QUERY: Final[str] = """
+query ($search: String, $perPage: Int) {
+  Page(page: 1, perPage: $perPage) {
+    media(
+      type: ANIME
+      isAdult: false
+      search: $search
+      format_in: [TV, MOVIE, ONA]
+      sort: [STATUS_DESC, START_DATE_DESC, POPULARITY_DESC]
+    ) {
+      title { english romaji }
+      status
+      format
+      season
+      seasonYear
+      startDate { year month day }
+      description(asHtml: false)
+      siteUrl
+      studios(isMain: true) { nodes { name } }
+      trailer { id site }
+      coverImage { extraLarge large }
+      bannerImage
+      characters(sort: [ROLE, FAVOURITES_DESC], perPage: 4) {
+        edges {
+          node { image { large } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _parse_entry_to_candidate(entry: dict[str, Any]) -> Actu30Candidate | None:
+    titles = entry.get("title") or {}
+    if not isinstance(titles, dict):
+        return None
+    title = str(titles.get("english") or titles.get("romaji") or "").strip()
+    if not title:
+        return None
+    cover = entry.get("coverImage") or {}
+    if not isinstance(cover, dict):
+        return None
+    cover_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
+    if not cover_url.startswith("https://"):
+        return None
+
+    sd = entry.get("startDate") or {}
+    season = entry.get("season")
+    sy = entry.get("seasonYear")
+    season_year = sy if isinstance(sy, int) else None
+    date_label, is_official = _format_release_label(
+        sd if isinstance(sd, dict) else {},
+        str(season) if isinstance(season, str) else None,
+        season_year,
+    )
+    fmt_raw = str(entry.get("format") or "TV").upper()
+    fmt_label = "FILM" if fmt_raw == "MOVIE" else ("ANIME" if fmt_raw in {"TV", "ONA"} else fmt_raw)
+    studios_obj = entry.get("studios")
+    studio_nodes = studios_obj.get("nodes") if isinstance(studios_obj, dict) else []
+    studio = (
+        str(studio_nodes[0]["name"]).strip()
+        if isinstance(studio_nodes, list) and studio_nodes and isinstance(studio_nodes[0], dict) and studio_nodes[0].get("name")
+        else None
+    )
+    trailer = entry.get("trailer")
+    trailer_id = (
+        str(trailer.get("id")).strip()
+        if isinstance(trailer, dict) and trailer.get("id")
+        else None
+    )
+    trailer_site = (
+        str(trailer.get("site")).strip().lower()
+        if isinstance(trailer, dict) and trailer.get("site")
+        else None
+    )
+    banner_raw = entry.get("bannerImage")
+    banner_url = str(banner_raw).strip() if isinstance(banner_raw, str) and banner_raw.startswith("https://") else None
+
+    char_urls: list[str] = []
+    chars_obj = entry.get("characters")
+    edges = chars_obj.get("edges") if isinstance(chars_obj, dict) else []
+    if isinstance(edges, list):
+        for edge in edges:
+            node = edge.get("node") if isinstance(edge, dict) else None
+            img = node.get("image") if isinstance(node, dict) else None
+            u = img.get("large") if isinstance(img, dict) else None
+            if isinstance(u, str) and u.startswith("https://") and "/default." not in u.lower():
+                char_urls.append(u)
+
+    return Actu30Candidate(
+        title=title,
+        format_label=fmt_label,
+        date_label=date_label,
+        is_official=is_official,
+        studio=studio,
+        has_trailer=bool(trailer_id),
+        description=_clean_short(entry.get("description"), max_len=420),
+        source_url=str(entry.get("siteUrl")).strip() if entry.get("siteUrl") else None,
+        cover_url=cover_url,
+        banner_url=banner_url,
+        character_urls=tuple(char_urls[:4]),
+        season_year=season_year,
+        trailer_id=trailer_id,
+        trailer_site=trailer_site,
+    )
+
+
+async def _run_search_query(search_term: str, per_page: int, http_client: httpx.AsyncClient | None) -> list[dict[str, Any]]:
+    body = {"query": _SEARCH_ANNOUNCEMENTS_QUERY, "variables": {"search": search_term, "perPage": per_page}}
+    if http_client is not None:
+        resp = await http_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
+    else:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            resp = await client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
+    resp.raise_for_status()
+    nodes = ((resp.json().get("data") or {}).get("Page") or {}).get("media") or []
+    return [n for n in nodes if isinstance(n, dict)]
+
+
+async def search_announcements(
+    query_text: str,
     *,
-    limit: int = 6,
+    limit: int = 8,
+    generator: GeminiCarouselGenerator | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[Actu30Candidate]:
-    """Fetch top deduplicated trending upcoming/airing anime announcements from AniList."""
-    body = {"query": _HOT_ANNOUNCEMENTS_QUERY, "variables": {"perPage": 25}}
+    """Search AniList for an anime announcement (French, English, or Romaji title)."""
+    cleaned = " ".join(query_text.strip().split())
+    if not cleaned:
+        return []
+    try:
+        nodes = await _run_search_query(cleaned, 15, http_client)
+        # If French title yields no AniList match, ask Gemini for the English/Romaji title once
+        if not nodes and generator is not None:
+            url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+            prompt = (
+                "Donne UNIQUEMENT le titre anglais ou romaji officiel sur AniList pour cet anime "
+                f"(aucun texte autour, aucune explication) : {cleaned}"
+            )
+            try:
+                data = await generator._post_json(
+                    url,
+                    {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}},
+                    timeout=12.0,
+                )
+                alt = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip().strip("\"'")
+                if alt and alt.lower() != cleaned.lower():
+                    nodes = await _run_search_query(alt, 15, http_client)
+            except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError):
+                pass
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("AniList announcement search failed for %r: %s", cleaned, exc)
+        return []
+
+    # Prioritize upcoming announcements (NOT_YET_RELEASED) over older seasons
+    status_order = {"NOT_YET_RELEASED": 0, "RELEASING": 1, "FINISHED": 2}
+    nodes.sort(key=lambda e: status_order.get(str(e.get("status") or ""), 3))
+
+    items: list[Actu30Candidate] = []
+    seen_titles: set[str] = set()
+    for entry in nodes:
+        cand = _parse_entry_to_candidate(entry)
+        if cand is None or cand.title.lower() in seen_titles:
+            continue
+        seen_titles.add(cand.title.lower())
+        items.append(cand)
+        if len(items) >= limit:
+            break
+    return items
+
+
+async def fetch_hot_announcements(
+    *,
+    limit: int = 18,
+    http_client: httpx.AsyncClient | None = None,
+) -> list[Actu30Candidate]:
+    """Fetch top deduplicated trending upcoming anime announcements from AniList."""
+    body = {"query": _HOT_ANNOUNCEMENTS_QUERY, "variables": {"perPage": max(25, limit + 10)}}
     try:
         if http_client is not None:
             resp = await http_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
@@ -242,83 +414,14 @@ async def fetch_hot_announcements(
     for entry in nodes:
         if not isinstance(entry, dict):
             continue
-        titles = entry.get("title") or {}
-        if not isinstance(titles, dict):
+        cand = _parse_entry_to_candidate(entry)
+        if cand is None:
             continue
-        title = str(titles.get("english") or titles.get("romaji") or "").strip()
-        fkey = _franchise_key(title) or title.lower()
-        if not title or fkey in seen:
-            continue
-        cover = entry.get("coverImage") or {}
-        if not isinstance(cover, dict):
-            continue
-        cover_url = str(cover.get("extraLarge") or cover.get("large") or "").strip()
-        if not cover_url.startswith("https://"):
+        fkey = _franchise_key(cand.title) or cand.title.lower()
+        if fkey in seen:
             continue
         seen.add(fkey)
-
-        sd = entry.get("startDate") or {}
-        season = entry.get("season")
-        sy = entry.get("seasonYear")
-        season_year = sy if isinstance(sy, int) else None
-        date_label, is_official = _format_release_label(
-            sd if isinstance(sd, dict) else {},
-            str(season) if isinstance(season, str) else None,
-            season_year,
-        )
-        fmt_raw = str(entry.get("format") or "TV").upper()
-        fmt_label = "FILM" if fmt_raw == "MOVIE" else ("SÉRIE TV" if fmt_raw == "TV" else fmt_raw)
-        studios_obj = entry.get("studios")
-        studio_nodes = studios_obj.get("nodes") if isinstance(studios_obj, dict) else []
-        studio = (
-            str(studio_nodes[0]["name"]).strip()
-            if isinstance(studio_nodes, list) and studio_nodes and isinstance(studio_nodes[0], dict) and studio_nodes[0].get("name")
-            else None
-        )
-        trailer = entry.get("trailer")
-        trailer_id = (
-            str(trailer.get("id")).strip()
-            if isinstance(trailer, dict) and trailer.get("id")
-            else None
-        )
-        trailer_site = (
-            str(trailer.get("site")).strip().lower()
-            if isinstance(trailer, dict) and trailer.get("site")
-            else None
-        )
-        has_trailer = bool(trailer_id)
-        banner_raw = entry.get("bannerImage")
-        banner_url = str(banner_raw).strip() if isinstance(banner_raw, str) and banner_raw.startswith("https://") else None
-
-        char_urls: list[str] = []
-        chars_obj = entry.get("characters")
-        edges = chars_obj.get("edges") if isinstance(chars_obj, dict) else []
-        if isinstance(edges, list):
-            for edge in edges:
-                node = edge.get("node") if isinstance(edge, dict) else None
-                img = node.get("image") if isinstance(node, dict) else None
-                u = img.get("large") if isinstance(img, dict) else None
-                if isinstance(u, str) and u.startswith("https://") and "/default." not in u.lower():
-                    char_urls.append(u)
-
-        items.append(
-            Actu30Candidate(
-                title=title,
-                format_label=fmt_label,
-                date_label=date_label,
-                is_official=is_official,
-                studio=studio,
-                has_trailer=has_trailer,
-                description=_clean_short(entry.get("description"), max_len=420),
-                source_url=str(entry.get("siteUrl")).strip() if entry.get("siteUrl") else None,
-                cover_url=cover_url,
-                banner_url=banner_url,
-                character_urls=tuple(char_urls[:4]),
-                season_year=season_year,
-                trailer_id=trailer_id,
-                trailer_site=trailer_site,
-            )
-        )
+        items.append(cand)
         if len(items) >= limit:
             break
     return items

@@ -8,7 +8,7 @@ import os
 import signal
 from pathlib import Path
 
-from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, CommandHandler
+from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from bot.config.settings import Settings, load_settings
 from bot.handlers.admin import (
@@ -36,7 +36,7 @@ from bot.handlers.studio import (
     studio_callback,
     studio_command,
 )
-from bot.handlers.studio_formats import ELEVENLABS_CLIENT_KEY
+from bot.handlers.studio_formats import ELEVENLABS_CLIENT_KEY, handle_actu30_search_text
 from bot.jobs.scheduler import register_jobs
 from bot.repositories.sqlite_repo import SQLiteRepository
 from bot.services.ai_generator import GeminiCarouselGenerator
@@ -170,6 +170,8 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
     # Inline keyboard callbacks (studio prefix first)
     application.add_handler(CallbackQueryHandler(studio_callback, pattern=r"^s:"))
     application.add_handler(CallbackQueryHandler(carousel_callback))
+    # Admin text search reply for '🔍 Rechercher un anime' in s:actu30
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_actu30_search_text))
 
     # Scheduled jobs
     register_jobs(application.job_queue)

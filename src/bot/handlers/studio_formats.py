@@ -20,6 +20,7 @@ from bot.services.actu_30s import (
     Actu30Candidate,
     build_actu_30s_video,
     fetch_hot_announcements,
+    search_announcements,
 )
 from bot.services.ai_generator import GeminiCarouselGenerator
 from bot.services.carousel_service import CarouselService
@@ -32,6 +33,69 @@ from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 logger = logging.getLogger(__name__)
 ELEVENLABS_CLIENT_KEY: Final[str] = "elevenlabs_client"
 _PENDING_ACTU30_KEY: Final[str] = "pending_actu30_candidates"
+AWAITING_ACTU30_SEARCH_KEY: Final[str] = "awaiting_actu30_search"
+
+
+def _build_actu30_list_markup(items: list[Actu30Candidate]) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for idx, cand in enumerate(items[:18]):
+        tag = "OFF" if cand.is_official else "ANN"
+        icon = "🎬" if cand.trailer_id else "⚡"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{icon} [{tag}] {cand.title[:34]}",
+                    callback_data=f"s:a30ok:{idx}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton("🔍 Rechercher un anime", callback_data="s:a30search")])
+    rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def handle_actu30_search_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle admin free-text anime search after tapping '🔍 Rechercher un anime'."""
+    user_data = context.user_data
+    if not isinstance(user_data, dict) or not user_data.get(AWAITING_ACTU30_SEARCH_KEY):
+        return
+    user = update.effective_user
+    settings = context.bot_data.get(SETTINGS_KEY)
+    if user is None or not isinstance(settings, Settings) or user.id not in settings.admin_ids:
+        return
+    message = update.effective_message
+    if message is None or not message.text:
+        return
+
+    user_data.pop(AWAITING_ACTU30_SEARCH_KEY, None)
+    query_text = message.text.strip()
+    generator = context.bot_data.get(AI_GENERATOR_KEY)
+    ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
+
+    status_msg = await message.reply_text(
+        f"🔍 Recherche de <b>{html.escape(query_text)}</b> sur AniList...",
+        parse_mode=ParseMode.HTML,
+    )
+    results = await search_announcements(query_text, limit=8, generator=ai_gen)
+    if not results:
+        await status_msg.edit_text(
+            f"⚠️ Aucun anime trouvé pour <b>{html.escape(query_text)}</b>.\nEssaie le titre anglais ou romaji.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("🔍 Nouvelle recherche", callback_data="s:a30search")],
+                    [InlineKeyboardButton("◀️ Retour", callback_data="s:actu30")],
+                ]
+            ),
+        )
+        return
+
+    context.bot_data[_PENDING_ACTU30_KEY] = results
+    await status_msg.edit_text(
+        f"🔍 Résultats pour <b>{html.escape(query_text)}</b> (🎬 = trailer vidéo auto) :",
+        parse_mode=ParseMode.HTML,
+        reply_markup=_build_actu30_list_markup(results),
+    )
 
 
 async def handle_extra_studio_callback(
@@ -134,7 +198,7 @@ async def handle_extra_studio_callback(
             "⚡ Recherche des <b>annonces anime chaudes</b> sur AniList...",
             None,
         )
-        hot_items = await fetch_hot_announcements(limit=12)
+        hot_items = await fetch_hot_announcements(limit=18)
         if not hot_items:
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
@@ -144,25 +208,25 @@ async def handle_extra_studio_callback(
             return True
 
         context.bot_data[_PENDING_ACTU30_KEY] = hot_items
-        rows: list[list[InlineKeyboardButton]] = []
-        for idx, cand in enumerate(hot_items[:12]):
-            tag = "OFF" if cand.is_official else "ANN"
-            icon = "🎬" if cand.trailer_id else "⚡"
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        f"{icon} [{tag}] {cand.title[:34]}",
-                        callback_data=f"s:a30ok:{idx}",
-                    )
-                ]
-            )
-        rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             "⚡ <b>1 Actu en 30s (Vidéo TikTok)</b>\n"
             "Choisis l'annonce à monter (🎬 = trailer vidéo auto) :\n"
             "<i>0–3s Couverture • 3–26s Trailer continu (muet) • 26–30s « Ton avis ? »</i>",
-            InlineKeyboardMarkup(rows),
+            _build_actu30_list_markup(hot_items),
+        )
+        return True
+
+    if data == "s:a30search":
+        await query.answer()
+        if isinstance(context.user_data, dict):
+            context.user_data[AWAITING_ACTU30_SEARCH_KEY] = True
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            "🔍 <b>Rechercher un anime</b>\n"
+            "Envoie-moi son nom (français, anglais ou japonais) :\n"
+            "<i>Ex : Les Carnets de l'Apothicaire • Apothecary Diaries • Dandadan</i>",
+            InlineKeyboardMarkup([[InlineKeyboardButton("◀️ Retour", callback_data="s:actu30")]]),
         )
         return True
 

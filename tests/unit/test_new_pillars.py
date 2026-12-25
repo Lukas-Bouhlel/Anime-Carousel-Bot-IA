@@ -309,3 +309,54 @@ def test_music_sync_snap_and_xfade_offset_cmd(tmp_path: Path) -> None:
     assert "xfade=transition=smoothleft:duration=0.450:offset=3.000" in joined
     assert "xfade=transition=fadeblack:duration=0.450:offset=26.182" in joined
     assert "-ss 30.54" in joined
+
+
+async def test_search_announcements_prioritizes_upcoming_and_callback_sizes() -> None:
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from bot.handlers.studio_formats import _build_actu30_list_markup
+    from bot.services.actu_30s import search_announcements
+
+    fake_media = [
+        {
+            "title": {"english": "The Apothecary Diaries", "romaji": "Kusuriya no Hitorigoto"},
+            "status": "FINISHED",
+            "format": "TV",
+            "season": "FALL",
+            "seasonYear": 2023,
+            "startDate": {"year": 2023, "month": 10, "day": 22},
+            "description": "Season 1.",
+            "siteUrl": "https://anilist.co/anime/1",
+            "studios": {"nodes": [{"name": "OLM"}]},
+            "trailer": {"id": "aaaaaaaaaaa", "site": "youtube"},
+            "coverImage": {"extraLarge": "https://example.com/1.jpg"},
+        },
+        {
+            "title": {"english": "The Apothecary Diaries Season 3 Cour 2", "romaji": "Kusuriya S3 C2"},
+            "status": "NOT_YET_RELEASED",
+            "format": "TV",
+            "season": "SPRING",
+            "seasonYear": 2027,
+            "startDate": {"year": 2027, "month": 4, "day": 2},
+            "description": "Season 3 Cour 2.",
+            "siteUrl": "https://anilist.co/anime/2",
+            "studios": {"nodes": [{"name": "OLM"}]},
+            "trailer": {"id": "xz4oxoJD0JQ", "site": "youtube"},
+            "coverImage": {"extraLarge": "https://example.com/2.jpg"},
+        },
+    ]
+    req = httpx.Request("POST", "https://graphql.anilist.co")
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(200, json={"data": {"Page": {"media": fake_media}}}, request=req)
+    results = await search_announcements("Apothecary Diaries", limit=5, http_client=mock_http)
+    assert [r.title for r in results] == [
+        "The Apothecary Diaries Season 3 Cour 2",
+        "The Apothecary Diaries",
+    ]
+    assert results[0].trailer_id == "xz4oxoJD0JQ"
+    markup = _build_actu30_list_markup(results)
+    cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
+    assert "s:a30search" in cbs
+    assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
