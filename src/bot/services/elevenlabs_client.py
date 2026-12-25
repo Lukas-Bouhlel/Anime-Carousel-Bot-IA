@@ -30,17 +30,17 @@ _FR_ELISION_PAIRS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\b([Jj]usqu) (à|au|aux|en|ici)\b"), r"\1'\2"),
     (re.compile(r"\b([Ll]orsqu|[Pp]uisqu) (il|ils|elle|elles|on|un|une)\b"), r"\1'\2"),
 )
-# Only expand abbreviated months when preceded by a day number (e.g. "02 AVR.", "15 SEPT.")
-# so French "vingt sept." (27 / 2027) NEVER gets rewritten into "septembre"!
+# Only expand abbreviated months preceded by a day number AND followed by a period or word boundary
+# so "2 avril 2027" NEVER becomes "2 avrilil 2027", and "vingt sept." NEVER becomes "septembre"!
 _MONTH_ABBR_FR: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
-    (re.compile(r"\b0?(\d{1,2})\s+JANV\.?", re.IGNORECASE), r"\1 janvier"),
-    (re.compile(r"\b0?(\d{1,2})\s+FÉVR\.?", re.IGNORECASE), r"\1 février"),
-    (re.compile(r"\b0?(\d{1,2})\s+AVR\.?", re.IGNORECASE), r"\1 avril"),
-    (re.compile(r"\b0?(\d{1,2})\s+JUIL\.?", re.IGNORECASE), r"\1 juillet"),
-    (re.compile(r"\b0?(\d{1,2})\s+SEPT\.", re.IGNORECASE), r"\1 septembre"),
-    (re.compile(r"\b0?(\d{1,2})\s+OCT\.?", re.IGNORECASE), r"\1 octobre"),
-    (re.compile(r"\b0?(\d{1,2})\s+NOV\.?", re.IGNORECASE), r"\1 novembre"),
-    (re.compile(r"\b0?(\d{1,2})\s+DÉC\.?", re.IGNORECASE), r"\1 décembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+JANV(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 janvier"),
+    (re.compile(r"\b0?(\d{1,2})\s+FÉVR(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 février"),
+    (re.compile(r"\b0?(\d{1,2})\s+AVR(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 avril"),
+    (re.compile(r"\b0?(\d{1,2})\s+JUIL(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 juillet"),
+    (re.compile(r"\b0?(\d{1,2})\s+SEPT\.(?!\w)", re.IGNORECASE), r"\1 septembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+OCT(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 octobre"),
+    (re.compile(r"\b0?(\d{1,2})\s+NOV(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 novembre"),
+    (re.compile(r"\b0?(\d{1,2})\s+DÉC(?:\.(?!\w)|\b)", re.IGNORECASE), r"\1 décembre"),
 )
 # Only 100% unambiguous French words missing accents (safe alongside English anime titles)
 _FR_ACCENT_FIXES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
@@ -190,9 +190,10 @@ class ElevenLabsClient:
             "text": text,
             "model_id": self._model_id,
             "voice_settings": {
-                "stability": 0.42,
+                "stability": 0.52,
                 "similarity_boost": 0.78,
-                "style": 0.35,
+                "style": 0.25,
+                "speed": 0.92,
                 "use_speaker_boost": True,
             },
         }

@@ -132,5 +132,10 @@ def test_normalize_french_tts_punctuation_restores_apostrophes_and_months() -> N
     # Regression guard: "vingt sept." (27 / 2027) MUST NEVER become "septembre"
     assert normalize_french_tts_punctuation("En deux mille vingt sept.") == "En deux mille vingt sept."
     assert normalize_french_tts_punctuation("Le 15 SEPT. 2027.") == "Le 15 septembre 2027."
+    # Regression guard: full month names MUST NEVER be double-expanded ("avrilil", "juilletet", etc.)
+    assert normalize_french_tts_punctuation("Le 2 avril 2027.") == "Le 2 avril 2027."
+    assert normalize_french_tts_punctuation("Le 14 juillet 2027.") == "Le 14 juillet 2027."
+    assert normalize_french_tts_punctuation("Le 15 octobre 2027.") == "Le 15 octobre 2027."
+    assert normalize_french_tts_punctuation("Le 20 décembre 2027.") == "Le 20 décembre 2027."
     # Curly quotes & spaced apostrophes normalized cleanly
     assert normalize_french_tts_punctuation("L’ anime c ' est top !") == "L'anime c'est top !"

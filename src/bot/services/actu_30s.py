@@ -351,7 +351,8 @@ async def write_actu30_script(
 
     prompt = (
         "Tu es un créateur TikTok anime francophone expert en actu rapide.\n"
-        "Écris un script VOIX OFF de 30 SECONDES EXACTEMENT (68 à 82 mots en français naturel parlé).\n"
+        "Écris un script VOIX OFF naturel et fluide d'environ 30 à 35 SECONDES "
+        "(65 à 80 mots en français naturel parlé, avec des pauses claires via virgules et points pour éviter de débiter trop vite).\n"
         f"Annonce : {item.title}\n"
         f"Format : {item.format_label}\n"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
