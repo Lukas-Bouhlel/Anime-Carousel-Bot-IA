@@ -441,11 +441,11 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     sekiro_fb = await write_actu30_script(sekiro, None)
     assert "no defeat" not in sekiro_fb.lower()
     assert "Sekiro arrive enfin en anime" in sekiro_fb
-    assert "Incroyable !" in sekiro_fb
-    assert "[excited]" in sekiro_fb
+    assert sekiro_fb.startswith("Incroyable !")
+    assert "[" not in sekiro_fb and "]" not in sekiro_fb
     assert "elle vous donne envie ?" in sekiro_fb
-    assert "Incroyable !" in out
-    assert "[excited]" in out
+    assert out.startswith("Incroyable !")
+    assert "[" not in out and "]" not in out
 
 
 async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
@@ -471,7 +471,8 @@ async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
     fb = await write_actu30_script(found[0], None)
     assert "fan-anime" in fb.lower()
     assert "sang azur" not in fb.lower()
-    assert "[excited] Incroyable !" in fb
+    assert fb.startswith("Incroyable !")
+    assert "[" not in fb and "]" not in fb
 
 
 def test_music_3_start_override_is_80_seconds(tmp_path: Path) -> None:

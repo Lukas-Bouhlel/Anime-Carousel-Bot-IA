@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 ELEVENLABS_API_BASE: Final[str] = "https://api.elevenlabs.io/v1"
 DEFAULT_FREE_VOICE_ID: Final[str] = "TX3LPaxmHKxFdv7VOQHJ"  # Liam (premade multilingual, Free API OK)
-DEFAULT_MODEL_ID: Final[str] = "eleven_v3"
+DEFAULT_MODEL_ID: Final[str] = "eleven_multilingual_v2"
 _AUDIO_TAG_RE: Final[re.Pattern[str]] = re.compile(r"\[[a-zA-Z][a-zA-Z0-9\s_-]{0,32}\]")
 
 _CURLY_APOS_RE: Final[re.Pattern[str]] = re.compile(r"[’‘ʼ`´]")
@@ -78,17 +78,9 @@ def strip_audio_tags(text: str) -> str:
 def normalize_french_tts_punctuation(text: str) -> str:
     """Preserve & restore French apostrophes, accents, spacing, month names, and ending punctuation.
 
-    Inline ElevenLabs v3 `[audio tag]` markers are preserved untouched.
+    Always strips any `[...]` bracket directives so the voice never reads them aloud.
     """
-    tags: list[str] = []
-
-    def _stash_tag(match: re.Match[str]) -> str:
-        idx = len(tags)
-        tags.append(match.group(0).lower())
-        return f"\x00TAG{idx}\x00"
-
-    protected = _AUDIO_TAG_RE.sub(_stash_tag, text)
-    out = " ".join(_CURLY_APOS_RE.sub("'", protected).strip().split())
+    out = " ".join(_CURLY_APOS_RE.sub("'", strip_audio_tags(text)).strip().split())
     if not out:
         return ""
     out = _SPACE_AROUND_APOS_RE.sub(r"\1'", out)
@@ -109,11 +101,7 @@ def normalize_french_tts_punctuation(text: str) -> str:
     out = re.sub(r"\s+([,.])", r"\1", out)
     out = re.sub(r"([,.!?])(?=[A-Za-zÀ-ÿ])", r"\1 ", out)
     out = " ".join(out.split())
-    for idx, tag in enumerate(tags):
-        out = out.replace(f"\x00TAG{idx}\x00", tag)
-    out = " ".join(out.split())
-    spoken_tail = strip_audio_tags(out)
-    if spoken_tail and spoken_tail[-1] not in ".!?…":
+    if out and out[-1] not in ".!?…":
         out += "."
     return out
 
@@ -218,21 +206,13 @@ class ElevenLabsClient:
             "xi-api-key": self._api_key,
             "Content-Type": "application/json",
         }
-        voice_settings: dict[str, float | bool]
-        if active_model == "eleven_v3":
-            voice_settings = {
-                "stability": 0.5,
-                "similarity_boost": 0.78,
-                "speed": 0.90,
-            }
-        else:
-            voice_settings = {
-                "stability": 0.56,
-                "similarity_boost": 0.78,
-                "style": 0.22,
-                "speed": 0.89,
-                "use_speaker_boost": True,
-            }
+        voice_settings: dict[str, float | bool] = {
+            "stability": 0.48,
+            "similarity_boost": 0.78,
+            "style": 0.32,
+            "speed": 0.93,
+            "use_speaker_boost": True,
+        }
         payload = {
             "text": text,
             "model_id": active_model,

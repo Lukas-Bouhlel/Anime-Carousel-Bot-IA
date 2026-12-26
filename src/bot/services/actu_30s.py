@@ -481,7 +481,7 @@ async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
 ) -> str:
-    """Write a natural, human ~28s French script with subtle ElevenLabs v3 audio tags (~62-74 spoken words)."""
+    """Write a lively, natural ~28s French script (~62-74 words, expressive punctuation, NO tags)."""
     from bot.services.elevenlabs_client import normalize_french_tts_punctuation, strip_audio_tags
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
@@ -500,9 +500,7 @@ async def write_actu30_script(
             "PRÉCISION CRITIQUE : c'est un PROJET FAN-ANIME INDÉPENDANT (PAS un anime officiel Toei Animation !). "
             "Précise-le honnêtement en une tournure naturelle (« un projet fan-anime incroyable »).\n"
         )
-        lead_fallback = (
-            f"[excited] Incroyable ! [short pause] {spoken_title} arrive en fan-anime dès {spoken_date}. "
-        )
+        lead_fallback = f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! "
     elif part_num:
         part_note = (
             f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num} / Cour {part_num}) — la saison a déjà débuté ! "
@@ -510,61 +508,51 @@ async def write_actu30_script(
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
         lead_fallback = (
-            f"[excited] Incroyable ! [short pause] La suite de {spoken_title} (partie {part_num}) "
-            f"est {status_txt}e pour le {spoken_date}. "
+            f"Incroyable ! La suite de {spoken_title} (partie {part_num}) "
+            f"est {status_txt}e pour le {spoken_date} ! "
         )
     elif is_sequel:
         part_note = ""
-        lead_fallback = (
-            f"[excited] Incroyable ! [short pause] {spoken_title} revient : "
-            f"sa sortie est {status_txt}e pour le {spoken_date}. "
-        )
+        lead_fallback = f"Incroyable ! {spoken_title} revient : sa sortie est {status_txt}e pour le {spoken_date} ! "
     else:
         part_note = ""
-        lead_fallback = (
-            f"[excited] Incroyable ! [short pause] {spoken_title} arrive enfin en anime, "
-            f"confirmé pour le {spoken_date}. "
-        )
+        lead_fallback = f"Incroyable ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! "
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
         f"{lead_fallback}"
-        "[curious] On va pouvoir se replonger dans cet univers et découvrir ce qui nous attend, "
-        "[impressed] avec une ambiance et une animation qui promettent de faire vibrer tous les fans. "
-        f"[short pause] [warm] {outro_line}"
+        "On va pouvoir se replonger dans cet univers et découvrir ce qui nous attend — "
+        "avec une ambiance et une animation qui promettent de faire vibrer tous les fans ! "
+        f"{outro_line}"
     )
     if generator is None:
         return fallback
 
     prompt = (
-        "Tu es un créateur TikTok anime francophone naturel, chaleureux et captivant (jamais robotique ni survolté).\n"
-        "Écris un script VOIX OFF fluide et humain d'environ 28 SECONDES "
-        "(OBLIGATOIREMENT entre 62 et 74 MOTS PARLÉS hors balises [...], avec des virgules et des points naturels pour bien respirer).\n"
+        "Tu es un créateur TikTok anime francophone vivant, dynamique et naturel (jamais mou, jamais robotique).\n"
+        "Écris un script VOIX OFF fluide et énergique d'environ 28 SECONDES "
+        "(OBLIGATOIREMENT entre 62 et 74 mots, rythmé avec des points d'exclamation, des virgules et des phrases courtes).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
         f"Titre complet (ne lis PAS les sous-titres anglais inutiles comme « No Defeat », « Sang Azur » ou « Cour 2 ») : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
-        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « [excited] Incroyable ! [short pause] » puis enchaîne directement avec l'accroche.\n"
-        "BALISES AUDIO ELEVENLABS v3 (3 à 5 balises MAX dans tout le texte, sobres et placées intelligemment selon l'émotion, JAMAIS affichées à l'écran) :\n"
-        "- `[excited]` au tout début sur « Incroyable ! »\n"
-        "- `[short pause]` juste après « Incroyable ! » et juste avant la question de fin\n"
-        "- `[curious]` ou `[intrigued]` pour teaser l'histoire / les mystères\n"
-        "- `[impressed]` ou `[awe]` pour appuyer la qualité visuelle / les combats / la tension\n"
-        "- `[warm]` ou `[smiling]` pour la question finale\n\n"
-        "EXEMPLES DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
-        "- Suite : « [excited] Incroyable ! [short pause] Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n"
-        "- Nouvelle adaptation : « [excited] Incroyable ! [short pause] Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027. »\n\n"
+        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « Incroyable ! » puis enchaîne avec dynamisme.\n"
+        "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.). "
+        "Crée le rythme et l'émotion UNIQUEMENT avec de la vraie ponctuation française (`!`, `...`, `—`, `?`, `,`).\n\n"
+        "EXEMPLES DU TON HUMAIN ET VIVANT ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
+        "- Suite : « Incroyable ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027 ! »\n"
+        "- Nouvelle adaptation : « Incroyable ! Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027 ! »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
-        "1. Début (0–5s) : « [excited] Incroyable ! [short pause] » + accroche naturelle avec le retour / la date (nomme un personnage principal connu si certain).\n"
+        "1. Début (0–5s) : « Incroyable ! » + accroche énergique avec le retour / la date (nomme un personnage principal connu si certain).\n"
         "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "
         "Ex de tournure : « On va pouvoir se replonger dans les intrigues politiques et les mystères du palais... ».\n"
         "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
         "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
-        f"3. Fin : Termine OBLIGATOIREMENT par « [short pause] [warm] {outro_line} »\n"
-        "RÈGLES : texte brut parlé + uniquement les balises `[...]` ci-dessus. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucun minutage. "
+        f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
+        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucune balise [...], aucun minutage. "
         "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
         "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
@@ -580,8 +568,8 @@ async def write_actu30_script(
             if attempt == 0
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
-                f"({best_spoken_count} mots parlés). Développe les enjeux de l'histoire pour atteindre "
-                "STRICTEMENT 62 à 74 mots parlés naturels (sans parler du studio)."
+                f"({best_spoken_count} mots). Développe les enjeux de l'histoire pour atteindre "
+                "STRICTEMENT 62 à 74 mots dynamiques et naturels (sans parler du studio, sans aucune balise [...])."
             )
         )
         try:
@@ -591,9 +579,8 @@ async def write_actu30_script(
                 timeout=25.0,
             )
             raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-            # Keep ElevenLabs v3 `[audio tag]` brackets intact; strip only Markdown symbols
-            cleaned = " ".join(re.sub(r"[*_#]", "", raw).split())
-            spoken_n = len(strip_audio_tags(cleaned).split())
+            cleaned = strip_audio_tags(re.sub(r"[*_#]", "", raw))
+            spoken_n = len(cleaned.split())
             if spoken_n > best_spoken_count:
                 best_cleaned = cleaned
                 best_spoken_count = spoken_n
@@ -608,10 +595,8 @@ async def write_actu30_script(
             best_cleaned = " ".join(re.sub(r":?\s*\bno defeat\b", "", best_cleaned, flags=re.IGNORECASE).split())
         if "sang azur" in item.title.lower():
             best_cleaned = " ".join(re.sub(r":?\s*\bsang azur\b", "", best_cleaned, flags=re.IGNORECASE).split())
-        # Guarantee video always opens with "Incroyable !"
-        lead_plain = strip_audio_tags(best_cleaned).lstrip().lower()
-        if not lead_plain.startswith("incroyable"):
-            best_cleaned = f"[excited] Incroyable ! [short pause] {best_cleaned}"
+        if not best_cleaned.lstrip().lower().startswith("incroyable"):
+            best_cleaned = f"Incroyable ! {best_cleaned}"
         if "donne envie" not in best_cleaned.lower():
             best_cleaned = re.sub(
                 r"Alors,?\s*cette annonce.*$",
@@ -620,8 +605,8 @@ async def write_actu30_script(
                 flags=re.IGNORECASE,
             )
             if "donne envie" not in best_cleaned.lower():
-                best_cleaned = f"{best_cleaned.rstrip('.!?')} ! [short pause] [warm] {outro_line}"
-        return best_cleaned[:920]
+                best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
+        return best_cleaned[:820]
     return fallback
 
 
