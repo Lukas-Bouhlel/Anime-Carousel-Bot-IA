@@ -5,7 +5,21 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
+from PIL import ImageFont
+
 from bot.services.elevenlabs_client import WordTimestamp
+
+
+def _measure_impact_width(text: str, font_size: int) -> float:
+    """Estimate rendered uppercase Impact pixel width for strict single-line fitting."""
+    for candidate in (Path("C:/Windows/Fonts/impact.ttf"), Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")):
+        if candidate.is_file():
+            try:
+                font = ImageFont.truetype(str(candidate), size=font_size)
+                return float(font.getlength(text))
+            except OSError:
+                continue
+    return len(text) * font_size * 0.52
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -22,7 +36,7 @@ def _format_ass_time(seconds: float) -> str:
 
 
 def _escape_ass_text(raw: str) -> str:
-    return raw.replace("\\", "\\\\").replace("{", "(").replace("}", ")")
+    return raw.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
 def escape_ass_filter_path(path: Path) -> str:
@@ -34,10 +48,10 @@ def escape_ass_filter_path(path: Path) -> str:
 def chunk_words(
     words: Sequence[WordTimestamp],
     *,
-    max_words: int = 3,
-    max_chars: int = 18,
+    max_words: int = 2,
+    max_chars: int = 14,
 ) -> list[list[WordTimestamp]]:
-    """Group spoken words into fast, punchy 2-3 word TikTok subtitle phrases."""
+    """Group spoken words into fast, strictly single-line 1-2 word TikTok subtitle cues."""
     chunks: list[list[WordTimestamp]] = []
     cur: list[WordTimestamp] = []
     cur_len = 0
@@ -65,12 +79,14 @@ def build_tiktok_ass(
     play_res_x: int = 1080,
     play_res_y: int = 1920,
     font_name: str = "Impact",
-    font_size: int = 86,
+    font_size: int = 80,
     highlight_bgr: str = "&H002A2AFF&",  # Vivid red #FF2A2A in ASS BGR order
     base_bgr: str = "&H00FFFFFF&",
     margin_v: int = 560,
+    margin_l: int = 74,
+    margin_r: int = 106,
 ) -> str:
-    """Build a complete ASS subtitle script highlighting each spoken word in real time."""
+    """Build a complete ASS subtitle script guaranteed to stay on ONE crisp horizontal line."""
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -83,12 +99,21 @@ def build_tiktok_ass(
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: TikTok,{font_name},{font_size},{base_bgr},{highlight_bgr},"
-        f"&H00000000&,&H80000000&,1,0,0,0,100,100,1,0,1,7,4,2,74,106,{margin_v},1\n\n"
+        f"&H00000000&,&H80000000&,1,0,0,0,100,100,1,0,1,7,4,2,{margin_l},{margin_r},{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
+    # Leave room for the active-word +8% zoom pop and 7px outline inside margins
+    max_line_px = max(320.0, (play_res_x - margin_l - margin_r) * 0.84)
     events: list[str] = []
-    for chunk in chunk_words(words, max_words=3, max_chars=18):
+    for chunk in chunk_words(words, max_words=2, max_chars=14):
+        plain_upper = " ".join(w.word.upper() for w in chunk)
+        est_w = _measure_impact_width(plain_upper, font_size)
+        fit_fs = font_size
+        if est_w > max_line_px and est_w > 0:
+            fit_fs = max(44, int(font_size * (max_line_px / est_w)))
+        fs_prefix = f"\\q2\\fs{fit_fs}" if fit_fs != font_size else "\\q2"
+
         for active_idx, active_word in enumerate(chunk):
             start_s = active_word.start_s
             end_s = (
@@ -103,11 +128,11 @@ def build_tiktok_ass(
                 token = _escape_ass_text(w.word.upper())
                 if idx == active_idx:
                     parts.append(
-                        f"{{\\c{highlight_bgr}\\fscx110\\fscy110}}{token}{{\\c{base_bgr}\\fscx100\\fscy100}}"
+                        f"{{\\c{highlight_bgr}\\fscx108\\fscy108}}{token}{{\\c{base_bgr}\\fscx100\\fscy100}}"
                     )
                 else:
                     parts.append(token)
-            line_text = " ".join(parts)
+            line_text = f"{{{fs_prefix}}}" + " ".join(parts)
             events.append(
                 f"Dialogue: 0,{_format_ass_time(start_s)},{_format_ass_time(end_s)},TikTok,,0,0,0,,{line_text}"
             )

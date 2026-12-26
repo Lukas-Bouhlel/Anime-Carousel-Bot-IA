@@ -139,3 +139,21 @@ def test_normalize_french_tts_punctuation_restores_apostrophes_and_months() -> N
     assert normalize_french_tts_punctuation("Le 20 décembre 2027.") == "Le 20 décembre 2027."
     # Curly quotes & spaced apostrophes normalized cleanly
     assert normalize_french_tts_punctuation("L’ anime c ' est top !") == "L'anime c'est top !"
+
+
+def test_build_tiktok_ass_enforces_single_line_cues_with_q2() -> None:
+    words = [
+        WordTimestamp("Officiellement", 0.0, 0.6),
+        WordTimestamp("daté", 0.6, 0.9),
+        WordTimestamp("pour", 0.9, 1.1),
+        WordTimestamp("avril", 1.1, 1.4),
+        WordTimestamp("2027!", 1.4, 1.9),
+    ]
+    chunks = chunk_words(words)
+    assert all(len(c) <= 2 for c in chunks)
+    assert chunks[0] == [words[0]]  # long word isolated on its own single line
+    ass = build_tiktok_ass(words)
+    for line in ass.splitlines():
+        if line.startswith("Dialogue:"):
+            assert r"\q2" in line
+            assert r"\N" not in line
