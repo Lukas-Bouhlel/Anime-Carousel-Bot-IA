@@ -44,7 +44,9 @@ _REJECT_TITLE_WORDS: Final[tuple[str, ...]] = (
     "gameplay",
     "walkthrough",
     "eng sub",
+    "en sub",
     "english sub",
+    "english",
     "subtitled",
     "vostfr",
     "multi sub",
@@ -54,6 +56,7 @@ _REJECT_TITLE_WORDS: Final[tuple[str, ...]] = (
     "muse asia",
     "ani-one",
     "india",
+    "global",
 )
 _OFFICIAL_JP_CHANNELS: Final[tuple[str, ...]] = (
     "toho",
@@ -65,12 +68,16 @@ _OFFICIAL_JP_CHANNELS: Final[tuple[str, ...]] = (
     "ponycanyon",
     "pony canyon",
     "shochiku",
+    "松竹",
     "shopro",
+    "toei",
+    "nbcuniversal",
     "twin engine",
     "king amusement",
     "cloverworks",
     "ufotable",
     "madhouse",
+    "ジャンプ",
     "チャンネル",
     "公式",
     "アニメ",
@@ -669,7 +676,8 @@ def _search_longer_trailer_id_sync(
     if native_title:
         clean_native = re.sub(r"第\s*\d+\s*クール", "", native_title).strip()
         if clean_native:
-            queries.append(f"ytsearch6:{clean_native} 本PV")
+            queries.append(f"ytsearch8:{clean_native} 本PV")
+            queries.append(f"ytsearch8:{clean_native} アニメ PV")
     queries.append(f"ytsearch6:{base_title} official PV")
     queries.append(f"ytsearch6:{base_title} official trailer")
 

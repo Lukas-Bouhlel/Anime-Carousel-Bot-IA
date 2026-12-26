@@ -1273,12 +1273,27 @@ async def build_actu_30s_video(
     used_yt_trailer = False
     if len(anime_clips) == 1:
         full_trailer = anime_clips[0]
-    elif not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
-        full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
-        used_yt_trailer = full_trailer is not None
-    # Avoid repeating short teasers (e.g. 15s CM): search YouTube for a longer official trailer (>= 28s)
+    elif not anime_clips:
+        # Always prefer a clean raw Japanese official PV (no burnt-in English/Global subtitles)
+        # before falling back to AniList's linked trailer_id (which is often a Global subbed upload).
+        if item.native_title and item.format_label.upper() != "FAN-ANIME":
+            jp_pv = await fetch_longer_official_trailer(
+                item.title,
+                native_title=item.native_title,
+                exclude_id=None,
+                min_duration_s=28.0,
+            )
+            if jp_pv is not None:
+                full_trailer = jp_pv
+                used_yt_trailer = True
+        if full_trailer is None and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
+            full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
+            used_yt_trailer = full_trailer is not None
+    # Avoid repeating short teasers (e.g. 15s CM): search for a longer official PV if still short
     trailer_dur: float | None = probe_clip_duration(full_trailer) if full_trailer is not None else None
-    if not anime_clips and (full_trailer is None or (trailer_dur is not None and trailer_dur < 24.0)):
+    if not anime_clips and item.format_label.upper() != "FAN-ANIME" and (
+        full_trailer is None or (trailer_dur is not None and trailer_dur < 24.0)
+    ):
         longer = await fetch_longer_official_trailer(
             item.title,
             native_title=item.native_title,

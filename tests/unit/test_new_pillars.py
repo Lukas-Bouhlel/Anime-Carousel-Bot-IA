@@ -568,6 +568,16 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         )
         == "9rProUQlD-I"
     )
+    # Global / English-subtitled uploads (e.g. CyberAgent ANIME Global) MUST be rejected in favor of raw JP PV
+    kg_rows = [
+        ("WKxTx5WL7nA", 60.0, "CyberAgent ANIME Global", "KAGURABACHI｜Official First Trailer"),
+        ("h3oz5l1aq2I", 71.0, "Crunchyroll", "Kagurabachi | Official Trailer | Crunchyroll"),
+        ("MF_lIdbXEMc", 61.0, "SHOCHIKU animeチャンネル【公式】", "TVアニメ『カグラバチ』第1弾PV"),
+    ]
+    assert (
+        pick_longer_trailer_candidate(kg_rows, "Kagurabachi", native_title="カグラバチ")
+        == "MF_lIdbXEMc"
+    )
 
     # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
     cover = tmp_path / "cover.png"
