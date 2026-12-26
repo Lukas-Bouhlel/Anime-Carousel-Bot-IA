@@ -1,0 +1,832 @@
+"""'Dilemmes Anime (Press The Button %)' vertical MP4 generator.
+
+Split-screen 1080×1920 layout matching the classic viral TikTok format:
+- Top half (royal blue #0B7CFF): looping character GIF + white/yellow benefit prompt
+- Center divider: 3D brushed-chrome & crimson buzzer button -> 3-2-1 timer -> neon green %
+- Bottom half (crimson red #E51923): white/yellow downside prompt + looping character GIF
+- Audio: distinct male ElevenLabs voice + synthesized 3s tick-tock SFX + metallic GLING chime
+  + optional user-provided YouTube music URL (downloaded safely via yt-dlp) or local track.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import math
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+import wave
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+from ddgs import DDGS
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from bot.services.ai_generator import AIGenerationError, GEMINI_API_BASE, GeminiCarouselGenerator
+from bot.services.cleanup import cleanup_old_videos
+from bot.services.elevenlabs_client import (
+    DEFAULT_FREE_VOICE_ID,
+    ElevenLabsClient,
+    normalize_french_tts_punctuation,
+)
+from bot.services.narrated_video import _probe_audio_duration
+from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH, _load_font
+from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
+
+logger = logging.getLogger(__name__)
+
+# Distinct voice ID separate from Actu 30s (`ELEVEN_LABS_VOICE_ID`)
+DEFAULT_DILEMMA_VOICE_ID: Final[str] = DEFAULT_FREE_VOICE_ID  # Liam (verified 200 OK, male)
+DILEMMA_MUSIC_CACHE_DIR: Final[Path] = Path("data/videos/dilemma_music")
+
+_TOP_BLUE: Final[tuple[int, int, int]] = (11, 124, 255)
+_BOT_RED: Final[tuple[int, int, int]] = (229, 25, 35)
+_YELLOW: Final[tuple[int, int, int]] = (255, 224, 27)
+_NEON_GREEN: Final[tuple[int, int, int]] = (25, 255, 68)
+_TEXT_RIGHT_SAFE: Final[int] = 960
+_TEXT_LEFT_SAFE: Final[int] = 120
+_BTN_CX: Final[int] = 540
+_BTN_CY: Final[int] = 960
+_BTN_RADIUS: Final[int] = 102
+_TOP_BOX: Final[tuple[int, int, int, int]] = (48, 126, 1032, 676)   # 984×550
+_BOT_BOX: Final[tuple[int, int, int, int]] = (48, 1236, 1032, 1786) # 984×550
+_COUNTDOWN_S: Final[float] = 3.0
+_REVEAL_S: Final[float] = 1.85
+_MAX_GIF_BYTES: Final[int] = 12 * 1024 * 1024
+
+_YT_URL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^https://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=([A-Za-z0-9_-]{11})|shorts/([A-Za-z0-9_-]{11}))|youtu\.be/([A-Za-z0-9_-]{11}))",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AnimeDilemma:
+    """One balanced 'Press The Button' anime dilemma."""
+
+    benefit_text: str
+    benefit_highlight: str
+    benefit_gif_query: str
+    downside_text: str
+    downside_highlight: str
+    downside_gif_query: str
+    percentage: int
+    difficulty: str  # facile | equilibre | impossible | oui_non
+
+
+@dataclass(frozen=True, slots=True)
+class DilemmaVideoResult:
+    """Generated dilemma MP4 plus metadata."""
+
+    mp4_path: Path
+    dilemmas: tuple[AnimeDilemma, ...]
+    duration_s: float
+    music_label: str
+    voice_id_used: str
+
+
+_FALLBACK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
+    AnimeDilemma(
+        benefit_text="Tu obtiens le Gear 5 de Luffy",
+        benefit_highlight="Luffy",
+        benefit_gif_query="Luffy Gear 5 One Piece anime gif",
+        downside_text="Mais tu ne peux plus jamais manger de viande",
+        downside_highlight="viande",
+        downside_gif_query="Luffy hungry meat One Piece anime gif",
+        percentage=84,
+        difficulty="facile",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu maîtrises l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Satoru Gojo Jujutsu Kaisen anime gif",
+        downside_text="Mais tu dois affronter Sukuna chaque année",
+        downside_highlight="Sukuna",
+        downside_gif_query="Sukuna Jujutsu Kaisen anime gif",
+        percentage=49,
+        difficulty="equilibre",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu deviens aussi rapide que Killua",
+        benefit_highlight="Killua",
+        benefit_gif_query="Killua Godspeed Hunter x Hunter anime gif",
+        downside_text="Mais tu perds 10 ans d'espérance de vie",
+        downside_highlight="10 ans",
+        downside_gif_query="Killua sad Hunter x Hunter anime gif",
+        percentage=38,
+        difficulty="oui_non",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu as le Sharingan d'Itachi",
+        benefit_highlight="Itachi",
+        benefit_gif_query="Itachi Uchiha Sharingan Naruto anime gif",
+        downside_text="Mais ta vue baisse un jour sur deux",
+        downside_highlight="ta vue",
+        downside_gif_query="Itachi crying Naruto anime gif",
+        percentage=56,
+        difficulty="equilibre",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu contrôles le sabre solaire de Tanjiro",
+        benefit_highlight="Tanjiro",
+        benefit_gif_query="Tanjiro Hinokami Kagura Demon Slayer anime gif",
+        downside_text="Mais tu ne peux plus sortir en plein jour",
+        downside_highlight="plein jour",
+        downside_gif_query="Muzan Demon Slayer night anime gif",
+        percentage=67,
+        difficulty="facile",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu obtiens le Death Note",
+        benefit_highlight="Death Note",
+        benefit_gif_query="Light Yagami Death Note anime gif",
+        downside_text="Mais L te traque dès la première minute",
+        downside_highlight="L",
+        downside_gif_query="L Lawliet Death Note anime gif",
+        percentage=11,
+        difficulty="impossible",
+    ),
+)
+
+
+def extract_youtube_video_id(url: str) -> str | None:
+    """Validate and return the 11-char YouTube video ID from a public YouTube URL."""
+    m = _YT_URL_RE.match(url.strip())
+    if not m:
+        return None
+    return m.group(1) or m.group(2) or m.group(3)
+
+
+def get_dilemma_voice_id() -> str:
+    """Return the dedicated ElevenLabs voice ID for dilemmas (separate from Actu 30s)."""
+    custom = os.environ.get("ELEVEN_LABS_DILEMMA_VOICE_ID", "").strip()
+    if custom:
+        return custom
+    actu_vid = os.environ.get("ELEVEN_LABS_VOICE_ID", "").strip()
+    if actu_vid == DEFAULT_DILEMMA_VOICE_ID:
+        return "pNInz6obpgDQGcFmaJgB"  # Adam fallback if Liam is already used for Actu 30s
+    return DEFAULT_DILEMMA_VOICE_ID
+
+
+async def generate_dilemmas(
+    generator: GeminiCarouselGenerator | None,
+    *,
+    count: int = 6,
+) -> list[AnimeDilemma]:
+    """Generate `count` fresh, balanced French anime dilemmas (never reusing user examples)."""
+    if generator is None:
+        return list(_FALLBACK_DILEMMAS[:count])
+
+    prompt = (
+        f"Crée exactement {count} dilemmes anime viraux pour TikTok (format « Appuie sur le bouton rouge : "
+        "avantage énorme, MAIS contrepartie »), en français naturel et court.\n"
+        "INTERDIT DE COPIER OU REFORMULER CES EXEMPLES (utilise d'autres pouvoirs/personnages) :\n"
+        "- One For All une fois par mois\n"
+        "- Kaméhaméha sur Partager et plus\n"
+        "- Aura de Goku avec lampe Goku\n"
+        "- Devenir Beerus en perdant ses capacités humaines\n"
+        "- All For One vs All Might\n"
+        "- Bakugo sur son meilleur pote\n"
+        "- Deku vs Bakugo\n"
+        "- Devenir Sasuke en perdant tous ses potes\n\n"
+        "ÉQUILIBRE OBLIGATOIRE sur les 6 dilemmes (dans un ordre rythmé) :\n"
+        "- 1 à 2 « facile » (pourcentage réaliste entre 76 et 93)\n"
+        "- 2 « equilibre » (vrai débat, entre 42 et 62)\n"
+        "- 1 « oui_non » (dilemme drôle ou personnel, entre 28 et 70)\n"
+        "- 1 à 2 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
+        "Chaque `benefit_text` et `downside_text` doit faire 4 à 10 mots maximum (lisibles instantanément).\n"
+        "Mets les animes les plus connus (One Piece, Naruto, Dragon Ball, JJK, Demon Slayer, Attack on Titan, "
+        "Bleach, Hunter x Hunter, Death Note, Solo Leveling, Chainsaw Man, MHA).\n"
+        "Réponds UNIQUEMENT en JSON valide (tableau de {count} objets) avec ces clés exactes :\n"
+        '[{"benefit_text": "Tu maîtrises...", "benefit_highlight": "Gojo", '
+        '"benefit_gif_query": "Satoru Gojo anime gif", '
+        '"downside_text": "Mais tu...", "downside_highlight": "Sukuna", '
+        '"downside_gif_query": "Sukuna anime gif", "percentage": 52, "difficulty": "equilibre"}]'
+    ).replace("{count}", str(count))
+
+    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+    try:
+        data = await generator._post_json(
+            url,
+            {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json"},
+            },
+            timeout=25.0,
+        )
+        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            raise ValueError("Expected JSON list")
+        out: list[AnimeDilemma] = []
+        for entry in parsed:
+            if not isinstance(entry, dict):
+                continue
+            b_txt = str(entry.get("benefit_text") or "").strip()
+            d_txt = str(entry.get("downside_text") or "").strip()
+            if not b_txt or not d_txt:
+                continue
+            if not d_txt.lower().startswith("mais"):
+                d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
+            pct_raw = entry.get("percentage", 50)
+            pct = max(1, min(99, int(pct_raw)))
+            b_hl = str(entry.get("benefit_highlight") or "").strip()
+            d_hl = str(entry.get("downside_highlight") or "").strip()
+            b_gq = str(entry.get("benefit_gif_query") or f"{b_hl or b_txt} anime gif").strip()
+            d_gq = str(entry.get("downside_gif_query") or f"{d_hl or d_txt} anime gif").strip()
+            diff = str(entry.get("difficulty") or "equilibre").strip().lower()
+            if diff not in {"facile", "equilibre", "impossible", "oui_non"}:
+                diff = "equilibre"
+            out.append(
+                AnimeDilemma(
+                    benefit_text=b_txt,
+                    benefit_highlight=b_hl,
+                    benefit_gif_query=b_gq,
+                    downside_text=d_txt,
+                    downside_highlight=d_hl,
+                    downside_gif_query=d_gq,
+                    percentage=pct,
+                    difficulty=diff,
+                )
+            )
+        if len(out) >= min(4, count):
+            return out[:count]
+    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.warning("Dilemma generation fallback used: %s", exc)
+    return list(_FALLBACK_DILEMMAS[:count])
+
+
+def synthesize_sfx_wavs(out_dir: Path) -> tuple[Path, Path]:
+    """Generate copyright-free 3s countdown tick WAV and crisp metallic GLING chime WAV."""
+    sr = 44_100
+    tick_path = out_dir / "tick_3s.wav"
+    n_tick = int(sr * _COUNTDOWN_S)
+    tick_samples: list[int] = [0] * n_tick
+
+    def _add_click(start_s: float, freq: float, amp: float, decay: float, dur_s: float = 0.085) -> None:
+        i0 = int(start_s * sr)
+        n = int(dur_s * sr)
+        for k in range(n):
+            idx = i0 + k
+            if idx >= n_tick:
+                break
+            t = k / sr
+            env = math.exp(-decay * t)
+            # Short crisp woodblock/clock click with subtle harmonic ping
+            sig = (math.sin(2.0 * math.pi * freq * t) + 0.35 * math.sin(2.0 * math.pi * freq * 2.1 * t)) * env * amp
+            tick_samples[idx] = max(-32767, min(32767, tick_samples[idx] + int(sig * 32767)))
+
+    # 3 strong countdown ticks (3, 2, 1) + softer halfway ticks for rhythmic tension
+    _add_click(0.02, 880.0, 0.55, 42.0)
+    _add_click(0.52, 660.0, 0.22, 55.0, 0.05)
+    _add_click(1.02, 980.0, 0.60, 42.0)
+    _add_click(1.52, 740.0, 0.24, 55.0, 0.05)
+    _add_click(2.02, 1140.0, 0.68, 38.0)
+    _add_click(2.52, 860.0, 0.26, 55.0, 0.05)
+
+    with wave.open(str(tick_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for val in tick_samples:
+            packed = struct.pack("<hh", val, val)
+            frames.extend(packed)
+        wf.writeframes(bytes(frames))
+
+    # Crisp metallic bell "GLING!" reveal chime (1.0s)
+    gling_path = out_dir / "gling.wav"
+    gling_dur = 1.05
+    n_gl = int(sr * gling_dur)
+    with wave.open(str(gling_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames_g = bytearray()
+        for k in range(n_gl):
+            t = k / sr
+            attack = min(1.0, t / 0.004)
+            s1 = math.sin(2.0 * math.pi * 1568.0 * t) * math.exp(-4.2 * t)
+            s2 = 0.55 * math.sin(2.0 * math.pi * 2349.0 * t) * math.exp(-5.4 * t)
+            s3 = 0.35 * math.sin(2.0 * math.pi * 3136.0 * t) * math.exp(-7.0 * t)
+            s4 = 0.18 * math.sin(2.0 * math.pi * 4699.0 * t) * math.exp(-9.5 * t)
+            val = int(max(-32767, min(32767, (s1 + s2 + s3 + s4) * attack * 0.42 * 32767)))
+            frames_g.extend(struct.pack("<hh", val, val))
+        wf.writeframes(bytes(frames_g))
+
+    return tick_path, gling_path
+
+
+def _download_yt_audio_sync(video_id: str, cache_dir: Path) -> Path | None:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / f"{video_id}.mp3"
+    if dest.is_file() and dest.stat().st_size > 16_384:
+        return dest
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "15",
+        "--ffmpeg-location",
+        ffmpeg_bin,
+        "-x",
+        "--audio-format",
+        "mp3",
+        "--audio-quality",
+        "128K",
+        "-o",
+        str(cache_dir / f"{video_id}.%(ext)s"),
+        url,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60.0)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("YouTube audio download failed for %s: %s", video_id, exc)
+        return None
+    if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 16_384:
+        return dest
+    logger.warning("YouTube audio skipped for %s: %s", video_id, (proc.stderr or "")[-180:])
+    return None
+
+
+async def download_youtube_audio(
+    url: str,
+    *,
+    cache_dir: str | Path = DILEMMA_MUSIC_CACHE_DIR,
+) -> Path | None:
+    """Download public YouTube music audio safely via yt-dlp and cache as MP3."""
+    vid = extract_youtube_video_id(url)
+    if not vid:
+        return None
+    return await asyncio.to_thread(_download_yt_audio_sync, vid, Path(cache_dir))
+
+
+def _search_media_urls_sync(query: str, *, gif: bool) -> list[str]:
+    clean_q = query.strip()
+    if gif and "gif" not in clean_q.lower():
+        clean_q = f"{clean_q} gif"
+    try:
+        with DDGS() as ddgs:
+            results = ddgs.images(
+                clean_q,
+                type_image="gif" if gif else "photo",
+                max_results=8,
+                safesearch="moderate",
+            )
+            return [
+                str(r.get("image") or "").strip()
+                for r in results
+                if str(r.get("image") or "").startswith("https://")
+            ]
+    except Exception as exc:
+        logger.warning("DDGS media search failed for %r: %s", clean_q, exc)
+        return []
+
+
+async def fetch_character_media(
+    query: str,
+    out_dir: Path,
+    stem: str,
+) -> Path:
+    """Fetch an animated anime GIF (preferred) or clean static HD image fallback."""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
+    async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
+        # 1) Try genuine animated GIFs first
+        gif_urls = await asyncio.to_thread(_search_media_urls_sync, query, gif=True)
+        for u in gif_urls[:8]:
+            try:
+                r = await client.get(u, timeout=12.0)
+                if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                    continue
+                with Image.open(io.BytesIO(r.content)) as im:
+                    if im.format == "GIF" and getattr(im, "n_frames", 1) >= 2 and im.width >= 200:
+                        dest = out_dir / f"{stem}.gif"
+                        dest.write_bytes(r.content)
+                        return dest
+            except Exception:
+                continue
+
+        # 2) Fallback: static HD anime character photo
+        img_query = re.sub(r"\bgif\b", "", query, flags=re.IGNORECASE).strip() or query
+        photo_urls = await asyncio.to_thread(_search_media_urls_sync, img_query, gif=False)
+        for u in photo_urls[:6]:
+            try:
+                r = await client.get(u, timeout=12.0)
+                if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                    continue
+                with Image.open(io.BytesIO(r.content)) as im:
+                    if im.width >= 300 and im.height >= 200:
+                        dest = out_dir / f"{stem}.png"
+                        im.convert("RGB").save(dest, format="PNG")
+                        return dest
+            except Exception:
+                continue
+
+    # Final ultra-safe fallback: stylized dark anime gradient tile so render never crashes
+    dest = out_dir / f"{stem}.png"
+    fallback_im = Image.new("RGB", (640, 360), (22, 26, 40))
+    fallback_im.save(dest, format="PNG")
+    return dest
+
+
+def _draw_highlighted_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    highlight: str,
+    *,
+    center_y: int,
+    max_width: int,
+    fonts_dir: Path | None,
+) -> None:
+    """Draw bold white Impact lines with thick black outline and yellow highlighted phrase."""
+    hl_clean = highlight.strip().lower()
+    # Build word list with highlight flags
+    raw_words = text.split()
+    if not raw_words:
+        return
+    hl_tokens = hl_clean.split() if hl_clean else []
+
+    def _is_hl(idx: int) -> bool:
+        if not hl_tokens:
+            return False
+        w_low = re.sub(r"[^a-z0-9à-ÿ]", "", raw_words[idx].lower())
+        return any(
+            re.sub(r"[^a-z0-9à-ÿ]", "", ht) == w_low or (len(w_low) >= 4 and w_low in ht)
+            for ht in hl_tokens
+        )
+
+    for font_size in (54, 48, 42, 38):
+        font = _load_font(font_size, "impact", fonts_dir)
+        lines: list[list[tuple[str, bool]]] = []
+        cur: list[tuple[str, bool]] = []
+        for idx, word in enumerate(raw_words):
+            cand_str = " ".join(w for w, _ in cur + [(word, False)])
+            bbox = draw.textbbox((0, 0), cand_str, font=font, stroke_width=5)
+            if cur and (bbox[2] - bbox[0]) > max_width:
+                lines.append(cur)
+                cur = [(word, _is_hl(idx))]
+            else:
+                cur.append((word, _is_hl(idx)))
+        if cur:
+            lines.append(cur)
+        if len(lines) <= 2 or font_size == 38:
+            break
+
+    cx = (_TEXT_LEFT_SAFE + _TEXT_RIGHT_SAFE) // 2
+    line_h = font_size + 12
+    total_h = len(lines) * line_h
+    y = center_y - total_h // 2
+    for line in lines[:3]:
+        full_line = " ".join(w for w, _ in line)
+        fbox = draw.textbbox((0, 0), full_line, font=font, stroke_width=5)
+        lw = int(fbox[2] - fbox[0])
+        x = cx - lw // 2
+        space_w = int(draw.textlength(" ", font=font))
+        for w, is_hl in line:
+            fill_col = (*_YELLOW, 255) if is_hl else (255, 255, 255, 255)
+            draw.text(
+                (x, y),
+                w,
+                font=font,
+                fill=fill_col,
+                stroke_width=5,
+                stroke_fill=(0, 0, 0, 255),
+            )
+            x += int(draw.textlength(w, font=font)) + space_w
+        y += line_h
+
+
+def _draw_3d_red_button(canvas: Image.Image, cx: int, cy: int, radius: int, *, dimmed: bool = False) -> None:
+    """Draw a glossy 3D red buzzer button with brushed metallic chrome bezel ring."""
+    # Soft drop shadow
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.ellipse(
+        [cx - radius - 14, cy - radius - 4, cx + radius + 14, cy + radius + 24],
+        fill=(0, 0, 0, 155),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(12))
+    canvas.alpha_composite(shadow)
+
+    d = ImageDraw.Draw(canvas)
+    # Outer metallic chrome bezel rings
+    for dr, col in (
+        (18, (72, 75, 82, 255)),
+        (14, (226, 230, 238, 255)),
+        (9, (118, 122, 130, 255)),
+        (5, (242, 245, 250, 255)),
+        (0, (48, 22, 24, 255)),
+    ):
+        rr = radius + dr
+        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=col)
+
+    # Inner red dome (or darkened crimson backing when showing green %)
+    dome_r = radius - 6
+    base_rgb = (68, 18, 22) if dimmed else (218, 24, 30)
+    hi_rgb = (118, 30, 36) if dimmed else (255, 82, 78)
+    for step in range(12, 0, -1):
+        frac = step / 12.0
+        rr = int(dome_r * frac)
+        oy = int((1.0 - frac) * -14)
+        col_r = int(base_rgb[0] + (hi_rgb[0] - base_rgb[0]) * (1.0 - frac) * 0.85)
+        col_g = int(base_rgb[1] + (hi_rgb[1] - base_rgb[1]) * (1.0 - frac) * 0.85)
+        col_b = int(base_rgb[2] + (hi_rgb[2] - base_rgb[2]) * (1.0 - frac) * 0.85)
+        d.ellipse([cx - rr, cy - rr + oy, cx + rr, cy + rr + oy], fill=(col_r, col_g, col_b, 255))
+
+    if not dimmed:
+        # Glossy top specular arc
+        spec = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        sp = ImageDraw.Draw(spec)
+        sp.ellipse([cx - dome_r + 22, cy - dome_r + 12, cx + dome_r - 22, cy - 8], fill=(255, 255, 255, 115))
+        spec = spec.filter(ImageFilter.GaussianBlur(8))
+        canvas.alpha_composite(spec)
+
+
+def _save_rgba(im: Image.Image) -> bytes:
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def render_dilemma_layers(
+    dilemma: AnimeDilemma,
+    *,
+    fonts_dir: str | Path | None = "assets/fonts",
+) -> dict[str, bytes]:
+    """Render background + 5 RGBA overlays (`btn`, `c3`, `c2`, `c1`, `pct`) for one dilemma."""
+    fdir = Path(fonts_dir) if fonts_dir is not None else None
+    max_tw = _TEXT_RIGHT_SAFE - _TEXT_LEFT_SAFE
+
+    # Split-screen base background (royal blue top, crimson red bottom, hairline borders)
+    bg = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), _TOP_BLUE)
+    bd = ImageDraw.Draw(bg)
+    bd.rectangle([0, SLIDE_HEIGHT // 2, SLIDE_WIDTH, SLIDE_HEIGHT], fill=_BOT_RED)
+    bd.rectangle([0, SLIDE_HEIGHT // 2 - 4, SLIDE_WIDTH, SLIDE_HEIGHT // 2 + 4], fill=(18, 18, 22))
+    # Subtle crisp white frames behind GIF slots
+    for box in (_TOP_BOX, _BOT_BOX):
+        bd.rounded_rectangle([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], radius=16, fill=(255, 255, 255))
+        bd.rounded_rectangle(list(box), radius=12, fill=(14, 16, 24))
+    bg_buf = io.BytesIO()
+    bg.save(bg_buf, format="PNG")
+
+    def _base_text_layer() -> Image.Image:
+        ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        od = ImageDraw.Draw(ov)
+        _draw_highlighted_lines(
+            od,
+            dilemma.benefit_text,
+            dilemma.benefit_highlight,
+            center_y=758,
+            max_width=max_tw,
+            fonts_dir=fdir,
+        )
+        _draw_highlighted_lines(
+            od,
+            dilemma.downside_text,
+            dilemma.downside_highlight,
+            center_y=1158,
+            max_width=max_tw,
+            fonts_dir=fdir,
+        )
+        return ov
+
+    # 1) Plain red buzzer button (during narration)
+    ov_btn = _base_text_layer()
+    _draw_3d_red_button(ov_btn, _BTN_CX, _BTN_CY, _BTN_RADIUS, dimmed=False)
+
+    # 2) Countdown layers (3, 2, 1)
+    countdown_layers: dict[str, bytes] = {}
+    num_font = _load_font(112, "impact", fdir)
+    for num in ("3", "2", "1"):
+        ov_c = _base_text_layer()
+        _draw_3d_red_button(ov_c, _BTN_CX, _BTN_CY, _BTN_RADIUS, dimmed=False)
+        cd = ImageDraw.Draw(ov_c)
+        cd.text(
+            (_BTN_CX, _BTN_CY - 3),
+            num,
+            font=num_font,
+            fill=(255, 255, 255, 255),
+            anchor="mm",
+            stroke_width=7,
+            stroke_fill=(0, 0, 0, 255),
+        )
+        countdown_layers[f"c{num}"] = _save_rgba(ov_c)
+
+    # 3) Reveal layer with HUGE neon green percentage over metallic ring
+    ov_pct = _base_text_layer()
+    _draw_3d_red_button(ov_pct, _BTN_CX, _BTN_CY, _BTN_RADIUS, dimmed=True)
+    pd = ImageDraw.Draw(ov_pct)
+    pct_str = f"{dilemma.percentage}%"
+    pct_font = _load_font(96 if len(pct_str) <= 3 else 84, "impact", fdir)
+    pd.text(
+        (_BTN_CX, _BTN_CY - 4),
+        pct_str,
+        font=pct_font,
+        fill=(*_NEON_GREEN, 255),
+        anchor="mm",
+        stroke_width=9,
+        stroke_fill=(0, 0, 0, 255),
+    )
+
+    return {
+        "bg": bg_buf.getvalue(),
+        "btn": _save_rgba(ov_btn),
+        **countdown_layers,
+        "pct": _save_rgba(ov_pct),
+    }
+
+
+def _render_single_dilemma_segment(
+    ffmpeg_bin: str,
+    *,
+    bg_path: Path,
+    top_media: Path,
+    bot_media: Path,
+    layers: dict[str, Path],
+    voice_path: Path,
+    tick_path: Path,
+    gling_path: Path,
+    speech_dur_s: float,
+    output_mp4: Path,
+    fps: int = 30,
+) -> float:
+    """Render one complete dilemma clip (`speech` -> `3-2-1 tick` -> `GLING + %`)."""
+    total_d = speech_dur_s + _COUNTDOWN_S + _REVEAL_S
+    tick_ms = max(0, int(round(speech_dur_s * 1000)))
+    gling_ms = max(0, int(round((speech_dur_s + _COUNTDOWN_S) * 1000)))
+
+    tw, th = _TOP_BOX[2] - _TOP_BOX[0], _TOP_BOX[3] - _TOP_BOX[1]
+    bw, bh = _BOT_BOX[2] - _BOT_BOX[0], _BOT_BOX[3] - _BOT_BOX[1]
+
+    def _media_input(p: Path) -> list[str]:
+        if p.suffix.lower() == ".gif":
+            return ["-ignore_loop", "0", "-t", f"{total_d:.3f}", "-i", str(p)]
+        return ["-loop", "1", "-t", f"{total_d:.3f}", "-i", str(p)]
+
+    cmd: list[str] = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(bg_path),           # 0: bg
+        *_media_input(top_media),                                            # 1: top gif/img
+        *_media_input(bot_media),                                            # 2: bot gif/img
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["btn"]),      # 3: btn
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c3"]),       # 4: c3
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c2"]),       # 5: c2
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c1"]),       # 6: c1
+        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["pct"]),      # 7: pct
+        "-i", str(voice_path),                                               # 8: voice
+        "-i", str(tick_path),                                                # 9: tick 3s
+        "-i", str(gling_path),                                               # 10: gling
+    ]
+    t0 = speech_dur_s
+    t1 = speech_dur_s + 1.0
+    t2 = speech_dur_s + 2.0
+    t3 = speech_dur_s + 3.0
+
+    v_filter = (
+        f"[0:v]fps={fps},format=rgba[bg];"
+        f"[1:v]fps={fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},setsar=1,format=rgba[tm];"
+        f"[2:v]fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},setsar=1,format=rgba[bm];"
+        f"[bg][tm]overlay={_TOP_BOX[0]}:{_TOP_BOX[1]}:shortest=1[s1];"
+        f"[s1][bm]overlay={_BOT_BOX[0]}:{_BOT_BOX[1]}:shortest=1[s2];"
+        f"[s2][3:v]overlay=0:0:enable='lt(t,{t0:.3f})'[s3];"
+        f"[s3][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
+        f"[s4][5:v]overlay=0:0:enable='gte(t,{t1:.3f})*lt(t,{t2:.3f})'[s5];"
+        f"[s5][6:v]overlay=0:0:enable='gte(t,{t2:.3f})*lt(t,{t3:.3f})'[s6];"
+        f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})',format=yuv420p[vout]"
+    )
+    a_filter = (
+        f"[8:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.05[va];"
+        f"[9:a]aresample=44100,aformat=channel_layouts=stereo,adelay={tick_ms}|{tick_ms},volume=0.85[ta];"
+        f"[10:a]aresample=44100,aformat=channel_layouts=stereo,adelay={gling_ms}|{gling_ms},volume=0.95[ga];"
+        f"[va][ta][ga]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,"
+        f"apad=whole_dur={total_d:.3f},atrim=0:{total_d:.3f}[aout]"
+    )
+    cmd.extend(
+        [
+            "-filter_complex", f"{v_filter};{a_filter}",
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-t", f"{total_d:.3f}",
+            str(output_mp4),
+        ]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise VideoBuildError(f"Dilemma segment render failed ({proc.returncode}): {proc.stderr[-300:]}")
+    return total_d
+
+
+async def build_dilemma_video(
+    dilemmas: Sequence[AnimeDilemma],
+    *,
+    elevenlabs: ElevenLabsClient,
+    music_path: Path | None = None,
+    music_label: str = "sans musique",
+    output_dir: str | Path = "data/videos",
+    voice_id: str | None = None,
+) -> DilemmaVideoResult:
+    """Render a full multi-dilemma 1080×1920 MP4 with GIFs, distinct voice, timer/gling SFX & BGM."""
+    if not dilemmas:
+        raise VideoBuildError("Aucun dilemme fourni.")
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    chosen_voice = (voice_id or get_dilemma_voice_id()).strip()
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final_path = out_dir / f"dilemma_{uuid.uuid4().hex[:10]}.mp4"
+
+    with tempfile.TemporaryDirectory(prefix="dlm_") as td:
+        tmp = Path(td)
+        tick_wav, gling_wav = await asyncio.to_thread(synthesize_sfx_wavs, tmp)
+
+        seg_paths: list[Path] = []
+        total_dur = 0.0
+        for idx, dil in enumerate(dilemmas):
+            spoken = normalize_french_tts_punctuation(f"{dil.benefit_text}, {dil.downside_text}")
+            speech = await elevenlabs.synthesize_with_timestamps(spoken, voice_id=chosen_voice)
+            v_path = tmp / f"v_{idx}.mp3"
+            v_path.write_bytes(speech.audio_bytes)
+            speech_dur = _probe_audio_duration(v_path, max(1.8, speech.duration_s + 0.25))
+
+            top_media = await fetch_character_media(dil.benefit_gif_query, tmp, f"top_{idx}")
+            bot_media = await fetch_character_media(dil.downside_gif_query, tmp, f"bot_{idx}")
+
+            raw_layers = await asyncio.to_thread(render_dilemma_layers, dil)
+            layer_paths: dict[str, Path] = {}
+            for lname, lbytes in raw_layers.items():
+                lp = tmp / f"l_{idx}_{lname}.png"
+                lp.write_bytes(lbytes)
+                layer_paths[lname] = lp
+
+            seg_mp4 = tmp / f"seg_{idx}.mp4"
+            seg_d = await asyncio.to_thread(
+                _render_single_dilemma_segment,
+                ffmpeg_bin,
+                bg_path=layer_paths["bg"],
+                top_media=top_media,
+                bot_media=bot_media,
+                layers=layer_paths,
+                voice_path=v_path,
+                tick_path=tick_wav,
+                gling_path=gling_wav,
+                speech_dur_s=speech_dur,
+                output_mp4=seg_mp4,
+            )
+            seg_paths.append(seg_mp4)
+            total_dur += seg_d
+
+        # Concatenate all dilemma segments seamlessly & overlay optional YouTube/local BGM
+        concat_list = tmp / "concat.txt"
+        concat_list.write_text(
+            "\n".join(f"file '{p.as_posix()}'" for p in seg_paths),
+            encoding="utf-8",
+        )
+        if music_path is not None and music_path.is_file():
+            fade_st = max(0.0, total_dur - 1.5)
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-stream_loop", "-1", "-i", str(music_path),
+                "-filter_complex",
+                f"[1:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.14,"
+                f"afade=t=in:st=0:d=0.4,afade=t=out:st={fade_st:.2f}:d=1.5[bgm];"
+                f"[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]",
+                "-map", "0:v", "-map", "[aout]",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                "-t", f"{total_dur:.3f}",
+                str(final_path),
+            ]
+        else:
+            cmd = [
+                ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-c", "copy", "-movflags", "+faststart",
+                str(final_path),
+            ]
+        proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise VideoBuildError(f"Dilemma concat failed ({proc.returncode}): {proc.stderr[-300:]}")
+
+    cleanup_old_videos(out_dir)
+    return DilemmaVideoResult(
+        mp4_path=final_path,
+        dilemmas=tuple(dilemmas),
+        duration_s=total_dur,
+        music_label=music_label,
+        voice_id_used=chosen_voice,
+    )

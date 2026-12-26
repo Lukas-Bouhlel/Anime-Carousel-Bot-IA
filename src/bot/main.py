@@ -21,6 +21,7 @@ from bot.handlers.admin import (
     publish_now_command,
 )
 from bot.handlers.callbacks import carousel_callback
+from bot.handlers.dilemma_handler import handle_dilemma_music_text
 from bot.handlers.commands import (
     SERVICE_KEY,
     carousel_command,
@@ -172,6 +173,8 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
     application.add_handler(CallbackQueryHandler(carousel_callback))
     # Admin text search reply for '🔍 Rechercher un anime' in s:actu30
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_actu30_search_text))
+    # Admin YouTube music link reply for '🔴 Dilemmes Anime (Choix %)' (separate group so both run)
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_dilemma_music_text), group=1)
 
     # Scheduled jobs
     register_jobs(application.job_queue)

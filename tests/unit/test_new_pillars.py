@@ -194,7 +194,7 @@ def test_actu30_segments_and_ffmpeg_cmd_mute_clips(tmp_path: Path) -> None:
 def test_studio_menu_has_only_four_pillars_and_valid_callbacks() -> None:
     markup = build_studio_category_keyboard()
     cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
-    assert cbs == ["s:month", "s:trib", "s:2027", "s:actu30"]
+    assert cbs == ["s:month", "s:trib", "s:2027", "s:actu30", "s:dilemma"]
     for cb in cbs + [f"s:a30ok:{i}" for i in range(6)]:
         assert len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES
     for row in build_studio_actions_keyboard(Category.TOP_MOIS).inline_keyboard:
