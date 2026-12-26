@@ -54,7 +54,11 @@ from bot.services.slide_renderer import (
     _wrap_to_pixel_width,
 )
 from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
-from bot.services.trailer_extractor import fetch_full_muted_trailer
+from bot.services.trailer_extractor import (
+    fetch_full_muted_trailer,
+    fetch_longer_official_trailer,
+    probe_clip_duration,
+)
 from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
 
 logger = logging.getLogger(__name__)
@@ -154,6 +158,7 @@ class BeatSegment:
     zoom_in: bool
     second_overlay_path: Path | None = None
     second_overlay_at_s: float = 0.0
+    loop_clip: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,23 +436,19 @@ async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
 ) -> str:
-    """Write a natural, human 4-beat French breaking-news script (~75-92 words, ~30-35s)."""
+    """Write a natural, human ~28s French breaking-news script (~62-74 words, no studio filler)."""
     from bot.services.elevenlabs_client import normalize_french_tts_punctuation
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
-    studio_txt = f"animé par {item.studio}" if item.studio else "qui fait déjà beaucoup parler"
     status_txt = "officiellement confirmé" if item.is_official else "annoncé"
-    trailer_txt = "Et un trailer officiel est déjà disponible ! " if item.has_trailer else ""
     outro_line = (
-        "Alors, cette annonce, elle vous hype ou pas ? "
+        "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
-        f"C'est officiel ! {item.title} revient et ça risque de faire énormément de bruit. "
-        f"Ce nouveau projet {item.format_label.lower()} est {status_txt} pour le {spoken_date}, {studio_txt}. "
-        f"{trailer_txt}"
-        "C'est clairement l'une des sorties les plus attendues par la communauté anime, "
-        "avec des attentes immenses sur la qualité de l'animation et la suite de l'histoire. "
+        f"C'est officiel ! {item.title} revient : sa sortie est {status_txt} pour le {spoken_date}. "
+        "On va pouvoir se replonger dans cet univers et découvrir la suite de l'histoire, "
+        "avec une ambiance et une animation qui promettent de faire vibrer tous les fans dès le retour de la série. "
         f"{outro_line}"
     )
     if generator is None:
@@ -455,21 +456,20 @@ async def write_actu30_script(
 
     prompt = (
         "Tu es un créateur TikTok anime francophone naturel, chaleureux et captivant (jamais robotique ni survolté).\n"
-        "Écris un script VOIX OFF fluide et humain d'environ 30 à 35 SECONDES "
-        "(OBLIGATOIREMENT entre 75 et 92 mots, avec des virgules et des points naturels pour bien respirer).\n"
+        "Écris un script VOIX OFF fluide et humain d'environ 28 SECONDES "
+        "(OBLIGATOIREMENT entre 62 et 74 mots, avec des virgules et des points naturels pour bien respirer).\n"
         f"Annonce : {item.title}\n"
-        f"Format : {item.format_label}\n"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
-        f"Studio : {item.studio or 'Non précisé'}\n"
-        f"Trailer officiel dispo : {'Oui' if item.has_trailer else 'Non'}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
         "EXEMPLE EXACT DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier cet anime) :\n"
         "« C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n\n"
-        "Respecte EXACTEMENT cette structure en 4 temps :\n"
-        "1. 0–3s : Accroche naturelle et humaine (si tu connais un personnage principal célèbre et certain, tu peux le nommer).\n"
-        "2. 3–20s : Les détails concrets (date exacte, studio, format, ambiance / ce qu'on sait vraiment du synopsis).\n"
-        "3. 20–26s : Pourquoi c'est une sortie majeure / ce que les fans attendent le plus.\n"
-        f"4. 26–30s : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
+        "Respecte EXACTEMENT cette structure :\n"
+        "1. Début (0–5s) : Accroche naturelle et humaine avec le retour / la date (nomme un personnage principal connu si certain).\n"
+        "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "
+        "Ex de tournure : « On va pouvoir se replonger dans les intrigues politiques et les mystères du palais... ».\n"
+        "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
+        "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
+        f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
         "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
@@ -485,8 +485,8 @@ async def write_actu30_script(
             if attempt == 0
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
-                f"({len(best_cleaned.split())} mots). Développe les détails concrets et l'enjeu pour atteindre "
-                "STRICTEMENT 75 à 92 mots naturels."
+                f"({len(best_cleaned.split())} mots). Développe les enjeux de l'histoire pour atteindre "
+                "STRICTEMENT 62 à 74 mots naturels (sans parler du studio)."
             )
         )
         try:
@@ -499,16 +499,23 @@ async def write_actu30_script(
             cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
             if len(cleaned.split()) > len(best_cleaned.split()):
                 best_cleaned = cleaned
-            if len(cleaned.split()) >= 62:
+            if len(cleaned.split()) >= 52:
                 break
         except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
             break
 
     if len(best_cleaned.split()) >= 35:
-        if "abonnez-vous pour ne pas rater la suite" not in best_cleaned.lower():
-            best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
-        return best_cleaned[:820]
+        if "donne envie" not in best_cleaned.lower():
+            best_cleaned = re.sub(
+                r"Alors,?\s*cette annonce.*$",
+                outro_line,
+                best_cleaned,
+                flags=re.IGNORECASE,
+            )
+            if "donne envie" not in best_cleaned.lower():
+                best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
+        return best_cleaned[:760]
     return fallback
 
 
@@ -725,6 +732,7 @@ def build_4beat_segments(
     anime_clips: Sequence[Path] = (),
     bg_clips: Sequence[Path] = (),
     full_trailer_path: Path | None = None,
+    trailer_duration_s: float | None = None,
     opening_s: float | None = None,
     closing_s: float | None = None,
 ) -> tuple[list[BeatSegment], int]:
@@ -748,22 +756,67 @@ def build_4beat_segments(
     key_visual = image_paths[0]
     why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
 
-    # Preferred mode: Opening cover -> continuous rolling muted trailer -> closing "TON AVIS ?"
+    # Preferred mode: Opening cover -> continuous non-repeating muted trailer -> closing "TON AVIS ?"
     if full_trailer_path is not None:
+        body_d = b2 + b3
+        usable_trailer_d = (
+            max(0.0, trailer_duration_s - 0.6)
+            if (trailer_duration_s is not None and trailer_duration_s > 0.0)
+            else None
+        )
+        # Never loop a short teaser over itself: play it ONCE, then fill remaining seconds
+        # with distinct official HD visuals (zero repeated frames).
+        if usable_trailer_d is not None and usable_trailer_d + 0.25 < body_d:
+            tr_d = max(3.0, min(body_d - 2.0, usable_trailer_d))
+            rem_d = max(1.0, body_d - tr_d)
+            fill_pool = list(image_paths[1:]) if len(image_paths) > 1 else [why_visual]
+            n_fill = min(len(fill_pool), max(1, int(round(rem_d / 3.5))))
+            fill_d = rem_d / n_fill
+            segs: list[BeatSegment] = [
+                BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
+                BeatSegment(
+                    beat=2,
+                    start_s=b1,
+                    duration_s=tr_d,
+                    asset_path=full_trailer_path,
+                    overlay_path=ov2,
+                    zoom_in=False,
+                    loop_clip=False,
+                ),
+            ]
+            t_cur = b1 + tr_d
+            for fi in range(n_fill):
+                segs.append(
+                    BeatSegment(
+                        beat=3,
+                        start_s=t_cur,
+                        duration_s=fill_d,
+                        asset_path=fill_pool[fi],
+                        overlay_path=ov3,
+                        zoom_in=(fi % 2 == 0),
+                    )
+                )
+                t_cur += fill_d
+            segs.append(
+                BeatSegment(beat=4, start_s=t_cur, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True)
+            )
+            return segs, 1 + n_fill
+
         return (
             [
                 BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
                 BeatSegment(
                     beat=2,
                     start_s=b1,
-                    duration_s=b2 + b3,
+                    duration_s=body_d,
                     asset_path=full_trailer_path,
                     overlay_path=ov2,
                     zoom_in=False,
                     second_overlay_path=ov3,
                     second_overlay_at_s=b2,
+                    loop_clip=(usable_trailer_d is None),
                 ),
-                BeatSegment(beat=4, start_s=b1 + b2 + b3, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True),
+                BeatSegment(beat=4, start_s=b1 + body_d, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True),
             ],
             1,
         )
@@ -843,7 +896,10 @@ def _build_actu30_ffmpeg_cmd(
         a_in = next_idx
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             # Video clips are ALWAYS muted (we never map their audio stream)
-            cmd.extend(["-stream_loop", "-1", "-t", f"{render_d:.3f}", "-i", str(seg.asset_path)])
+            if seg.loop_clip:
+                cmd.extend(["-stream_loop", "-1", "-t", f"{render_d:.3f}", "-i", str(seg.asset_path)])
+            else:
+                cmd.extend(["-t", f"{render_d:.3f}", "-i", str(seg.asset_path)])
         else:
             cmd.extend(["-i", str(seg.asset_path)])
         next_idx += 1
@@ -1000,6 +1056,18 @@ async def build_actu_30s_video(
     elif not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
         full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
         used_yt_trailer = full_trailer is not None
+    # Avoid repeating short teasers (e.g. 15s CM): search YouTube for a longer official trailer (>= 28s)
+    trailer_dur: float | None = probe_clip_duration(full_trailer) if full_trailer is not None else None
+    if not anime_clips and (full_trailer is None or (trailer_dur is not None and trailer_dur < 24.0)):
+        longer = await fetch_longer_official_trailer(
+            item.title,
+            exclude_id=item.trailer_id,
+            min_duration_s=28.0,
+        )
+        if longer is not None:
+            full_trailer = longer
+            trailer_dur = probe_clip_duration(longer)
+            used_yt_trailer = True
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
 
     ffmpeg_bin = resolve_ffmpeg_bin()
@@ -1049,6 +1117,7 @@ async def build_actu_30s_video(
             anime_clips=anime_clips,
             bg_clips=bg_clips,
             full_trailer_path=full_trailer,
+            trailer_duration_s=trailer_dur,
             opening_s=opening_s,
             closing_s=closing_s,
         )

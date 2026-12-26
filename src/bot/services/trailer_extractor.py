@@ -28,6 +28,25 @@ from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, resolve_ffmpeg
 logger = logging.getLogger(__name__)
 
 _YT_ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_REJECT_TITLE_WORDS: Final[tuple[str, ...]] = (
+    "reaction",
+    "review",
+    "explained",
+    "breakdown",
+    "amv",
+    "edit",
+    "opening",
+    "ending",
+    "ost",
+    "music video",
+    "episode",
+    "full movie",
+    "gameplay",
+    "walkthrough",
+)
+_CORE_STOPWORDS: Final[frozenset[str]] = frozenset(
+    {"the", "of", "and", "in", "to", "a", "an", "no", "season", "cour", "part", "movie", "arc", "tv", "2nd", "3rd", "4th"}
+)
 DEFAULT_TRAILER_CACHE_DIR: Final[Path] = Path("data/videos/trailer_cache")
 _MAX_SAMPLE_FRAMES: Final[int] = 75
 _DOWNLOAD_TIMEOUT_S: Final[float] = 60.0
@@ -455,3 +474,128 @@ async def fetch_full_muted_trailer(
         Path(cache_dir),
         max_duration_s=max_duration_s,
     )
+
+
+def pick_longer_trailer_candidate(
+    rows: Sequence[tuple[str, float, str]],
+    anime_title: str,
+    *,
+    exclude_id: str | None = None,
+    min_duration_s: float = 28.0,
+    max_duration_s: float = 300.0,
+) -> str | None:
+    """Pick the best matching longer official trailer ID from `(id, duration_s, title)` rows."""
+    raw_tokens = re.findall(r"[a-z0-9]+", anime_title.lower())
+    core_tokens = [t for t in raw_tokens if len(t) >= 3 and t not in _CORE_STOPWORDS]
+    if not core_tokens:
+        core_tokens = [t for t in raw_tokens if len(t) >= 2]
+    req_matches = min(2, len(core_tokens))
+
+    scored: list[tuple[int, float, str]] = []
+    for vid, dur, title in rows:
+        if not is_valid_youtube_id(vid) or (exclude_id and vid == exclude_id):
+            continue
+        if dur < min_duration_s or dur > max_duration_s:
+            continue
+        tl = title.lower()
+        if any(bad in tl for bad in _REJECT_TITLE_WORDS):
+            continue
+        hits = sum(1 for tok in core_tokens if tok in tl)
+        if hits < req_matches:
+            continue
+        score = hits * 10
+        if "official" in tl:
+            score += 8
+        if "trailer" in tl:
+            score += 6
+        if "pv" in tl or "main" in tl:
+            score += 3
+        if "crunchyroll" in tl or "netflix" in tl or "toho" in tl or "aniplex" in tl:
+            score += 4
+        if "movie" in tl and "movie" not in anime_title.lower() and "film" not in anime_title.lower():
+            score -= 10
+        scored.append((score, -abs(dur - 90.0), vid))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    return scored[0][2]
+
+
+def _search_longer_trailer_id_sync(
+    anime_title: str,
+    *,
+    exclude_id: str | None,
+    min_duration_s: float,
+) -> str | None:
+    # Strip "Cour N" / "Part N" so YouTube finds the full Season official trailer instead of a 15s CM
+    base_title = re.sub(r"\b(?:cour|part)\s+\d+\b", "", anime_title, flags=re.IGNORECASE)
+    base_title = " ".join(base_title.split()).strip() or anime_title
+    query = f"ytsearch6:{base_title} official trailer"
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "yt_dlp",
+                "--no-warnings",
+                "--flat-playlist",
+                "--socket-timeout",
+                "12",
+                "--print",
+                "%(id)s\t%(duration)s\t%(title)s",
+                query,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=25.0,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Longer trailer search skipped for %s: %s", base_title, exc)
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+
+    rows: list[tuple[str, float, str]] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        vid, dur_raw, title = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        try:
+            dur = float(dur_raw)
+        except ValueError:
+            continue
+        rows.append((vid, dur, title))
+    return pick_longer_trailer_candidate(
+        rows,
+        base_title,
+        exclude_id=exclude_id,
+        min_duration_s=min_duration_s,
+    )
+
+
+async def fetch_longer_official_trailer(
+    anime_title: str,
+    *,
+    exclude_id: str | None = None,
+    min_duration_s: float = 28.0,
+    cache_dir: str | Path = DEFAULT_TRAILER_CACHE_DIR,
+    max_duration_s: float = 90.0,
+) -> Path | None:
+    """Find & download a longer (>= 28s) official muted trailer when the AniList teaser is too short."""
+    vid = await asyncio.to_thread(
+        _search_longer_trailer_id_sync,
+        anime_title,
+        exclude_id=exclude_id,
+        min_duration_s=min_duration_s,
+    )
+    if not vid:
+        return None
+    logger.info("Found longer official trailer %s for %s", vid, anime_title)
+    return await fetch_full_muted_trailer(vid, trailer_site="youtube", cache_dir=cache_dir, max_duration_s=max_duration_s)
+
+
+def probe_clip_duration(path: Path) -> float:
+    """Return local MP4 duration in seconds (0.0 if unavailable)."""
+    return _probe_video_duration(path)

@@ -397,19 +397,13 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
         source_url="https://anilist.co/anime/1",
         cover_url="https://example.com/c.jpg",
     )
-    short_draft = (
-        "C'est officiel ! Maomao revient le 2 avril 2027 avec le studio OLM. "
-        "Une suite déjà très attendue par tous les fans d'intrigues impériales "
-        "qui espèrent une animation encore plus soignée pour cette nouvelle partie. "
-        "Ça promet du très lourd dès le printemps prochain."
-    )
+    short_draft = "C'est officiel ! Maomao revient le 2 avril 2027 pour la suite des mystères du palais."
     full_draft = (
         "C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être "
-        "confirmée pour le 2 avril 2027. Toujours animée par le studio OLM, cette deuxième partie "
-        "reprend les enquêtes et les mystères au cœur du palais impérial, là où l'histoire devenait "
-        "encore plus intense. Un trailer officiel est déjà en ligne et les premières images annoncent "
-        "une direction artistique magnifique. C'est clairement l'un des rendez-vous majeurs du printemps "
-        "2027 pour les fans de récits malins et captivants."
+        "confirmée pour le 2 avril 2027. On va pouvoir se replonger dans les intrigues politiques, "
+        "les complots et les enquêtes redoutables au cœur du palais impérial, avec une tension "
+        "qui monte encore d'un cran. Si vous avez aimé les premières saisons, ce retour s'annonce "
+        "tout simplement immanquable."
     )
     fake_gen = AsyncMock()
     fake_gen._text_model = "gemini-test"
@@ -420,4 +414,46 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     out = await write_actu30_script(item, fake_gen)
     assert fake_gen._post_json.await_count == 2
     assert "Maomao revient" in out
+    assert "elle vous donne envie ?" in out
     assert "abonnez-vous pour ne pas rater la suite !" in out
+    # Fallback also avoids studio filler
+    fb = await write_actu30_script(item, None)
+    assert "OLM" not in fb
+    assert "elle vous donne envie ?" in fb
+
+
+def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> None:
+    from bot.services.trailer_extractor import pick_longer_trailer_candidate
+
+    rows = [
+        ("xz4oxoJD0JQ", 15.0, "The Apothecary Diaries Season 3 Official Teaser"),  # excluded
+        ("1Xr9qWRKAmc", 16.0, "The Apothecary Diaries Season 3 Official Teaser"),  # too short
+        ("zzzzzzzzzzz", 180.0, "The Apothecary Diaries Season 3 Reaction Review"),  # rejected
+        ("4yoAbcCKMzQ", 161.0, "The Apothecary Diaries Movie Official Final Trailer"),  # movie penalized
+        ("9aFlpf00KZs", 118.0, "The Apothecary Diaries Season 3 | Official Trailer | Crunchyroll"),
+    ]
+    assert pick_longer_trailer_candidate(rows, "The Apothecary Diaries Season 3", exclude_id="xz4oxoJD0JQ") == "9aFlpf00KZs"
+
+    # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
+    cover = tmp_path / "cover.png"
+    vis1 = tmp_path / "banner.png"
+    vis2 = tmp_path / "char.png"
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    trailer = tmp_path / "teaser15.mp4"
+    trailer.write_bytes(b"mp4")
+    segs, _ = build_4beat_segments(
+        total_duration_s=28.0,
+        image_paths=[cover, vis1, vis2],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+        trailer_duration_s=15.0,
+        opening_s=3.0,
+        closing_s=4.0,
+    )
+    tr_seg = next(s for s in segs if s.asset_path == trailer)
+    assert tr_seg.loop_clip is False
+    assert tr_seg.duration_s <= 14.4
+    fill_assets = [s.asset_path for s in segs if s.beat == 3]
+    assert fill_assets and len(fill_assets) == len(set(fill_assets))
+    cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
+    assert "-stream_loop" not in cmd
