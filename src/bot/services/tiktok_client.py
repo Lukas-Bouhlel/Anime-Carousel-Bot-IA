@@ -51,6 +51,29 @@ def _update_env_tokens(env_path: Path, access_token: str, refresh_token: str | N
     env_path.write_text(content, encoding="utf-8")
 
 
+def _raise_tiktok_http_error(response: httpx.Response, label: str) -> None:
+    """Surface TikTok's JSON `error.code` (e.g. pending draft limit) instead of bare HTTP 400."""
+    if response.status_code < 400:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        code = str(body["error"].get("code") or "").strip()
+        msg = str(body["error"].get("message") or "").strip()
+        if code == "spam_risk_too_many_pending_share":
+            raise TikTokAPIError(
+                "Trop de brouillons TikTok en attente : ouvre TikTok, publie ou supprime des brouillons dans ta boîte puis réessaie."
+            )
+        if code and code != "ok":
+            raise TikTokAPIError(f"TikTok API error ({code}): {msg or code}")
+    try:
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise TikTokAPIError(f"{label}: {exc}") from exc
+
+
 class TikTokClient:
     """Uploads MP4 videos as TikTok drafts via `inbox/video/init/` (`video.upload` scope)."""
 
@@ -120,10 +143,7 @@ class TikTokClient:
             await self.refresh_access_token()
             response = await _post_init()
 
-        try:
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise TikTokAPIError(f"TikTok init HTTP error: {exc}") from exc
+        _raise_tiktok_http_error(response, "TikTok init HTTP error")
 
         payload = response.json()
         if not isinstance(payload, dict):
@@ -197,10 +217,7 @@ class TikTokClient:
         ):
             await self.refresh_access_token()
             response = await _post_init()
-        try:
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise TikTokAPIError(f"TikTok photo init HTTP error: {exc}") from exc
+        _raise_tiktok_http_error(response, "TikTok photo init HTTP error")
 
         payload = response.json()
         if not isinstance(payload, dict):

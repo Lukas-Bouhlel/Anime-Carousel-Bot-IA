@@ -143,3 +143,16 @@ async def test_init_inbox_video_upload_refreshes_on_401() -> None:
     res = await client.init_inbox_video_upload(2048)
     assert res.publish_id == "v_pub_retry"
     assert mock_http.post.await_count == 3
+
+
+async def test_init_inbox_video_upload_surfaces_pending_draft_limit_400() -> None:
+    req_init = httpx.Request("POST", "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/")
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(
+        400,
+        json={"error": {"code": "spam_risk_too_many_pending_share", "message": "spam_risk_too_many_pending_share"}},
+        request=req_init,
+    )
+    client = TikTokClient(access_token="tok_ok", http_client=mock_http)
+    with pytest.raises(TikTokAPIError, match="Trop de brouillons TikTok en attente"):
+        await client.init_inbox_video_upload(2048)
