@@ -94,7 +94,7 @@ async def _run_actu30_generation(
         query.edit_message_text,
         f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
         f"♪ Musique : <code>{music_lbl}</code>\n"
-        "1/3 Script + extrait trailer • 2/3 Couverture + Trailer continu (muet) + Fermeture • 3/3 Voix & Karaoké",
+        "1/3 Script 4 temps • 2/3 Couverture + Trailer continu (muet) + Fermeture • 3/3 Voix & Karaoké",
         None,
     )
     try:
@@ -103,7 +103,6 @@ async def _run_actu30_generation(
             elevenlabs=eleven,
             generator=ai_gen,
             music_path=chosen_music,
-            include_trailer_excerpt=True,
         )
     except (ElevenLabsError, VideoBuildError) as exc:
         await safe_edit(  # type: ignore[misc]
@@ -141,11 +140,7 @@ async def _run_actu30_generation(
         music_note = f" • ♪ {html.escape(result.music_name)}"
     else:
         music_note = ""
-    struct_line = (
-        f"<i>Structure : Couverture • Trailer + infos • Extrait trailer pur ({result.excerpt_duration_s:.1f}s) • « Ton avis ? »</i>"
-        if result.excerpt_duration_s > 0.0
-        else "<i>Structure : 0–3s Couverture • Trailer continu (muet) • 26–30s « Ton avis ? »</i>"
-    )
+    struct_line = "<i>Structure : 0–3s Couverture • Trailer continu (muet) • 26–30s « Ton avis ? »</i>"
     msg = update.effective_message
     details_part = "" if result.used_trailer_clips else f"{result.body_shot_count} plans détails • "
     if msg is not None:
@@ -334,8 +329,8 @@ async def handle_extra_studio_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             "⚡ <b>1 Actu en 30s (Vidéo TikTok)</b>\n"
-            "Choisis l'annonce à monter (🎬 = trailer vidéo + extrait pur en fin) :\n"
-            "<i>Couverture • Trailer + infos • Extrait trailer (~5.5s) • « Ton avis ? »</i>",
+            "Choisis l'annonce à monter (🎬 = trailer vidéo auto) :\n"
+            "<i>0–3s Couverture • 3–26s Trailer continu (muet) • 26–30s « Ton avis ? »</i>",
             _build_actu30_list_markup(hot_items),
         )
         return True
@@ -369,7 +364,7 @@ async def handle_extra_studio_callback(
             context.bot_data[_PENDING_ACTU30_SONGS_KEY] = tracks
             await query.answer()
             studio_txt = f" • {html.escape(cand.studio)}" if cand.studio else ""
-            tr_txt = " • 🎬 Trailer + extrait pur (~5.5s)" if cand.trailer_id else " • Visuels HD"
+            tr_txt = " • 🎬 Trailer continu (muet)" if cand.trailer_id else " • Visuels HD"
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
                 f"⚡ <b>{html.escape(cand.title)}</b>\n"

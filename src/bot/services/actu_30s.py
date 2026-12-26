@@ -33,7 +33,7 @@ from bot.services.anime_sources import (
     _franchise_key,
     fetch_kitsu_poster_url,
 )
-from bot.services.elevenlabs_client import ElevenLabsClient, WordTimestamp
+from bot.services.elevenlabs_client import ElevenLabsClient
 from bot.services.image_enhancer import enhance_image_bytes
 from bot.services.music_sync import MusicAnalysis, analyze_music_track, snap_to_beat
 from bot.services.narrated_video import (
@@ -154,8 +154,6 @@ class BeatSegment:
     zoom_in: bool
     second_overlay_path: Path | None = None
     second_overlay_at_s: float = 0.0
-    third_overlay_path: Path | None = None
-    third_overlay_at_s: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +171,6 @@ class Actu30VideoResult:
     used_trailer_clips: bool = False
     music_bpm: float | None = None
     music_start_s: float = 0.0
-    excerpt_duration_s: float = 0.0
 
 
 def _clean_short(raw: str | None, max_len: int = 360) -> str:
@@ -493,74 +490,6 @@ async def write_actu30_script(
     return fallback
 
 
-async def write_actu30_script_parts(
-    item: Actu30Candidate,
-    generator: GeminiCarouselGenerator | None,
-) -> tuple[str, str]:
-    """Write `(intro_and_details_script, closing_cta_script)` wrapping a pure trailer excerpt.
-
-    Part 1 covers the hook, verified details, hype reason, and hands off naturally to the
-    trailer showcase ("On vous laisse admirer un extrait du trailer !"). Part 2 plays right
-    after the excerpt on the 'TON AVIS ?' closing slide.
-    """
-    from bot.services.elevenlabs_client import normalize_french_tts_punctuation
-
-    spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
-    studio_txt = f"animé par {item.studio}" if item.studio else "qui fait déjà beaucoup parler"
-    status_txt = "officiellement daté" if item.is_official else "annoncé"
-    transition_line = "On vous laisse admirer un extrait du trailer !"
-    closing_line = (
-        "Alors, vous en avez pensé quoi de cet extrait ? "
-        "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
-    )
-    fallback_part1 = (
-        f"Grosse annonce anime ! {item.title} arrive et ça risque de tout casser. "
-        f"Ce projet {item.format_label.lower()} est {status_txt} pour le {spoken_date}, {studio_txt}. "
-        "Les attentes autour de l'animation et de l'ambiance sont déjà énormes dans la communauté. "
-        f"{transition_line}"
-    )
-    if generator is None:
-        return fallback_part1, closing_line
-
-    prompt = (
-        "Tu es un créateur TikTok anime francophone expert en actu rapide.\n"
-        "Écris UNIQUEMENT la première partie de la voix off (environ 18 à 23 SECONDES, "
-        "45 à 58 mots en français naturel parlé, avec des virgules et points pour respirer).\n"
-        f"Annonce : {item.title}\n"
-        f"Format : {item.format_label}\n"
-        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
-        f"Studio : {item.studio or 'Non précisé'}\n"
-        f"Contexte réel (interdit d'inventer) : {item.description[:450]}\n\n"
-        "Structure :\n"
-        "1. L'annonce choc immédiate (phrase courte).\n"
-        "2. Les détails concrets (date, studio, format, ce qu'on sait vraiment).\n"
-        "3. Pourquoi les fans l'attendent autant.\n"
-        f"4. Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {transition_line} »\n"
-        "Ne mets AUCUNE question finale ni 'abonne-toi' (ça arrive après l'extrait).\n"
-        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
-        "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 6 janvier 2027 », JAMAIS « AVR. » ni « JANV. »). "
-        "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
-        "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
-        "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à)."
-    )
-    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
-    try:
-        data = await generator._post_json(
-            url,
-            {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.6}},
-            timeout=25.0,
-        )
-        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-        cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
-        if len(cleaned.split()) >= 28:
-            if "extrait" not in cleaned.lower():
-                cleaned = f"{cleaned.rstrip('.!?')} ! {transition_line}"
-            return cleaned[:620], closing_line
-    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
-        logger.warning("Actu 30s part1 script fallback for %s: %s", item.title, exc)
-    return fallback_part1, closing_line
-
-
 async def download_actu30_assets(
     item: Actu30Candidate,
     *,
@@ -766,19 +695,6 @@ def render_beat_overlays(
     return (_save_rgba_png(ov1), _save_rgba_png(ov2), _save_rgba_png(ov3), _save_rgba_png(ov4))
 
 
-def render_excerpt_overlay(
-    *,
-    fonts_dir: str | Path | None = "assets/fonts",
-    handle: str = "@actumangaanime",
-) -> bytes:
-    """Render an ultra-clean transparent overlay for the pure trailer showcase excerpt."""
-    fdir = Path(fonts_dir) if fonts_dir is not None else None
-    ov = _top_scrim(Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0)), height=320, max_alpha=115)
-    d = ImageDraw.Draw(ov)
-    _draw_top_bar(d, "EXTRAIT TRAILER", _VIVID_RED, right_text=handle, fonts_dir=fdir)
-    return _save_rgba_png(ov)
-
-
 def build_4beat_segments(
     *,
     total_duration_s: float,
@@ -789,66 +705,26 @@ def build_4beat_segments(
     full_trailer_path: Path | None = None,
     opening_s: float | None = None,
     closing_s: float | None = None,
-    part1_duration_s: float | None = None,
-    excerpt_duration_s: float = 0.0,
-    excerpt_overlay_path: Path | None = None,
 ) -> tuple[list[BeatSegment], int]:
-    """Assemble the Actu 30s timeline (`0–3s` cover → continuous trailer → `[excerpt]` → closing).
+    """Assemble the Actu 30s timeline (`0–3s` cover → continuous trailer → `26–30s` closing).
 
     `opening_s` and `closing_s` optionally snap transitions onto the detected music drop/beat.
-    When `excerpt_duration_s > 0` and `part1_duration_s` is set, the trailer keeps rolling cleanly
-    without voice or subtitles under `excerpt_overlay_path` before fading to 'TON AVIS ?'.
     Falls back to multi-shot visuals when no continuous trailer is available.
     Returns `(segments, body_shot_count)`.
     """
     if not image_paths:
         raise VideoBuildError("Au moins un visuel HD est requis pour construire les 4 séquences.")
     b1, b2, b3, b4 = compute_beat_durations(total_duration_s)
-    ov1, ov2, ov3, ov4 = overlay_paths
-
-    key_visual = image_paths[0]
-    why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
-
-    # Showcase excerpt mode: Cover -> Trailer+Infos -> Pure Trailer Excerpt -> Closing "TON AVIS ?"
-    if full_trailer_path is not None and excerpt_duration_s > 0.0 and part1_duration_s is not None:
-        b1_ex = max(2.0, min(4.8, opening_s if opening_s is not None else 3.0))
-        part1_body_d = max(4.0, part1_duration_s - b1_ex)
-        ov2_end_d = round(part1_body_d * 0.65, 3)
-        trailer_total_d = part1_body_d + excerpt_duration_s
-        b4_ex = max(2.0, total_duration_s - b1_ex - trailer_total_d)
-        return (
-            [
-                BeatSegment(beat=1, start_s=0.0, duration_s=b1_ex, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
-                BeatSegment(
-                    beat=2,
-                    start_s=b1_ex,
-                    duration_s=trailer_total_d,
-                    asset_path=full_trailer_path,
-                    overlay_path=ov2,
-                    zoom_in=False,
-                    second_overlay_path=ov3,
-                    second_overlay_at_s=ov2_end_d,
-                    third_overlay_path=excerpt_overlay_path,
-                    third_overlay_at_s=part1_body_d,
-                ),
-                BeatSegment(
-                    beat=4,
-                    start_s=b1_ex + trailer_total_d,
-                    duration_s=b4_ex,
-                    asset_path=key_visual,
-                    overlay_path=ov4,
-                    zoom_in=True,
-                ),
-            ],
-            1,
-        )
-
     if opening_s is not None and closing_s is not None and total_duration_s >= 16.0:
         b1 = max(2.0, min(4.8, opening_s))
         b4 = max(2.8, min(5.2, closing_s))
         middle = max(6.0, total_duration_s - b1 - b4)
         b3 = min(6.0, max(2.5, round(middle * (6.0 / 23.0), 3)))
         b2 = max(3.0, middle - b3)
+    ov1, ov2, ov3, ov4 = overlay_paths
+
+    key_visual = image_paths[0]
+    why_visual = image_paths[1] if len(image_paths) >= 2 else key_visual
 
     # Preferred mode: Opening cover -> continuous rolling muted trailer -> closing "TON AVIS ?"
     if full_trailer_path is not None:
@@ -915,34 +791,6 @@ def build_4beat_segments(
     return segments, body_count
 
 
-def _build_bgm_volume_expr(
-    base_vol: float,
-    excerpt_window_s: tuple[float, float] | None,
-    *,
-    peak_vol: float = 0.42,
-    ramp_s: float = 0.40,
-) -> str:
-    """Build an FFmpeg `volume` expression that swells music smoothly during a trailer excerpt."""
-    if excerpt_window_s is None:
-        return f"{base_vol:.2f}"
-    e0, e1 = excerpt_window_s
-    if e1 - e0 <= ramp_s * 2.2:
-        return f"{base_vol:.2f}"
-    delta = peak_vol - base_vol
-    up_start = max(0.0, e0 - 0.10)
-    up_end = up_start + ramp_s
-    dn_end = e1 + 0.10
-    dn_start = dn_end - ramp_s
-    # Note: commas inside FFmpeg filter expressions must be escaped as `\,`
-    return (
-        f"if(lt(t\\,{up_start:.3f})\\,{base_vol:.2f}\\,"
-        f"if(lt(t\\,{up_end:.3f})\\,{base_vol:.2f}+{delta:.2f}*(t-{up_start:.3f})/{ramp_s:.3f}\\,"
-        f"if(lt(t\\,{dn_start:.3f})\\,{peak_vol:.2f}\\,"
-        f"if(lt(t\\,{dn_end:.3f})\\,{peak_vol:.2f}-{delta:.2f}*(t-{dn_start:.3f})/{ramp_s:.3f}\\,"
-        f"{base_vol:.2f}))))"
-    )
-
-
 def _build_actu30_ffmpeg_cmd(
     ffmpeg_bin: str,
     segments: Sequence[BeatSegment],
@@ -956,9 +804,6 @@ def _build_actu30_ffmpeg_cmd(
     music_volume: float = _DEFAULT_MUSIC_VOLUME,
     transition_s: float = 0.45,
     fps: int = 30,
-    voice2_path: Path | None = None,
-    voice2_start_s: float = 0.0,
-    excerpt_window_s: tuple[float, float] | None = None,
 ) -> list[str]:
     """Assemble Actu 30s MP4 (muted trailer + overlays + beat-synced xfade + karaoke + drop-aligned BGM)."""
     if not segments:
@@ -969,7 +814,7 @@ def _build_actu30_ffmpeg_cmd(
     safe_trans = max(0.0, min(transition_s, min_seg_d * 0.35)) if n > 1 else 0.0
 
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    seg_input_indices: list[tuple[int, int, int | None, int | None, float]] = []
+    seg_input_indices: list[tuple[int, int, int | None, float]] = []
     next_idx = 0
     for idx, seg in enumerate(segments):
         render_d = seg.duration_s + (safe_trans if idx < n - 1 else 0.0)
@@ -988,21 +833,11 @@ def _build_actu30_ffmpeg_cmd(
             ov2_in = next_idx
             cmd.extend(["-i", str(seg.second_overlay_path)])
             next_idx += 1
-        ov3_in: int | None = None
-        if seg.third_overlay_path is not None:
-            ov3_in = next_idx
-            cmd.extend(["-i", str(seg.third_overlay_path)])
-            next_idx += 1
-        seg_input_indices.append((a_in, ov_in, ov2_in, ov3_in, render_d))
+        seg_input_indices.append((a_in, ov_in, ov2_in, render_d))
 
     audio_idx = next_idx
     cmd.extend(["-i", str(audio_path)])
     next_idx += 1
-    voice2_idx: int | None = None
-    if voice2_path is not None:
-        voice2_idx = next_idx
-        cmd.extend(["-i", str(voice2_path)])
-        next_idx += 1
     bgm_idx: int | None = None
     if music_path is not None:
         bgm_idx = next_idx
@@ -1012,7 +847,7 @@ def _build_actu30_ffmpeg_cmd(
 
     filters: list[str] = []
     seg_labels: list[str] = []
-    for idx, (seg, (a_in, ov_in, ov2_in, ov3_in, render_d)) in enumerate(zip(segments, seg_input_indices, strict=True)):
+    for idx, (seg, (a_in, ov_in, ov2_in, render_d)) in enumerate(zip(segments, seg_input_indices, strict=True)):
         frames = max(1, int(round(render_d * fps)))
         if seg.asset_path.suffix.lower() in _VIDEO_EXTS:
             base_chain = (
@@ -1033,21 +868,7 @@ def _build_actu30_ffmpeg_cmd(
                 f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={fps},"
                 f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[b{idx}]"
             )
-        if ov2_in is not None and ov3_in is not None:
-            sw1 = seg.second_overlay_at_s
-            sw2 = seg.third_overlay_at_s
-            filters.append(
-                f"{base_chain};"
-                f"[{ov_in}:v]format=rgba[ov{idx}];"
-                f"[{ov2_in}:v]format=rgba[ov2_{idx}];"
-                f"[{ov3_in}:v]format=rgba[ov3_{idx}];"
-                f"[b{idx}][ov{idx}]overlay=0:0:format=auto:repeatlast=1:enable='lt(t,{sw1:.3f})'[t{idx}a];"
-                f"[t{idx}a][ov2_{idx}]overlay=0:0:format=auto:repeatlast=1:"
-                f"enable='gte(t,{sw1:.3f})*lt(t,{sw2:.3f})'[t{idx}b];"
-                f"[t{idx}b][ov3_{idx}]overlay=0:0:format=auto:repeatlast=1:"
-                f"enable='gte(t,{sw2:.3f})',format=yuv420p[v{idx}]"
-            )
-        elif ov2_in is not None:
+        if ov2_in is not None:
             sw = seg.second_overlay_at_s
             filters.append(
                 f"{base_chain};"
@@ -1093,41 +914,18 @@ def _build_actu30_ffmpeg_cmd(
         f"ass='{ass_escaped}'[vout]"
     )
 
-    if voice2_idx is not None:
-        delay_ms = max(0, int(round(voice2_start_s * 1000)))
-        voice_chain = (
-            f"[{audio_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[vp1];"
-            f"[{voice2_idx}:a]aresample=44100,aformat=channel_layouts=stereo,"
-            f"adelay={delay_ms}|{delay_ms},volume=1.0[vp2];"
-            f"[vp1][vp2]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
-            f"apad=whole_dur={duration_s:.3f},atrim=0:{duration_s:.3f}[voice]"
-        )
-        voice_map = "[voice]"
-    else:
-        voice_chain = f"[{audio_idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voice]"
-        voice_map = "[voice]"
-
     audio_map = f"{audio_idx}:a"
     if bgm_idx is not None:
         fade_out_d = min(1.8, max(0.3, duration_s * 0.2))
         fade_start = max(0.0, duration_s - fade_out_d)
-        bgm_vol_expr = _build_bgm_volume_expr(music_volume, excerpt_window_s)
-        vol_filter = (
-            f"volume='{bgm_vol_expr}':eval=frame"
-            if excerpt_window_s is not None
-            else f"volume={bgm_vol_expr}"
-        )
         filters.append(
-            f"{voice_chain};"
-            f"[{bgm_idx}:a]aresample=44100,aformat=channel_layouts=stereo,{vol_filter},"
+            f"[{audio_idx}:a]volume=1.0[voice];"
+            f"[{bgm_idx}:a]volume={music_volume:.2f},"
             f"afade=t=in:st=0:d=0.45,"
             f"afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
             f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
         )
         audio_map = "[aout]"
-    elif voice2_idx is not None:
-        filters.append(voice_chain)
-        audio_map = voice_map
 
     cmd.extend(
         [
@@ -1169,13 +967,9 @@ async def build_actu_30s_video(
     output_dir: str | Path = "data/videos",
     output_name: str | None = None,
     music_path: Path | None = None,
-    include_trailer_excerpt: bool = True,
 ) -> Actu30VideoResult:
-    """Produce a complete `1 Actu en 30s` 1080×1920 MP4 with ElevenLabs voice + BGM.
-
-    When a continuous trailer is available and `include_trailer_excerpt=True`, inserts a
-    clean ~5.5s music-swelled trailer showcase between Part 1 and the closing 'TON AVIS ?' CTA.
-    """
+    """Produce a complete 4-beat `1 Actu en 30s` 1080×1920 MP4 with ElevenLabs voice + BGM."""
+    script_text = await write_actu30_script(item, generator)
     hd_imgs, anime_clips, bg_clips = await download_actu30_assets(item, clips_dir=clips_dir)
     full_trailer: Path | None = None
     used_yt_trailer = False
@@ -1184,17 +978,7 @@ async def build_actu_30s_video(
     elif not anime_clips and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
         full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
         used_yt_trailer = full_trailer is not None
-
-    use_excerpt = bool(include_trailer_excerpt and full_trailer is not None)
-    if use_excerpt:
-        part1_script, part2_script = await write_actu30_script_parts(item, generator)
-        script_text = f"{part1_script} [EXTRAIT TRAILER] {part2_script}"
-        speech = await elevenlabs.synthesize_with_timestamps(part1_script)
-        speech2 = await elevenlabs.synthesize_with_timestamps(part2_script)
-    else:
-        script_text = await write_actu30_script(item, generator)
-        speech = await elevenlabs.synthesize_with_timestamps(script_text)
-        speech2 = None
+    speech = await elevenlabs.synthesize_with_timestamps(script_text)
 
     ffmpeg_bin = resolve_ffmpeg_bin()
     out_dir = Path(output_dir)
@@ -1203,60 +987,26 @@ async def build_actu_30s_video(
     chosen_music = music_path if (music_path is not None and music_path.is_file()) else pick_background_music(songs_dir)
 
     ov1_b, ov2_b, ov3_b, ov4_b = render_beat_overlays(item)
-    ov_excerpt_b = render_excerpt_overlay() if use_excerpt else None
 
     with tempfile.TemporaryDirectory(prefix="actu30_") as tmp_dir:
         tmp = Path(tmp_dir)
         audio_path = tmp / "voice.mp3"
         audio_path.write_bytes(speech.audio_bytes)
-        part1_dur = _probe_audio_duration(audio_path, speech.duration_s + 0.30)
-
-        voice2_path: Path | None = None
-        part2_dur = 0.0
-        if speech2 is not None:
-            voice2_path = tmp / "voice2.mp3"
-            voice2_path.write_bytes(speech2.audio_bytes)
-            part2_dur = _probe_audio_duration(voice2_path, speech2.duration_s + 0.35)
-
-        est_excerpt_s = 5.5 if use_excerpt else 0.0
-        est_total_s = (part1_dur + est_excerpt_s + part2_dur) if use_excerpt else (part1_dur + 0.15)
+        duration_s = _probe_audio_duration(audio_path, speech.duration_s + 0.45)
 
         music_analysis: MusicAnalysis | None = None
         opening_s: float | None = None
         closing_s: float | None = None
-        excerpt_dur = est_excerpt_s
         if chosen_music is not None:
-            music_analysis = await asyncio.to_thread(analyze_music_track, chosen_music, est_total_s)
+            music_analysis = await asyncio.to_thread(analyze_music_track, chosen_music, duration_s)
             if music_analysis.drop_offset_s is not None and 2.2 <= music_analysis.drop_offset_s <= 4.4:
                 opening_s = music_analysis.drop_offset_s
             else:
                 opening_s = snap_to_beat(3.0, music_analysis.beat_s, min_s=2.4, max_s=4.2)
-            if use_excerpt:
-                excerpt_dur = snap_to_beat(5.5, music_analysis.beat_s, min_s=4.5, max_s=6.5)
-            else:
-                closing_s = snap_to_beat(4.0, music_analysis.beat_s, min_s=3.4, max_s=4.8)
-
-        if use_excerpt and speech2 is not None:
-            voice2_start_s = part1_dur + excerpt_dur
-            duration_s = voice2_start_s + part2_dur
-            shifted_words = [
-                WordTimestamp(
-                    word=w.word,
-                    start_s=w.start_s + voice2_start_s,
-                    end_s=w.end_s + voice2_start_s,
-                )
-                for w in speech2.words
-            ]
-            all_words = [*speech.words, *shifted_words]
-            excerpt_window_s: tuple[float, float] | None = (part1_dur, voice2_start_s)
-        else:
-            voice2_start_s = 0.0
-            duration_s = part1_dur + 0.15
-            all_words = list(speech.words)
-            excerpt_window_s = None
+            closing_s = snap_to_beat(4.0, music_analysis.beat_s, min_s=3.4, max_s=4.8)
 
         ass_path = tmp / "captions.ass"
-        ass_path.write_text(build_tiktok_ass(all_words), encoding="utf-8")
+        ass_path.write_text(build_tiktok_ass(speech.words), encoding="utf-8")
 
         img_paths: list[Path] = []
         for idx, raw in enumerate(hd_imgs):
@@ -1270,11 +1020,6 @@ async def build_actu_30s_video(
             op.write_bytes(ov_raw)
             ov_paths.append(op)
 
-        ov_excerpt_path: Path | None = None
-        if ov_excerpt_b is not None:
-            ov_excerpt_path = tmp / "ov_excerpt.png"
-            ov_excerpt_path.write_bytes(ov_excerpt_b)
-
         segments, body_count = build_4beat_segments(
             total_duration_s=duration_s,
             image_paths=img_paths,
@@ -1284,9 +1029,6 @@ async def build_actu_30s_video(
             full_trailer_path=full_trailer,
             opening_s=opening_s,
             closing_s=closing_s,
-            part1_duration_s=part1_dur if use_excerpt else None,
-            excerpt_duration_s=excerpt_dur if use_excerpt else 0.0,
-            excerpt_overlay_path=ov_excerpt_path,
         )
 
         cmd = _build_actu30_ffmpeg_cmd(
@@ -1299,9 +1041,6 @@ async def build_actu_30s_video(
             music_path=chosen_music,
             music_start_s=music_analysis.start_s if music_analysis is not None else 0.0,
             transition_s=0.45,
-            voice2_path=voice2_path,
-            voice2_start_s=voice2_start_s,
-            excerpt_window_s=excerpt_window_s,
         )
         proc = await asyncio.to_thread(
             subprocess.run,
@@ -1331,12 +1070,11 @@ async def build_actu_30s_video(
         title=item.title,
         script_text=script_text,
         duration_s=duration_s,
-        voice_fallback_used=bool(speech.fallback_used or (speech2 is not None and speech2.fallback_used)),
+        voice_fallback_used=speech.fallback_used,
         used_local_clips=bool(anime_clips or bg_clips),
         body_shot_count=body_count,
         music_name=chosen_music.name if chosen_music is not None else None,
         used_trailer_clips=used_yt_trailer,
         music_bpm=music_analysis.bpm if music_analysis is not None else None,
         music_start_s=music_analysis.start_s if music_analysis is not None else 0.0,
-        excerpt_duration_s=excerpt_dur if use_excerpt else 0.0,
     )
