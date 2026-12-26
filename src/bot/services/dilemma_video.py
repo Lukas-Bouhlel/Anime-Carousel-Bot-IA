@@ -134,18 +134,18 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Luffy",
         downside_character="Luffy",
     ),
-    # 3 — PARTAGER (Gojo)
+    # 3 — PARTAGER (Naruto — ramens)
     AnimeDilemma(
-        benefit_text="Tu as l'Infini de Gojo",
-        benefit_highlight="Gojo",
-        benefit_gif_query="Satoru Gojo Hollow Purple Jujutsu Kaisen gif",
-        downside_text="Mais tu épouses la 1re personne sur Partager",
+        benefit_text="Tu obtiens le chakra infini de Naruto",
+        benefit_highlight="Naruto",
+        benefit_gif_query="Naruto Rasengan Sage Mode anime gif",
+        downside_text="Mais la 1re personne quand tu cliques sur Partager te paie des ramens",
         downside_highlight="Partager",
-        downside_gif_query="Satoru Gojo shocked Jujutsu Kaisen anime gif",
-        percentage=74,
+        downside_gif_query="Naruto eating ramen happy anime gif",
+        percentage=94,
         difficulty="partage",
-        benefit_character="Satoru Gojo",
-        downside_character="Satoru Gojo",
+        benefit_character="Naruto",
+        downside_character="Naruto",
     ),
     # 4 — ABONNÉ (Tanjiro)
     AnimeDilemma(
@@ -173,33 +173,7 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Saitama",
         downside_character="Saitama",
     ),
-    # 6 — ABONNÉ (Naruto)
-    AnimeDilemma(
-        benefit_text="Tu as le chakra de Naruto si tu t'abonnes",
-        benefit_highlight="Naruto",
-        benefit_gif_query="Naruto Rasengan anime gif",
-        downside_text="Mais plus tu attends, moins ton rang monte",
-        downside_highlight="attends",
-        downside_gif_query="Naruto Sage Mode anime gif",
-        percentage=90,
-        difficulty="abonne",
-        benefit_character="Naruto",
-        downside_character="Naruto",
-    ),
-    # 7 — PARTAGER (Levi)
-    AnimeDilemma(
-        benefit_text="Tu as le niveau de combat de Levi",
-        benefit_highlight="Levi",
-        benefit_gif_query="Levi Ackerman Attack on Titan action gif",
-        downside_text="Mais tu fais le ménage du 1er sur Partager",
-        downside_highlight="Partager",
-        downside_gif_query="Levi Ackerman cleaning Attack on Titan gif",
-        percentage=61,
-        difficulty="partage",
-        benefit_character="Levi Ackerman",
-        downside_character="Levi Ackerman",
-    ),
-    # 8 — ABONNÉ (Zoro)
+    # 6 — ABONNÉ (Zoro)
     AnimeDilemma(
         benefit_text="Tu as les sabres de Zoro si tu t'abonnes",
         benefit_highlight="Zoro",
@@ -211,6 +185,32 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         difficulty="abonne",
         benefit_character="Zoro",
         downside_character="Zoro",
+    ),
+    # 7 — PARTAGER (Gojo — mariage)
+    AnimeDilemma(
+        benefit_text="Tu as l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Satoru Gojo Hollow Purple Jujutsu Kaisen gif",
+        downside_text="Mais tu épouses la 1re personne quand tu cliques sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Satoru Gojo shocked Jujutsu Kaisen anime gif",
+        percentage=74,
+        difficulty="partage",
+        benefit_character="Satoru Gojo",
+        downside_character="Satoru Gojo",
+    ),
+    # 8 — ABONNÉ (Killua)
+    AnimeDilemma(
+        benefit_text="Tu as la vitesse de Killua si tu t'abonnes",
+        benefit_highlight="Killua",
+        benefit_gif_query="Killua Godspeed Hunter x Hunter anime gif",
+        downside_text="Mais plus tu tardes, moins tu es rapide",
+        downside_highlight="tardes",
+        downside_gif_query="Killua lightning Hunter x Hunter anime gif",
+        percentage=88,
+        difficulty="abonne",
+        benefit_character="Killua",
+        downside_character="Killua",
     ),
     # 9 — ENREGISTRER + PARTAGER (Sukuna)
     AnimeDilemma(
@@ -224,6 +224,32 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         difficulty="enregistre",
         benefit_character="Sukuna",
         downside_character="Sukuna",
+    ),
+    # 10 — ABONNÉ (Itachi)
+    AnimeDilemma(
+        benefit_text="Tu as le Sharingan d'Itachi si tu t'abonnes",
+        benefit_highlight="Itachi",
+        benefit_gif_query="Itachi Uchiha Sharingan Naruto anime gif",
+        downside_text="Mais les premiers abonnés maîtrisent Tsukuyomi",
+        downside_highlight="premiers",
+        downside_gif_query="Itachi Uchiha crows Naruto anime gif",
+        percentage=91,
+        difficulty="abonne",
+        benefit_character="Itachi",
+        downside_character="Itachi",
+    ),
+    # 11 — PARTAGER (Levi — ménage)
+    AnimeDilemma(
+        benefit_text="Tu as le niveau de combat de Levi",
+        benefit_highlight="Levi",
+        benefit_gif_query="Levi Ackerman Attack on Titan action gif",
+        downside_text="Mais tu fais le ménage de la 1re personne quand tu cliques sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Levi Ackerman cleaning Attack on Titan gif",
+        percentage=61,
+        difficulty="partage",
+        benefit_character="Levi Ackerman",
+        downside_character="Levi Ackerman",
     ),
 )
 
@@ -393,6 +419,11 @@ async def generate_dilemmas(
         "- NOMMER EXPLICITEMENT un personnage anime célèbre (`benefit_character` et `downside_character`) "
         "— ex : « Tu obtiens le Gear 5 de Luffy » / « Mais tu affrontes Sukuna chaque mois ». "
         "JAMAIS de phrase vague sans prénom de personnage !\n"
+        "- VRAI DILEMME DU POINT DE VUE DU SPECTATEUR (CRITIQUE) : mets-toi à la place d'un humain réel ! "
+        "La contrepartie doit VRAIMENT coûter cher dans la vraie vie ou en combat/survie (ex : affronter un boss "
+        "redoutable chaque mois, ne plus jamais dormir, perdre ton plat préféré, être traqué, ne plus utiliser ton "
+        "téléphone, perdre un sens). INTERDIT les fausses contreparties dont le spectateur se fiche totalement "
+        "(ex : « tu perds tes souvenirs de Sasuke », « Sakura te fait la tête », « tu oublies le nom d'un anime ») !\n"
         "- Avoir une requête GIF anglaise précise commençant par le nom complet du personnage + anime + `gif` "
         "(ex : « Satoru Gojo Jujutsu Kaisen gif », « Roronoa Zoro One Piece gif »).\n"
         "Mets les animes les plus connus (One Piece, Naruto, Dragon Ball, JJK, Demon Slayer, Attack on Titan, "
@@ -689,13 +720,24 @@ def _build_gif_queries(character_name: str, query: str, *, funny_mode: bool) -> 
     return list(dict.fromkeys(queries))
 
 
-def _rank_gif_candidate(pair: tuple[str, str], *, funny_mode: bool) -> tuple[int, int, int]:
+def _rank_gif_candidate(
+    pair: tuple[str, str],
+    *,
+    funny_mode: bool,
+    serious_only: bool = False,
+) -> tuple[int, int, int]:
     url_low = pair[0].lower()
     hay = f"{url_low} {pair[1].lower()}"
-    funny_score = 1 if (funny_mode and any(tok in hay for tok in _FUNNY_GIF_TOKENS)) else 0
+    is_funny = any(tok in hay for tok in _FUNNY_GIF_TOKENS)
+    if funny_mode:
+        mood_score = 1 if is_funny else 0
+    elif serious_only:
+        mood_score = -1 if is_funny else 0
+    else:
+        mood_score = 0
     hd_score = 1 if ("aaaad/" in url_low or "aaaac/" in url_low or "alphacoders" in url_low) else 0
     not_tiny = 0 if "aaaam/" in url_low else 1
-    return (funny_score, hd_score, not_tiny)
+    return (mood_score, hd_score, not_tiny)
 
 
 async def fetch_character_gif(
@@ -706,6 +748,7 @@ async def fetch_character_gif(
     *,
     exclude_sha256: set[str] | None = None,
     funny_mode: bool = False,
+    serious_only: bool = False,
 ) -> Path:
     """Fetch a STRICT animated `.gif` matching `character_name` (prefers HD Tenor/Alphacoders GIFs)."""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
@@ -717,8 +760,11 @@ async def fetch_character_gif(
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
         for q in queries:
             candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
-            # In funny mode, prioritize dancing/meme GIFs first; always prefer HD over tiny `AAAAM`.
-            candidates.sort(key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode), reverse=True)
+            # In funny mode, prioritize dancing/meme GIFs; on index 0 (`serious_only`), push memes down!
+            candidates.sort(
+                key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
+                reverse=True,
+            )
             for u, title in candidates:
                 if u in seen_urls:
                     continue
@@ -978,10 +1024,20 @@ def build_dilemma_ass(
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
-    top_lines = _wrap_ass_lines(dilemma.benefit_text, max_line_chars=26)
-    bot_lines = _wrap_ass_lines(dilemma.downside_text, max_line_chars=26)
-    top_fs = 44 if len(top_lines) >= 3 or len(dilemma.benefit_text) > 38 else 52
-    bot_fs = 44 if len(bot_lines) >= 3 or len(dilemma.downside_text) > 38 else 52
+    top_wrap = 34 if len(dilemma.benefit_text) > 52 else 26
+    bot_wrap = 34 if len(dilemma.downside_text) > 52 else 26
+    top_lines = _wrap_ass_lines(dilemma.benefit_text, max_line_chars=top_wrap)
+    bot_lines = _wrap_ass_lines(dilemma.downside_text, max_line_chars=bot_wrap)
+
+    def _pick_fs(text: str, lines: Sequence[Sequence[str]]) -> int:
+        if len(text) > 56 or len(lines) >= 3:
+            return 36
+        if len(text) > 38:
+            return 44
+        return 52
+
+    top_fs = _pick_fs(dilemma.benefit_text, top_lines)
+    bot_fs = _pick_fs(dilemma.downside_text, bot_lines)
     top_prefix = f"{{\\q2\\pos(540,758)\\fs{top_fs}}}"
     bot_prefix = f"{{\\q2\\pos(540,1158)\\fs{bot_fs}}}"
 
@@ -1590,6 +1646,7 @@ async def build_dilemma_video(
                 f"top_{idx}",
                 exclude_sha256=used_gif_digests,
                 funny_mode=(idx, "top") in funny_slots,
+                serious_only=(idx == 0),
             )
             bot_media = await fetch_character_gif(
                 d_char,
@@ -1598,6 +1655,7 @@ async def build_dilemma_video(
                 f"bot_{idx}",
                 exclude_sha256=used_gif_digests,
                 funny_mode=(idx, "bot") in funny_slots,
+                serious_only=(idx == 0),
             )
 
             raw_layers = await asyncio.to_thread(render_dilemma_layers, dil, include_static_text=False)

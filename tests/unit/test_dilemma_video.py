@@ -192,7 +192,7 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     assert is_landscape_16_9(360, 640, strict=False) is False
 
     # Every subscribe hook motivates positively and alternates strictly every 2 videos with like/save/share!
-    assert len(_ENGAGEMENT_HOOK_DILEMMAS) == 10
+    assert len(_ENGAGEMENT_HOOK_DILEMMAS) == 12
     for i, h in enumerate(_ENGAGEMENT_HOOK_DILEMMAS):
         if i % 2 == 0:
             assert h.difficulty == "abonne"
@@ -201,7 +201,11 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
         else:
             assert h.difficulty in {"enregistre", "partage"}
     assert any(h.difficulty == "enregistre" and "likes" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
-    assert any(h.difficulty == "partage" and "partager" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
+    assert any(
+        h.difficulty == "partage" and "quand tu cliques sur partager" in h.downside_text.lower()
+        for h in _ENGAGEMENT_HOOK_DILEMMAS
+    )
+    assert any("ramens" in h.downside_text.lower() and "naruto" in h.benefit_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
 
     qs = _build_gif_queries("Madara", "Madara Uchiha Naruto gif", funny_mode=True)
     assert "Madara dancing funny anime gif" in qs[0]
@@ -211,3 +215,8 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     serious_pair = ("https://media.tenor.com/AAAAC/madara-fight.gif", "Madara Uchiha fight")
     assert _rank_gif_candidate(funny_pair, funny_mode=True) > _rank_gif_candidate(serious_pair, funny_mode=True)
     assert _rank_gif_candidate(serious_pair, funny_mode=False) > _rank_gif_candidate(funny_pair, funny_mode=False)
+    # On index 0 (`serious_only=True`), even an HD meme GIF ranks BELOW a serious clip!
+    hd_funny = ("https://media.tenor.com/AAAAC/madara-dancing.gif", "Madara dancing meme")
+    assert _rank_gif_candidate(serious_pair, funny_mode=False, serious_only=True) > _rank_gif_candidate(
+        hd_funny, funny_mode=False, serious_only=True
+    )
