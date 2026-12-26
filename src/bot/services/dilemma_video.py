@@ -1077,6 +1077,46 @@ def render_dilemma_layers(
     }
 
 
+def _run_ffmpeg(cmd: list[str], *, timeout_s: float, label: str) -> subprocess.CompletedProcess[str]:
+    """Run FFmpeg with a hard timeout so a bad GIF or filtergraph can never hang the bot."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        raise VideoBuildError(f"FFmpeg timeout ({label}, >{int(timeout_s)}s).") from exc
+
+
+def _preconvert_media_to_mp4(
+    ffmpeg_bin: str,
+    media_path: Path,
+    *,
+    width: int,
+    height: int,
+    duration_s: float,
+    output_mp4: Path,
+    fps: int = 30,
+) -> Path:
+    """Pre-convert a looping GIF/image into a bounded MP4 (avoids FFmpeg `-ignore_loop 0` deadlocks)."""
+    in_args = (
+        ["-ignore_loop", "0", "-t", f"{duration_s:.3f}", "-i", str(media_path)]
+        if media_path.suffix.lower() == ".gif"
+        else ["-loop", "1", "-t", f"{duration_s:.3f}", "-i", str(media_path)]
+    )
+    cmd = [
+        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+        *in_args,
+        "-vf",
+        f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,"
+        f"crop={width}:{height},setsar=1,format=yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-an",
+        "-t", f"{duration_s:.3f}",
+        str(output_mp4),
+    ]
+    proc = _run_ffmpeg(cmd, timeout_s=30.0, label=f"preconvert {media_path.name}")
+    if proc.returncode != 0 or not output_mp4.is_file():
+        raise VideoBuildError(f"GIF preconvert failed ({proc.returncode}): {proc.stderr[-240:]}")
+    return output_mp4
+
+
 def _render_single_dilemma_segment(
     ffmpeg_bin: str,
     *,
@@ -1100,64 +1140,72 @@ def _render_single_dilemma_segment(
     tw, th = _TOP_BOX[2] - _TOP_BOX[0], _TOP_BOX[3] - _TOP_BOX[1]
     bw, bh = _BOT_BOX[2] - _BOT_BOX[0], _BOT_BOX[3] - _BOT_BOX[1]
 
-    def _media_input(p: Path) -> list[str]:
-        if p.suffix.lower() == ".gif":
-            return ["-ignore_loop", "0", "-t", f"{total_d:.3f}", "-i", str(p)]
-        return ["-loop", "1", "-t", f"{total_d:.3f}", "-i", str(p)]
+    top_mp4 = output_mp4.with_name(f"{output_mp4.stem}_top.mp4")
+    bot_mp4 = output_mp4.with_name(f"{output_mp4.stem}_bot.mp4")
+    try:
+        _preconvert_media_to_mp4(
+            ffmpeg_bin, top_media, width=tw, height=th, duration_s=total_d, output_mp4=top_mp4, fps=fps
+        )
+        _preconvert_media_to_mp4(
+            ffmpeg_bin, bot_media, width=bw, height=bh, duration_s=total_d, output_mp4=bot_mp4, fps=fps
+        )
 
-    cmd: list[str] = [
-        ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(bg_path),           # 0: bg
-        *_media_input(top_media),                                            # 1: top gif/img
-        *_media_input(bot_media),                                            # 2: bot gif/img
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["btn"]),      # 3: btn
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c3"]),       # 4: c3
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c2"]),       # 5: c2
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c1"]),       # 6: c1
-        "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["pct"]),      # 7: pct
-        "-i", str(voice_path),                                               # 8: voice
-        "-i", str(tick_path),                                                # 9: tick 3s
-        "-i", str(gling_path),                                               # 10: gling
-    ]
-    t0 = speech_dur_s
-    t1 = speech_dur_s + 1.0
-    t2 = speech_dur_s + 2.0
-    t3 = speech_dur_s + 3.0
-
-    ass_tail = f",ass='{escape_ass_filter_path(ass_path)}'" if ass_path is not None else ""
-    v_filter = (
-        f"[0:v]fps={fps},format=rgba[bg];"
-        f"[1:v]fps={fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},setsar=1,format=rgba[tm];"
-        f"[2:v]fps={fps},scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},setsar=1,format=rgba[bm];"
-        f"[bg][tm]overlay={_TOP_BOX[0]}:{_TOP_BOX[1]}:shortest=1[s1];"
-        f"[s1][bm]overlay={_BOT_BOX[0]}:{_BOT_BOX[1]}:shortest=1[s2];"
-        f"[s2][3:v]overlay=0:0:enable='lt(t,{t0:.3f})'[s3];"
-        f"[s3][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
-        f"[s4][5:v]overlay=0:0:enable='gte(t,{t1:.3f})*lt(t,{t2:.3f})'[s5];"
-        f"[s5][6:v]overlay=0:0:enable='gte(t,{t2:.3f})*lt(t,{t3:.3f})'[s6];"
-        f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})'{ass_tail},format=yuv420p[vout]"
-    )
-    a_filter = (
-        f"[8:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.05[va];"
-        f"[9:a]aresample=44100,aformat=channel_layouts=stereo,adelay={tick_ms}|{tick_ms},volume=0.85[ta];"
-        f"[10:a]aresample=44100,aformat=channel_layouts=stereo,adelay={gling_ms}|{gling_ms},volume=0.95[ga];"
-        f"[va][ta][ga]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,"
-        f"apad=whole_dur={total_d:.3f},atrim=0:{total_d:.3f}[aout]"
-    )
-    cmd.extend(
-        [
-            "-filter_complex", f"{v_filter};{a_filter}",
-            "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-maxrate", "4200k", "-bufsize", "8400k", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "160k", "-t", f"{total_d:.3f}",
-            str(output_mp4),
+        cmd: list[str] = [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(bg_path),           # 0: bg
+            "-i", str(top_mp4),                                                  # 1: top mp4
+            "-i", str(bot_mp4),                                                  # 2: bot mp4
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["btn"]),      # 3: btn
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c3"]),       # 4: c3
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c2"]),       # 5: c2
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["c1"]),       # 6: c1
+            "-loop", "1", "-t", f"{total_d:.3f}", "-i", str(layers["pct"]),      # 7: pct
+            "-i", str(voice_path),                                               # 8: voice
+            "-i", str(tick_path),                                                # 9: tick 3s
+            "-i", str(gling_path),                                               # 10: gling
         ]
-    )
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise VideoBuildError(f"Dilemma segment render failed ({proc.returncode}): {proc.stderr[-300:]}")
-    return total_d
+        t0 = speech_dur_s
+        t1 = speech_dur_s + 1.0
+        t2 = speech_dur_s + 2.0
+        t3 = speech_dur_s + 3.0
+
+        ass_tail = f",ass='{escape_ass_filter_path(ass_path)}'" if ass_path is not None else ""
+        v_filter = (
+            f"[0:v]fps={fps},format=rgba[bg];"
+            f"[1:v]fps={fps},format=rgba[tm];"
+            f"[2:v]fps={fps},format=rgba[bm];"
+            f"[bg][tm]overlay={_TOP_BOX[0]}:{_TOP_BOX[1]}:eof_action=repeat:shortest=1[s1];"
+            f"[s1][bm]overlay={_BOT_BOX[0]}:{_BOT_BOX[1]}:eof_action=repeat:shortest=1[s2];"
+            f"[s2][3:v]overlay=0:0:enable='lt(t,{t0:.3f})'[s3];"
+            f"[s3][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
+            f"[s4][5:v]overlay=0:0:enable='gte(t,{t1:.3f})*lt(t,{t2:.3f})'[s5];"
+            f"[s5][6:v]overlay=0:0:enable='gte(t,{t2:.3f})*lt(t,{t3:.3f})'[s6];"
+            f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})'{ass_tail},format=yuv420p[vout]"
+        )
+        a_filter = (
+            f"[8:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.05[va];"
+            f"[9:a]aresample=44100,aformat=channel_layouts=stereo,adelay={tick_ms}|{tick_ms},volume=0.85[ta];"
+            f"[10:a]aresample=44100,aformat=channel_layouts=stereo,adelay={gling_ms}|{gling_ms},volume=0.95[ga];"
+            f"[va][ta][ga]amix=inputs=3:duration=longest:dropout_transition=0:normalize=0,"
+            f"apad=whole_dur={total_d:.3f},atrim=0:{total_d:.3f}[aout]"
+        )
+        cmd.extend(
+            [
+                "-filter_complex", f"{v_filter};{a_filter}",
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-maxrate", "4200k", "-bufsize", "8400k", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "160k", "-t", f"{total_d:.3f}",
+                str(output_mp4),
+            ]
+        )
+        proc = _run_ffmpeg(cmd, timeout_s=90.0, label=f"segment {output_mp4.stem}")
+        if proc.returncode != 0:
+            raise VideoBuildError(f"Dilemma segment render failed ({proc.returncode}): {proc.stderr[-300:]}")
+        return total_d
+    finally:
+        top_mp4.unlink(missing_ok=True)
+        bot_mp4.unlink(missing_ok=True)
 
 
 # Single-word French phonetic respellings for ElevenLabs TTS (`eleven_multilingual_v2`).
@@ -1552,7 +1600,7 @@ async def build_dilemma_video(
                 "-c", "copy", "-movflags", "+faststart",
                 str(final_path),
             ]
-        proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False)
+        proc = await asyncio.to_thread(_run_ffmpeg, cmd, timeout_s=120.0, label="concat")
         if proc.returncode != 0:
             raise VideoBuildError(f"Dilemma concat failed ({proc.returncode}): {proc.stderr[-300:]}")
 
@@ -1572,7 +1620,7 @@ async def build_dilemma_video(
             "-c:a", "copy", "-movflags", "+faststart",
             str(shrunk_path),
         ]
-        s_proc = await asyncio.to_thread(subprocess.run, shrink_cmd, capture_output=True, text=True, check=False)
+        s_proc = await asyncio.to_thread(_run_ffmpeg, shrink_cmd, timeout_s=120.0, label="compress <50MB")
         if s_proc.returncode == 0 and shrunk_path.is_file():
             shrunk_path.replace(final_path)
         else:
