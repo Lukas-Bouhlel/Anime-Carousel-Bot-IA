@@ -107,12 +107,12 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_character="Satoru Gojo",
     ),
     AnimeDilemma(
-        benefit_text="Tu obtiens la puissance de Goku",
+        benefit_text="Tu as la puissance de Goku si tu t'abonnes",
         benefit_highlight="Goku",
         benefit_gif_query="Goku Super Saiyan aura Dragon Ball gif",
-        downside_text="Mais plus il y a d'abonnés, plus elle baisse",
-        downside_highlight="d'abonnés",
-        downside_gif_query="Goku surprised Dragon Ball anime gif",
+        downside_text="Mais plus tu tardes, moins tu es puissant",
+        downside_highlight="tardes",
+        downside_gif_query="Goku Ultra Instinct Dragon Ball anime gif",
         percentage=92,
         difficulty="abonne",
         benefit_character="Goku",
@@ -131,13 +131,13 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_character="Naruto",
     ),
     AnimeDilemma(
-        benefit_text="Tu maîtrises le Gear 5 de Luffy",
+        benefit_text="Tu as le Gear 5 de Luffy si tu t'abonnes",
         benefit_highlight="Luffy",
         benefit_gif_query="Luffy Gear 5 One Piece anime gif",
-        downside_text="Mais ta prime baisse si tu t'abonnes pas",
-        downside_highlight="t'abonnes",
-        downside_gif_query="Luffy shocked funny One Piece anime gif",
-        percentage=88,
+        downside_text="Mais plus tu attends, moins ta prime monte",
+        downside_highlight="attends",
+        downside_gif_query="Luffy laughing Gear 5 One Piece gif",
+        percentage=89,
         difficulty="abonne",
         benefit_character="Luffy",
         downside_character="Luffy",
@@ -155,13 +155,13 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_character="Levi Ackerman",
     ),
     AnimeDilemma(
-        benefit_text="Tu manies le sabre solaire de Tanjiro",
+        benefit_text="Tu as le sabre de Tanjiro si tu t'abonnes",
         benefit_highlight="Tanjiro",
         benefit_gif_query="Tanjiro Hinokami Kagura Demon Slayer gif",
-        downside_text="Mais seuls les premiers abonnés l'obtiennent",
-        downside_highlight="abonnés",
+        downside_text="Mais seuls les premiers débloquent le rang",
+        downside_highlight="premiers",
         downside_gif_query="Tanjiro smiling Demon Slayer anime gif",
-        percentage=85,
+        percentage=86,
         difficulty="abonne",
         benefit_character="Tanjiro",
         downside_character="Tanjiro",
@@ -605,17 +605,33 @@ _FUNNY_GIF_TOKENS: Final[tuple[str, ...]] = (
 )
 
 
+_MIN_GIF_RATIO_16_9: Final[float] = 1.48   # excludes square (1.0), portrait, and 4:3 (1.33)
+_MAX_GIF_RATIO_16_9: Final[float] = 2.15   # clean widescreen close to 984×550 (1.79:1)
+_FALLBACK_MIN_RATIO: Final[float] = 1.28
+
+
+def is_landscape_16_9(width: int, height: int, *, strict: bool = True) -> bool:
+    """Return True when dimensions fit our 16:9-like GIF boxes without heavy cropping."""
+    if width <= 0 or height <= 0:
+        return False
+    ratio = width / height
+    low = _MIN_GIF_RATIO_16_9 if strict else _FALLBACK_MIN_RATIO
+    high = _MAX_GIF_RATIO_16_9 if strict else 2.30
+    return low <= ratio <= high
+
+
 def choose_funny_gif_slots(
     dilemma_count: int,
     *,
     rng: random.Random | None = None,
 ) -> set[tuple[int, str]]:
-    """Pick 1 or 2 distinct `(dilemma_idx, 'top'|'bot')` slots for funny/dancing meme GIFs."""
-    if dilemma_count <= 0:
+    """Pick 1 or 2 distinct `(dilemma_idx, 'top'|'bot')` slots (NEVER index 0 / opening hook)."""
+    if dilemma_count <= 1:
         return set()
     r = rng if rng is not None else random.Random()
-    n_funny = 1 if dilemma_count == 1 else r.choice((1, 2))
-    chosen_indices = r.sample(range(dilemma_count), k=n_funny)
+    eligible = list(range(1, dilemma_count))
+    n_funny = 1 if len(eligible) == 1 else r.choice((1, 2))
+    chosen_indices = r.sample(eligible, k=n_funny)
     return {(idx, r.choice(("top", "bot"))) for idx in chosen_indices}
 
 
@@ -660,12 +676,12 @@ async def fetch_character_gif(
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
     queries = _build_gif_queries(character_name, query, funny_mode=funny_mode)
 
-    best_small: tuple[bytes, int, str] | None = None
-    best_dup: tuple[bytes, str] | None = None
+    best_relaxed: tuple[bytes, float, int, str] | None = None
+    best_dup: tuple[bytes, float, str] | None = None
     seen_urls: set[str] = set()
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
         for q in queries:
-            candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=12)
+            candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
             # In funny mode, prioritize dancing/meme GIFs first; always prefer HD over tiny `AAAAM`.
             candidates.sort(key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode), reverse=True)
             for u, title in candidates:
@@ -683,26 +699,36 @@ async def fetch_character_gif(
                     with Image.open(io.BytesIO(r.content)) as im:
                         if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
                             continue
-                        if is_dup:
-                            if best_dup is None and im.width >= 240:
-                                best_dup = (r.content, digest)
+                        # Reject square/portrait GIFs that crop horribly in 16:9 slots.
+                        if not is_landscape_16_9(im.width, im.height, strict=False):
                             continue
-                        if im.width >= 320 and im.height >= 180:
+                        is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
+                        ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
+                        if is_dup:
+                            if is_strict_16_9 and im.width >= 320:
+                                if best_dup is None or ratio_dist < best_dup[1]:
+                                    best_dup = (r.content, ratio_dist, digest)
+                            continue
+                        if is_strict_16_9 and im.width >= 380 and im.height >= 200:
                             if exclude_sha256 is not None:
                                 exclude_sha256.add(digest)
                             dest = out_dir / f"{stem}.gif"
                             dest.write_bytes(r.content)
                             return dest
-                        if im.width >= 180 and (best_small is None or im.width > best_small[1]):
-                            best_small = (r.content, im.width, digest)
+                        if im.width >= 260 and (
+                            best_relaxed is None
+                            or (ratio_dist < best_relaxed[1] - 0.1)
+                            or (abs(ratio_dist - best_relaxed[1]) <= 0.1 and im.width > best_relaxed[2])
+                        ):
+                            best_relaxed = (r.content, ratio_dist, im.width, digest)
                 except Exception:
                     continue
 
-    if best_small is not None:
+    if best_relaxed is not None:
         if exclude_sha256 is not None:
-            exclude_sha256.add(best_small[2])
+            exclude_sha256.add(best_relaxed[3])
         dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(best_small[0])
+        dest.write_bytes(best_relaxed[0])
         return dest
     if best_dup is not None:
         dest = out_dir / f"{stem}.gif"

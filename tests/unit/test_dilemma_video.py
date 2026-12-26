@@ -168,13 +168,35 @@ def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> N
 def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     import random
 
-    from bot.services.dilemma_video import _build_gif_queries, _rank_gif_candidate, choose_funny_gif_slots
+    from bot.services.dilemma_video import (
+        _ENGAGEMENT_HOOK_DILEMMAS,
+        _build_gif_queries,
+        _rank_gif_candidate,
+        choose_funny_gif_slots,
+        is_landscape_16_9,
+    )
 
-    for seed in range(10):
+    assert choose_funny_gif_slots(1) == set()
+    for seed in range(25):
         slots = choose_funny_gif_slots(7, rng=random.Random(seed))
         assert 1 <= len(slots) <= 2
         assert len({idx for idx, _ in slots}) == len(slots)
-        assert all(0 <= idx < 7 and side in {"top", "bot"} for idx, side in slots)
+        # Never place a funny/meme GIF on the first dilemma (index 0)
+        assert all(1 <= idx < 7 and side in {"top", "bot"} for idx, side in slots)
+
+    # Strict 16:9 landscape aspect filter rejects square & portrait GIFs
+    assert is_landscape_16_9(498, 280, strict=True) is True
+    assert is_landscape_16_9(498, 270, strict=True) is True
+    assert is_landscape_16_9(498, 498, strict=True) is False
+    assert is_landscape_16_9(498, 498, strict=False) is False
+    assert is_landscape_16_9(360, 640, strict=False) is False
+
+    # Every subscribe hook motivates subscribing positively ("si tu t'abonnes", never penalizing growth)
+    abonne_hooks = [h for h in _ENGAGEMENT_HOOK_DILEMMAS if h.difficulty == "abonne"]
+    assert len(abonne_hooks) >= 3
+    for h in abonne_hooks:
+        assert "si tu t'abonnes" in h.benefit_text.lower()
+        assert "plus il y a d'abonnés" not in h.downside_text.lower()
 
     qs = _build_gif_queries("Madara", "Madara Uchiha Naruto gif", funny_mode=True)
     assert "Madara dancing funny anime gif" in qs[0]
