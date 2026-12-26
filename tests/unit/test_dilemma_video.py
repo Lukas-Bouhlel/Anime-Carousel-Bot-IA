@@ -53,16 +53,27 @@ def test_synthesize_sfx_wavs_produces_valid_stereo_audio(tmp_path: Path) -> None
         assert wf.getnframes() / 44_100 >= 0.9
 
 
-async def test_fallback_dilemmas_are_balanced_and_original() -> None:
-    items = await generate_dilemmas(None, count=6)
-    assert len(items) == 6
-    diffs = {d.difficulty for d in items}
-    assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
-    joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
-    # Must NOT recycle the user's reference examples
-    assert "one for all" not in joined
-    assert "lampe goku" not in joined
-    assert "all might" not in joined
+async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> None:
+    from bot.services.dilemma_video import _ENGAGEMENT_HOOK_DILEMMAS, pick_engagement_hook
+
+    state_p = tmp_path / "hooks.json"
+    with patch("bot.services.dilemma_video._DILEMMA_HOOK_STATE_PATH", state_p):
+        items = await generate_dilemmas(None, count=6)
+        assert len(items) == 7
+        # Mid-video viral Share/Subscribe hook sits cleanly in the middle (index 3 of 7)
+        assert items[3].difficulty in {"partage", "abonne"}
+        diffs = {d.difficulty for d in items}
+        assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
+        joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
+        # Must NOT recycle the user's banned reference examples
+        assert "one for all" not in joined
+        assert "lampe goku" not in joined
+        assert "all might" not in joined
+
+        # Rotation never repeats the previous hook back-to-back
+        seen = [pick_engagement_hook(state_path=state_p) for _ in range(len(_ENGAGEMENT_HOOK_DILEMMAS))]
+        assert len({(h.benefit_text, h.downside_text) for h in seen}) == len(_ENGAGEMENT_HOOK_DILEMMAS)
+        assert (seen[0].benefit_text, seen[0].downside_text) != (items[3].benefit_text, items[3].downside_text)
 
 
 def test_render_dilemma_layers_and_callbacks(tmp_path: Path) -> None:
@@ -144,6 +155,8 @@ def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> N
         ("Tu bats Pain mais tu manges du pain", "Tu bats Peïne mais tu manges du pain"),
         ("Tu deviens aussi rapide que Killua et Gon", "Tu deviens aussi rapide que Kiloua et Gone"),
         ("Tu as le pouvoir de Naruto et Sasuke", "Tu as le pouvoir de Narouto et Sassouké"),
+        ("Tu as le pouvoir de Jin Woo et Ryūjin Jakka de Kaiba", "Tu as le pouvoir de Djine Wou et Ryoudjine Djaka de Kaïba"),
+        ("Tu as la force d'All Might", "Tu as la force d'All Maïte"),
     ]
     for src, expected in cases:
         got = apply_french_anime_tts_phonetics(src)

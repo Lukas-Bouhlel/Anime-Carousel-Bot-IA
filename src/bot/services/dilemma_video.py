@@ -11,6 +11,7 @@ Split-screen 1080×1920 layout matching the classic viral TikTok format:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 # Distinct voice ID separate from Actu 30s (`ELEVEN_LABS_VOICE_ID`)
 DEFAULT_DILEMMA_VOICE_ID: Final[str] = DEFAULT_FREE_VOICE_ID  # Liam (verified 200 OK, male)
 DILEMMA_MUSIC_CACHE_DIR: Final[Path] = Path("data/videos/dilemma_music")
+_DILEMMA_HOOK_STATE_PATH: Final[Path] = Path("data/dilemma_hooks.json")
 
 _TOP_BLUE: Final[tuple[int, int, int]] = (11, 124, 255)
 _BOT_RED: Final[tuple[int, int, int]] = (229, 25, 35)
@@ -84,9 +86,130 @@ class AnimeDilemma:
     downside_highlight: str
     downside_gif_query: str
     percentage: int
-    difficulty: str  # facile | equilibre | impossible | oui_non
+    difficulty: str  # facile | equilibre | impossible | oui_non | partage | abonne
     benefit_character: str = ""
     downside_character: str = ""
+
+
+# Rotating mid-video viral engagement hooks (same split-screen rhythm, zero break in pacing).
+_ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
+    AnimeDilemma(
+        benefit_text="Tu as l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Satoru Gojo Hollow Purple Jujutsu Kaisen gif",
+        downside_text="Mais tu épouses la 1re personne sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Satoru Gojo shocked Jujutsu Kaisen anime gif",
+        percentage=74,
+        difficulty="partage",
+        benefit_character="Satoru Gojo",
+        downside_character="Satoru Gojo",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu obtiens la puissance de Goku",
+        benefit_highlight="Goku",
+        benefit_gif_query="Goku Super Saiyan aura Dragon Ball gif",
+        downside_text="Mais plus il y a d'abonnés, plus elle baisse",
+        downside_highlight="d'abonnés",
+        downside_gif_query="Goku surprised Dragon Ball anime gif",
+        percentage=92,
+        difficulty="abonne",
+        benefit_character="Goku",
+        downside_character="Goku",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu as le chakra infini de Naruto",
+        benefit_highlight="Naruto",
+        benefit_gif_query="Naruto Rasengan anime gif",
+        downside_text="Mais le 1er sur Partager te paie des ramens",
+        downside_highlight="Partager",
+        downside_gif_query="Naruto eating ramen happy anime gif",
+        percentage=94,
+        difficulty="partage",
+        benefit_character="Naruto",
+        downside_character="Naruto",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu maîtrises le Gear 5 de Luffy",
+        benefit_highlight="Luffy",
+        benefit_gif_query="Luffy Gear 5 One Piece anime gif",
+        downside_text="Mais ta prime baisse si tu t'abonnes pas",
+        downside_highlight="t'abonnes",
+        downside_gif_query="Luffy shocked funny One Piece anime gif",
+        percentage=88,
+        difficulty="abonne",
+        benefit_character="Luffy",
+        downside_character="Luffy",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu as le niveau de combat de Levi",
+        benefit_highlight="Levi",
+        benefit_gif_query="Levi Ackerman Attack on Titan action gif",
+        downside_text="Mais tu fais le ménage du 1er sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Levi Ackerman cleaning Attack on Titan gif",
+        percentage=61,
+        difficulty="partage",
+        benefit_character="Levi Ackerman",
+        downside_character="Levi Ackerman",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu manies le sabre solaire de Tanjiro",
+        benefit_highlight="Tanjiro",
+        benefit_gif_query="Tanjiro Hinokami Kagura Demon Slayer gif",
+        downside_text="Mais seuls les premiers abonnés l'obtiennent",
+        downside_highlight="abonnés",
+        downside_gif_query="Tanjiro smiling Demon Slayer anime gif",
+        percentage=85,
+        difficulty="abonne",
+        benefit_character="Tanjiro",
+        downside_character="Tanjiro",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu obtiens la vitesse de Killua",
+        benefit_highlight="Killua",
+        benefit_gif_query="Killua Godspeed Hunter x Hunter anime gif",
+        downside_text="Mais le 1er sur Partager devient ton rival",
+        downside_highlight="Partager",
+        downside_gif_query="Killua funny face Hunter x Hunter gif",
+        percentage=67,
+        difficulty="partage",
+        benefit_character="Killua",
+        downside_character="Killua",
+    ),
+    AnimeDilemma(
+        benefit_text="Tu maîtrises les trois sabres de Zoro",
+        benefit_highlight="Zoro",
+        benefit_gif_query="Roronoa Zoro One Piece swords anime gif",
+        downside_text="Mais tu te perds avec le 1er sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Zoro lost funny One Piece anime gif",
+        percentage=79,
+        difficulty="partage",
+        benefit_character="Zoro",
+        downside_character="Zoro",
+    ),
+)
+
+
+def pick_engagement_hook(*, state_path: Path | None = None) -> AnimeDilemma:
+    """Return the next rotating Share/Subscribe anime dilemma hook (persisted across runs)."""
+    path = state_path or _DILEMMA_HOOK_STATE_PATH
+    last_idx = -1
+    try:
+        if path.is_file():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("last_idx"), int):
+                last_idx = raw["last_idx"]
+    except (OSError, ValueError):
+        last_idx = -1
+    next_idx = (last_idx + 1) % len(_ENGAGEMENT_HOOK_DILEMMAS)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"last_idx": next_idx}), encoding="utf-8")
+    except OSError:
+        logger.debug("Could not persist dilemma hook index at %s", path)
+    return _ENGAGEMENT_HOOK_DILEMMAS[next_idx]
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,10 +322,18 @@ async def generate_dilemmas(
     generator: GeminiCarouselGenerator | None,
     *,
     count: int = 6,
+    include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` fresh, balanced French anime dilemmas (never reusing user examples)."""
+    """Generate `count` balanced dilemmas + 1 rotating Share/Subscribe hook in the middle."""
+    def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
+        if not include_engagement_hook or not items:
+            return items
+        hook = pick_engagement_hook()
+        mid = len(items) // 2
+        return [*items[:mid], hook, *items[mid:]]
+
     if generator is None:
-        return list(_FALLBACK_DILEMMAS[:count])
+        return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
     prompt = (
         f"Crée exactement {count} dilemmes anime viraux pour TikTok (format « Appuie sur le bouton rouge : "
@@ -292,10 +423,10 @@ async def generate_dilemmas(
                 )
             )
         if len(out) >= min(4, count):
-            return out[:count]
+            return _with_hook(out[:count])
     except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         logger.warning("Dilemma generation fallback used: %s", exc)
-    return list(_FALLBACK_DILEMMAS[:count])
+    return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
 
 def synthesize_sfx_wavs(out_dir: Path) -> tuple[Path, Path]:
@@ -461,6 +592,8 @@ async def fetch_character_gif(
     query: str,
     out_dir: Path,
     stem: str,
+    *,
+    exclude_sha256: set[str] | None = None,
 ) -> Path:
     """Fetch a STRICT animated `.gif` matching `character_name` (prefers HD Tenor/Alphacoders GIFs)."""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
@@ -469,7 +602,8 @@ async def fetch_character_gif(
         queries.append(f"{character_name.strip()} anime gif")
         queries.append(f"{character_name.strip()} gif")
 
-    best_small: tuple[bytes, int] | None = None
+    best_small: tuple[bytes, int, str] | None = None
+    best_dup: tuple[bytes, str] | None = None
     seen_urls: set[str] = set()
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
         for q in dict.fromkeys(queries):
@@ -492,21 +626,35 @@ async def fetch_character_gif(
                     r = await client.get(u, timeout=12.0)
                     if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                         continue
+                    digest = hashlib.sha256(r.content).hexdigest()
+                    is_dup = exclude_sha256 is not None and digest in exclude_sha256
                     with Image.open(io.BytesIO(r.content)) as im:
                         if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
                             continue
+                        if is_dup:
+                            if best_dup is None and im.width >= 240:
+                                best_dup = (r.content, digest)
+                            continue
                         if im.width >= 320 and im.height >= 180:
+                            if exclude_sha256 is not None:
+                                exclude_sha256.add(digest)
                             dest = out_dir / f"{stem}.gif"
                             dest.write_bytes(r.content)
                             return dest
                         if im.width >= 180 and (best_small is None or im.width > best_small[1]):
-                            best_small = (r.content, im.width)
+                            best_small = (r.content, im.width, digest)
                 except Exception:
                     continue
 
     if best_small is not None:
+        if exclude_sha256 is not None:
+            exclude_sha256.add(best_small[2])
         dest = out_dir / f"{stem}.gif"
         dest.write_bytes(best_small[0])
+        return dest
+    if best_dup is not None:
+        dest = out_dir / f"{stem}.gif"
+        dest.write_bytes(best_dup[0])
         return dest
 
     raise VideoBuildError(
@@ -1137,6 +1285,12 @@ _FRENCH_ANIME_TTS_PHONETICS_CI: Final[dict[str, str]] = {
     "ryuk": "Ryouk",
     "sung": "Soung",
     "jinwoo": "Djinwou",
+    "jin": "Djine",
+    "woo": "Wou",
+    "ryujin": "Ryoudjine",
+    "ryūjin": "Ryoudjine",
+    "jakka": "Djaka",
+    "kaiba": "Kaïba",
     "beru": "Bérou",
     "igris": "Igrisse",
     "denji": "Dèndji",
@@ -1209,6 +1363,7 @@ _FRENCH_ANIME_TTS_PHONETICS_CS: Final[dict[str, str]] = {
     "Rin": "Rine",
     "Guy": "Gaï",
     "Sae": "Saé",
+    "Might": "Maïte",
 }
 
 _TTS_PHONETIC_CI_RE: Final[re.Pattern[str]] = re.compile(
@@ -1249,6 +1404,7 @@ async def build_dilemma_video(
         tick_wav, gling_wav = await asyncio.to_thread(synthesize_sfx_wavs, tmp)
 
         seg_paths: list[Path] = []
+        used_gif_digests: set[str] = set()
         total_dur = 0.0
         for idx, dil in enumerate(dilemmas):
             spoken = apply_french_anime_tts_phonetics(
@@ -1261,8 +1417,12 @@ async def build_dilemma_video(
 
             b_char = dil.benefit_character or dil.benefit_highlight
             d_char = dil.downside_character or dil.downside_highlight
-            top_media = await fetch_character_gif(b_char, dil.benefit_gif_query, tmp, f"top_{idx}")
-            bot_media = await fetch_character_gif(d_char, dil.downside_gif_query, tmp, f"bot_{idx}")
+            top_media = await fetch_character_gif(
+                b_char, dil.benefit_gif_query, tmp, f"top_{idx}", exclude_sha256=used_gif_digests
+            )
+            bot_media = await fetch_character_gif(
+                d_char, dil.downside_gif_query, tmp, f"bot_{idx}", exclude_sha256=used_gif_digests
+            )
 
             raw_layers = await asyncio.to_thread(render_dilemma_layers, dil, include_static_text=False)
             layer_paths: dict[str, Path] = {}
