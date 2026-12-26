@@ -55,6 +55,7 @@ from bot.services.slide_renderer import (
 )
 from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
 from bot.services.trailer_extractor import (
+    ensure_clean_trailer_reel,
     fetch_full_muted_trailer,
     fetch_longer_official_trailer,
     probe_clip_duration,
@@ -1071,6 +1072,10 @@ async def build_actu_30s_video(
             full_trailer = longer
             trailer_dur = probe_clip_duration(longer)
             used_yt_trailer = True
+    # Filter out black screens, white flashes, and flat text cards into a clean unique reel
+    if full_trailer is not None and trailer_dur is not None and trailer_dur >= 34.0:
+        full_trailer = await ensure_clean_trailer_reel(full_trailer, target_duration_s=28.0)
+        trailer_dur = probe_clip_duration(full_trailer)
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
 
     ffmpeg_bin = resolve_ffmpeg_bin()

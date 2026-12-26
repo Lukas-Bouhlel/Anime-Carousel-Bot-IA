@@ -100,6 +100,28 @@ class FrameScore:
         return 26.0 <= self.luma <= 228.0 and self.detail >= 24.0
 
 
+@dataclass(frozen=True, slots=True)
+class CleanFrameScore:
+    """Strict visual cleanliness score used to filter out black/white/text cards from full PVs."""
+
+    timestamp_s: float
+    motion: float
+    saturation: float
+    detail: float
+    luma: float
+    text_edge_ratio: float
+
+    @property
+    def is_clean(self) -> bool:
+        """True only for well-exposed, colorful, detailed anime frames without crisp title cards."""
+        return (
+            34.0 <= self.luma <= 215.0
+            and self.detail >= 30.0
+            and self.saturation >= 36.0
+            and self.text_edge_ratio <= 0.022
+        )
+
+
 def is_valid_youtube_id(raw_id: str | None) -> bool:
     """Return True iff `raw_id` is a strict 11-character YouTube video ID."""
     return bool(raw_id and _YT_ID_RE.match(raw_id.strip()))
@@ -691,3 +713,215 @@ async def fetch_longer_official_trailer(
 def probe_clip_duration(path: Path) -> float:
     """Return local MP4 duration in seconds (0.0 if unavailable)."""
     return _probe_video_duration(path)
+
+
+def score_clean_frame(frame_rgb: Image.Image, prev_rgb: Image.Image | None, timestamp_s: float) -> CleanFrameScore:
+    """Score a thumbnail frame for cleanliness (no black/white flashes, no sharp centered text cards)."""
+    base = score_frame_metrics(frame_rgb, prev_rgb, timestamp_s)
+    gray = frame_rgb.convert("L")
+    w, h = gray.size
+    px = gray.load()
+    # Count crisp bright stroke transitions across the main & lower bands (20%..90% height)
+    y0, y1 = int(h * 0.20), int(h * 0.90)
+    total = max(1, (y1 - y0) * max(1, w - 2))
+    hits = 0
+    if px is not None:
+        for y in range(y0, y1):
+            for x in range(2, w):
+                cur = int(px[x, y])  # type: ignore[arg-type]
+                prv = int(px[x - 2, y])  # type: ignore[arg-type]
+                if (cur > 195 and cur - prv > 80) or (prv > 195 and prv - cur > 80):
+                    hits += 1
+    return CleanFrameScore(
+        timestamp_s=timestamp_s,
+        motion=base.motion,
+        saturation=base.saturation,
+        detail=base.detail,
+        luma=base.luma,
+        text_edge_ratio=hits / total,
+    )
+
+
+def select_clean_windows(
+    scores: Sequence[CleanFrameScore],
+    *,
+    window_s: int = 3,
+    target_windows: int = 9,
+    sample_step_s: float = 1.0,
+) -> list[tuple[float, float]]:
+    """Select distinct, non-overlapping clean `(start_s, duration_s)` windows, ordered chronologically."""
+    n = len(scores)
+    win_len = max(2, int(round(window_s / max(0.25, sample_step_s))))
+    if n < win_len:
+        return []
+
+    candidates: list[tuple[float, int, float, float]] = []
+    for i in range(0, n - win_len + 1):
+        grp = scores[i : i + win_len]
+        clean_ratio = sum(1 for f in grp if f.is_clean) / win_len
+        if clean_ratio < 1.0:
+            # Skip any window touching a black screen, white flash, flat fog, or title card
+            continue
+        avg_motion = sum(f.motion for f in grp) / win_len
+        avg_sat = sum(f.saturation for f in grp) / win_len
+        avg_detail = sum(f.detail for f in grp) / win_len
+        avg_text = sum(f.text_edge_ratio for f in grp) / win_len
+        # Strongly favor crisp colorful moving anime shots with zero title edges
+        quality = (0.45 * avg_motion) + (0.30 * avg_sat) + (0.25 * avg_detail) - (600.0 * avg_text)
+        candidates.append((quality, i, grp[0].timestamp_s, float(window_s)))
+
+    # Fallback: relax only if strict pass yielded too few shots (< 4)
+    if len(candidates) < min(4, target_windows):
+        seen_idx = {c[1] for c in candidates}
+        for i in range(0, n - win_len + 1):
+            if i in seen_idx:
+                continue
+            grp = scores[i : i + win_len]
+            if any(f.luma < 24.0 or f.luma > 228.0 or f.detail < 20.0 for f in grp):
+                continue
+            avg_text = sum(f.text_edge_ratio for f in grp) / win_len
+            avg_sat = sum(f.saturation for f in grp) / win_len
+            avg_motion = sum(f.motion for f in grp) / win_len
+            quality = (0.40 * avg_motion) + (0.25 * avg_sat) - (900.0 * avg_text) - 50.0
+            candidates.append((quality, i, grp[0].timestamp_s, float(window_s)))
+
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    chosen: list[tuple[int, float, float]] = []
+    min_gap_idx = win_len
+    for _, idx, start_s, dur_s in candidates:
+        if all(abs(idx - existing_idx) >= min_gap_idx for existing_idx, _, _ in chosen):
+            chosen.append((idx, start_s, dur_s))
+            if len(chosen) >= target_windows:
+                break
+    chosen.sort(key=lambda c: c[1])
+    return [(round(s, 2), round(d, 2)) for _, s, d in chosen]
+
+
+def _build_clean_reel_sync(
+    video_path: Path,
+    *,
+    target_duration_s: float = 28.0,
+    window_s: float = 3.0,
+) -> Path:
+    """Create a cached `clean_reel.mp4` beside `video_path` with only clean non-overlapping scenes."""
+    dest = video_path.parent / "clean_reel.mp4"
+    if dest.is_file() and dest.stat().st_size > 10_240:
+        if _probe_video_duration(dest) >= min(20.0, target_duration_s - 4.0):
+            return dest
+
+    duration = _probe_video_duration(video_path)
+    if duration < target_duration_s + 6.0:
+        return video_path
+
+    ffmpeg_bin = resolve_ffmpeg_bin()
+    # Trim the very first 1.5s & last 4s (studio bumper / closing release card) when scanning
+    scan_start = 1.5
+    scan_span = max(8.0, duration - 5.5)
+    sample_fps = 1.0
+    if scan_span > 110.0:
+        sample_fps = 110.0 / scan_span
+    step_s = 1.0 / sample_fps
+
+    with tempfile.TemporaryDirectory(prefix="tr_clean_") as td:
+        tmp = Path(td)
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{scan_start:.2f}",
+                "-t",
+                f"{scan_span:.2f}",
+                "-i",
+                str(video_path),
+                "-vf",
+                f"fps={sample_fps:.4f},scale=160:90",
+                "-q:v",
+                "5",
+                str(tmp / "c_%04d.jpg"),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_FFMPEG_TIMEOUT_S,
+        )
+        if proc.returncode != 0:
+            return video_path
+
+        frames = sorted(tmp.glob("c_*.jpg"))
+        scores: list[CleanFrameScore] = []
+        prev_rgb: Image.Image | None = None
+        for idx, fp in enumerate(frames):
+            try:
+                with Image.open(fp) as raw:
+                    rgb = raw.convert("RGB")
+                    scores.append(score_clean_frame(rgb, prev_rgb, scan_start + idx * step_s))
+                    prev_rgb = rgb.copy()
+            except OSError:
+                continue
+
+    need_windows = max(4, int((target_duration_s + window_s - 0.1) // window_s))
+    windows = select_clean_windows(scores, window_s=int(round(window_s)), target_windows=need_windows, sample_step_s=step_s)
+    if len(windows) < 3:
+        return video_path
+
+    # Extract & concatenate the clean windows into a single seamless muted MP4
+    cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+    filter_parts: list[str] = []
+    labels: list[str] = []
+    for idx, (st, dur) in enumerate(windows):
+        cmd.extend(["-ss", f"{st:.2f}", "-t", f"{dur:.2f}", "-i", str(video_path)])
+        frames_n = max(1, int(round(dur * 30)))
+        filter_parts.append(
+            f"[{idx}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps=30,setsar=1,"
+            f"trim=end_frame={frames_n},setpts=PTS-STARTPTS[w{idx}]"
+        )
+        labels.append(f"[w{idx}]")
+    filter_parts.append(f"{''.join(labels)}concat=n={len(windows)}:v=1:a=0,format=yuv420p[outv]")
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[outv]",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "19",
+            "-movflags",
+            "+faststart",
+            str(dest),
+        ]
+    )
+    try:
+        ff = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=_FFMPEG_TIMEOUT_S * 2)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Clean trailer reel build failed for %s: %s", video_path.name, exc)
+        return video_path
+
+    if ff.returncode == 0 and dest.is_file() and dest.stat().st_size > 10_240:
+        logger.info("Built clean reel (%d shots, %.1fs) from %s", len(windows), _probe_video_duration(dest), video_path.name)
+        return dest
+    return video_path
+
+
+async def ensure_clean_trailer_reel(
+    video_path: Path,
+    *,
+    target_duration_s: float = 28.0,
+    window_s: float = 3.0,
+) -> Path:
+    """Build or reuse a clean (no black screens, no white flashes, no text cards) muted reel."""
+    return await asyncio.to_thread(
+        _build_clean_reel_sync,
+        video_path,
+        target_duration_s=target_duration_s,
+        window_s=window_s,
+    )

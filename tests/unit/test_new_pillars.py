@@ -467,3 +467,28 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
     assert fill_assets and len(fill_assets) == len(set(fill_assets))
     cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
     assert "-stream_loop" not in cmd
+
+
+def test_select_clean_windows_skips_black_white_and_text_cards() -> None:
+    from bot.services.trailer_extractor import CleanFrameScore, select_clean_windows
+
+    scores = [
+        # Intro text card (desaturated + sharp white edges) -> skip!
+        CleanFrameScore(0.0, motion=15.0, saturation=18.0, detail=40.0, luma=90.0, text_edge_ratio=0.055),
+        CleanFrameScore(1.0, motion=15.0, saturation=18.0, detail=40.0, luma=90.0, text_edge_ratio=0.055),
+        CleanFrameScore(2.0, motion=15.0, saturation=18.0, detail=40.0, luma=90.0, text_edge_ratio=0.055),
+        # Clean colorful anime window 1 (t=3..5s)
+        CleanFrameScore(3.0, motion=45.0, saturation=95.0, detail=55.0, luma=115.0, text_edge_ratio=0.002),
+        CleanFrameScore(4.0, motion=48.0, saturation=105.0, detail=58.0, luma=120.0, text_edge_ratio=0.003),
+        CleanFrameScore(5.0, motion=42.0, saturation=98.0, detail=52.0, luma=110.0, text_edge_ratio=0.001),
+        # Black screen fade (t=6..8s) -> skip!
+        CleanFrameScore(6.0, motion=5.0, saturation=10.0, detail=8.0, luma=10.0, text_edge_ratio=0.0),
+        CleanFrameScore(7.0, motion=5.0, saturation=10.0, detail=8.0, luma=10.0, text_edge_ratio=0.0),
+        CleanFrameScore(8.0, motion=5.0, saturation=10.0, detail=8.0, luma=10.0, text_edge_ratio=0.0),
+        # Clean colorful anime window 2 (t=9..11s)
+        CleanFrameScore(9.0, motion=55.0, saturation=110.0, detail=62.0, luma=125.0, text_edge_ratio=0.004),
+        CleanFrameScore(10.0, motion=52.0, saturation=108.0, detail=60.0, luma=118.0, text_edge_ratio=0.002),
+        CleanFrameScore(11.0, motion=50.0, saturation=100.0, detail=58.0, luma=112.0, text_edge_ratio=0.002),
+    ]
+    picked = select_clean_windows(scores, window_s=3, target_windows=2)
+    assert picked == [(3.0, 3.0), (9.0, 3.0)]
