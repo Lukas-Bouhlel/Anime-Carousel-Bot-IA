@@ -58,12 +58,17 @@ def _format_dilemma_preview(dilemmas: list[AnimeDilemma], music_label: str) -> s
     lines = [
         "🔴 <b>Dilemmes Anime — Aperçu</b>",
         f"♪ Musique : <code>{html.escape(music_label)}</code>",
-        "<i>Voix dédiée distincte • GIFs animés • Timer 3 s + gling + % vert</i>\n",
+        "<i>Voix dédiée • GIFs exacts des persos • Texte surligné sur la voix • Timer 3 s + gling + % vert</i>\n",
     ]
     for i, d in enumerate(dilemmas, start=1):
+        chars = (
+            f" [{html.escape(d.benefit_character)} vs {html.escape(d.downside_character)}]"
+            if (d.benefit_character and d.downside_character)
+            else ""
+        )
         lines.append(
             f"<b>{i}.</b> {html.escape(d.benefit_text)} / {html.escape(d.downside_text)} "
-            f"→ <b>{d.percentage}%</b> <i>({html.escape(d.difficulty)})</i>"
+            f"→ <b>{d.percentage}%</b> <i>({html.escape(d.difficulty)}){chars}</i>"
         )
     return "\n".join(lines)
 

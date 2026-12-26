@@ -37,10 +37,12 @@ from bot.services.cleanup import cleanup_old_videos
 from bot.services.elevenlabs_client import (
     DEFAULT_FREE_VOICE_ID,
     ElevenLabsClient,
+    WordTimestamp,
     normalize_french_tts_punctuation,
 )
 from bot.services.narrated_video import _probe_audio_duration
 from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH, _load_font
+from bot.services.subtitle_builder import _format_ass_cs, _to_ass_cs, escape_ass_filter_path
 from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ _YT_URL_RE: Final[re.Pattern[str]] = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class AnimeDilemma:
-    """One balanced 'Press The Button' anime dilemma."""
+    """One balanced 'Press The Button' anime dilemma with explicit named characters."""
 
     benefit_text: str
     benefit_highlight: str
@@ -82,6 +84,8 @@ class AnimeDilemma:
     downside_gif_query: str
     percentage: int
     difficulty: str  # facile | equilibre | impossible | oui_non
+    benefit_character: str = ""
+    downside_character: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,11 +104,13 @@ _FALLBACK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_text="Tu obtiens le Gear 5 de Luffy",
         benefit_highlight="Luffy",
         benefit_gif_query="Luffy Gear 5 One Piece anime gif",
-        downside_text="Mais tu ne peux plus jamais manger de viande",
-        downside_highlight="viande",
-        downside_gif_query="Luffy hungry meat One Piece anime gif",
-        percentage=84,
+        downside_text="Mais Sanji refuse de te cuisiner à vie",
+        downside_highlight="Sanji",
+        downside_gif_query="Sanji One Piece anime gif",
+        percentage=86,
         difficulty="facile",
+        benefit_character="Luffy",
+        downside_character="Sanji",
     ),
     AnimeDilemma(
         benefit_text="Tu maîtrises l'Infini de Gojo",
@@ -115,46 +121,56 @@ _FALLBACK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_gif_query="Sukuna Jujutsu Kaisen anime gif",
         percentage=49,
         difficulty="equilibre",
+        benefit_character="Gojo",
+        downside_character="Sukuna",
     ),
     AnimeDilemma(
         benefit_text="Tu deviens aussi rapide que Killua",
         benefit_highlight="Killua",
         benefit_gif_query="Killua Godspeed Hunter x Hunter anime gif",
-        downside_text="Mais tu perds 10 ans d'espérance de vie",
-        downside_highlight="10 ans",
-        downside_gif_query="Killua sad Hunter x Hunter anime gif",
-        percentage=38,
+        downside_text="Mais Hisoka te suit partout chaque jour",
+        downside_highlight="Hisoka",
+        downside_gif_query="Hisoka Hunter x Hunter anime gif",
+        percentage=36,
         difficulty="oui_non",
+        benefit_character="Killua",
+        downside_character="Hisoka",
     ),
     AnimeDilemma(
         benefit_text="Tu as le Sharingan d'Itachi",
         benefit_highlight="Itachi",
         benefit_gif_query="Itachi Uchiha Sharingan Naruto anime gif",
-        downside_text="Mais ta vue baisse un jour sur deux",
-        downside_highlight="ta vue",
-        downside_gif_query="Itachi crying Naruto anime gif",
-        percentage=56,
+        downside_text="Mais Madara devient ton rival juré",
+        downside_highlight="Madara",
+        downside_gif_query="Madara Uchiha Naruto anime gif",
+        percentage=54,
         difficulty="equilibre",
+        benefit_character="Itachi",
+        downside_character="Madara",
     ),
     AnimeDilemma(
-        benefit_text="Tu contrôles le sabre solaire de Tanjiro",
+        benefit_text="Tu manies le sabre solaire de Tanjiro",
         benefit_highlight="Tanjiro",
         benefit_gif_query="Tanjiro Hinokami Kagura Demon Slayer anime gif",
-        downside_text="Mais tu ne peux plus sortir en plein jour",
-        downside_highlight="plein jour",
-        downside_gif_query="Muzan Demon Slayer night anime gif",
-        percentage=67,
+        downside_text="Mais Muzan t'envoie une lune chaque mois",
+        downside_highlight="Muzan",
+        downside_gif_query="Muzan Kibutsuji Demon Slayer anime gif",
+        percentage=62,
         difficulty="facile",
+        benefit_character="Tanjiro",
+        downside_character="Muzan",
     ),
     AnimeDilemma(
-        benefit_text="Tu obtiens le Death Note",
-        benefit_highlight="Death Note",
+        benefit_text="Tu obtiens le Death Note de Light",
+        benefit_highlight="Light",
         benefit_gif_query="Light Yagami Death Note anime gif",
         downside_text="Mais L te traque dès la première minute",
         downside_highlight="L",
         downside_gif_query="L Lawliet Death Note anime gif",
         percentage=11,
         difficulty="impossible",
+        benefit_character="Light Yagami",
+        downside_character="L Lawliet",
     ),
 )
 
@@ -204,14 +220,20 @@ async def generate_dilemmas(
         "- 2 « equilibre » (vrai débat, entre 42 et 62)\n"
         "- 1 « oui_non » (dilemme drôle ou personnel, entre 28 et 70)\n"
         "- 1 à 2 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
-        "Chaque `benefit_text` et `downside_text` doit faire 4 à 10 mots maximum (lisibles instantanément).\n"
+        "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
+        "- Faire 4 à 10 mots maximum (lisible instantanément).\n"
+        "- NOMMER EXPLICITEMENT un personnage anime célèbre (`benefit_character` et `downside_character`) "
+        "— ex : « Tu obtiens le Gear 5 de Luffy » / « Mais tu affrontes Sukuna chaque mois ». "
+        "JAMAIS de phrase vague sans prénom de personnage !\n"
+        "- Avoir une requête GIF anglaise précise commençant par le nom complet du personnage + anime + `gif` "
+        "(ex : « Satoru Gojo Jujutsu Kaisen gif », « Roronoa Zoro One Piece gif »).\n"
         "Mets les animes les plus connus (One Piece, Naruto, Dragon Ball, JJK, Demon Slayer, Attack on Titan, "
         "Bleach, Hunter x Hunter, Death Note, Solo Leveling, Chainsaw Man, MHA).\n"
         "Réponds UNIQUEMENT en JSON valide (tableau de {count} objets) avec ces clés exactes :\n"
-        '[{"benefit_text": "Tu maîtrises...", "benefit_highlight": "Gojo", '
-        '"benefit_gif_query": "Satoru Gojo anime gif", '
-        '"downside_text": "Mais tu...", "downside_highlight": "Sukuna", '
-        '"downside_gif_query": "Sukuna anime gif", "percentage": 52, "difficulty": "equilibre"}]'
+        '[{"benefit_text": "Tu maîtrises l\'Infini de Gojo", "benefit_character": "Satoru Gojo", "benefit_highlight": "Gojo", '
+        '"benefit_gif_query": "Satoru Gojo Jujutsu Kaisen gif", '
+        '"downside_text": "Mais tu affrontes Sukuna chaque mois", "downside_character": "Sukuna", "downside_highlight": "Sukuna", '
+        '"downside_gif_query": "Sukuna Jujutsu Kaisen gif", "percentage": 52, "difficulty": "equilibre"}]'
     ).replace("{count}", str(count))
 
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
@@ -243,8 +265,14 @@ async def generate_dilemmas(
             pct = max(1, min(99, int(pct_raw)))
             b_hl = str(entry.get("benefit_highlight") or "").strip()
             d_hl = str(entry.get("downside_highlight") or "").strip()
-            b_gq = str(entry.get("benefit_gif_query") or f"{b_hl or b_txt} anime gif").strip()
-            d_gq = str(entry.get("downside_gif_query") or f"{d_hl or d_txt} anime gif").strip()
+            b_char = str(entry.get("benefit_character") or b_hl).strip()
+            d_char = str(entry.get("downside_character") or d_hl).strip()
+            if not b_hl:
+                b_hl = b_char
+            if not d_hl:
+                d_hl = d_char
+            b_gq = str(entry.get("benefit_gif_query") or f"{b_char} anime gif").strip()
+            d_gq = str(entry.get("downside_gif_query") or f"{d_char} anime gif").strip()
             diff = str(entry.get("difficulty") or "equilibre").strip().lower()
             if diff not in {"facile", "equilibre", "impossible", "oui_non"}:
                 diff = "equilibre"
@@ -258,6 +286,8 @@ async def generate_dilemmas(
                     downside_gif_query=d_gq,
                     percentage=pct,
                     difficulty=diff,
+                    benefit_character=b_char,
+                    downside_character=d_char,
                 )
             )
         if len(out) >= min(4, count):
@@ -377,72 +407,110 @@ async def download_youtube_audio(
     return await asyncio.to_thread(_download_yt_audio_sync, vid, Path(cache_dir))
 
 
-def _search_media_urls_sync(query: str, *, gif: bool) -> list[str]:
+def _search_gif_candidates_sync(query: str, *, max_results: int = 12) -> list[tuple[str, str]]:
+    """Return `(url, title)` pairs for genuine animated GIF search results."""
     clean_q = query.strip()
-    if gif and "gif" not in clean_q.lower():
+    if "gif" not in clean_q.lower():
         clean_q = f"{clean_q} gif"
     try:
         with DDGS() as ddgs:
             results = ddgs.images(
                 clean_q,
-                type_image="gif" if gif else "photo",
-                max_results=8,
+                type_image="gif",
+                max_results=max_results,
                 safesearch="moderate",
             )
             return [
-                str(r.get("image") or "").strip()
+                (str(r.get("image") or "").strip(), str(r.get("title") or "").strip())
                 for r in results
                 if str(r.get("image") or "").startswith("https://")
             ]
     except Exception as exc:
-        logger.warning("DDGS media search failed for %r: %s", clean_q, exc)
+        logger.warning("DDGS GIF search failed for %r: %s", clean_q, exc)
         return []
 
 
-async def fetch_character_media(
+def _character_matches_candidate(character_name: str, url: str, title: str) -> bool:
+    """Strictly ensure a GIF result belongs to the named character (never e.g. Spider-Man for Muzan)."""
+    raw_tokens = re.findall(r"[a-z0-9]+", character_name.lower())
+    tokens = [t for t in raw_tokens if len(t) >= 2]
+    if not raw_tokens:
+        return True
+    hay = f"{url} {title}".lower()
+    # Reject obvious unrelated franchises
+    if any(bad in hay for bad in ("spiderman", "spider-man", "batman", "marvel", "fortnite", "minecraft")):
+        return False
+    # Special handling for Death Note's "L" / "L Lawliet" (avoids matching random single-letter URLs)
+    if raw_tokens == ["l"] or ("l" in raw_tokens and "lawliet" in raw_tokens):
+        if "lawliet" in hay:
+            return True
+        return bool(
+            re.search(r"death[-_\s]?note", hay)
+            and re.search(r"(?:^|[^a-z])l(?:[^a-z]|$)", hay)
+        )
+    if not tokens:
+        return False
+    return any(tok in hay for tok in tokens if len(tok) >= 3) or any(
+        bool(re.search(rf"(?:^|[^a-z]){re.escape(tok)}(?:[^a-z]|$)", hay)) for tok in tokens
+    )
+
+
+async def fetch_character_gif(
+    character_name: str,
     query: str,
     out_dir: Path,
     stem: str,
 ) -> Path:
-    """Fetch an animated anime GIF (preferred) or clean static HD image fallback."""
+    """Fetch a STRICT animated `.gif` matching `character_name` (prefers HD Tenor/Alphacoders GIFs)."""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
+    queries = [query.strip()]
+    if character_name.strip():
+        queries.append(f"{character_name.strip()} anime gif")
+        queries.append(f"{character_name.strip()} gif")
+
+    best_small: tuple[bytes, int] | None = None
+    seen_urls: set[str] = set()
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
-        # 1) Try genuine animated GIFs first
-        gif_urls = await asyncio.to_thread(_search_media_urls_sync, query, gif=True)
-        for u in gif_urls[:8]:
-            try:
-                r = await client.get(u, timeout=12.0)
-                if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+        for q in dict.fromkeys(queries):
+            candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=12)
+            # Prefer full-size Tenor (`AAAAC` / `AAAAd`) & Alphacoders over tiny `AAAAM` thumbnails
+            candidates.sort(
+                key=lambda pair: (
+                    1 if ("aaaad/" in pair[0].lower() or "aaaac/" in pair[0].lower() or "alphacoders" in pair[0].lower()) else 0,
+                    0 if "aaaam/" in pair[0].lower() else 1,
+                ),
+                reverse=True,
+            )
+            for u, title in candidates:
+                if u in seen_urls:
                     continue
-                with Image.open(io.BytesIO(r.content)) as im:
-                    if im.format == "GIF" and getattr(im, "n_frames", 1) >= 2 and im.width >= 200:
-                        dest = out_dir / f"{stem}.gif"
-                        dest.write_bytes(r.content)
-                        return dest
-            except Exception:
-                continue
-
-        # 2) Fallback: static HD anime character photo
-        img_query = re.sub(r"\bgif\b", "", query, flags=re.IGNORECASE).strip() or query
-        photo_urls = await asyncio.to_thread(_search_media_urls_sync, img_query, gif=False)
-        for u in photo_urls[:6]:
-            try:
-                r = await client.get(u, timeout=12.0)
-                if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                seen_urls.add(u)
+                if not _character_matches_candidate(character_name, u, title):
                     continue
-                with Image.open(io.BytesIO(r.content)) as im:
-                    if im.width >= 300 and im.height >= 200:
-                        dest = out_dir / f"{stem}.png"
-                        im.convert("RGB").save(dest, format="PNG")
-                        return dest
-            except Exception:
-                continue
+                try:
+                    r = await client.get(u, timeout=12.0)
+                    if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                        continue
+                    with Image.open(io.BytesIO(r.content)) as im:
+                        if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
+                            continue
+                        if im.width >= 320 and im.height >= 180:
+                            dest = out_dir / f"{stem}.gif"
+                            dest.write_bytes(r.content)
+                            return dest
+                        if im.width >= 180 and (best_small is None or im.width > best_small[1]):
+                            best_small = (r.content, im.width)
+                except Exception:
+                    continue
 
-    # Final ultra-safe fallback: stylized dark anime gradient tile so render never crashes
-    dest = out_dir / f"{stem}.png"
-    fallback_im = Image.new("RGB", (640, 360), (22, 26, 40))
-    fallback_im.save(dest, format="PNG")
-    return dest
+    if best_small is not None:
+        dest = out_dir / f"{stem}.gif"
+        dest.write_bytes(best_small[0])
+        return dest
+
+    raise VideoBuildError(
+        f"Aucun GIF animé trouvé pour le personnage « {character_name or query} »."
+    )
 
 
 def _draw_highlighted_lines(
@@ -564,10 +632,165 @@ def _save_rgba(im: Image.Image) -> bytes:
     return buf.getvalue()
 
 
+def _wrap_ass_lines(text: str, *, max_line_chars: int = 26) -> list[list[str]]:
+    """Split a short sentence cleanly into 1–2 balanced word rows for ASS karaoke rendering."""
+    words = text.split()
+    if not words:
+        return []
+    lines: list[list[str]] = []
+    cur: list[str] = []
+    cur_len = 0
+    for w in words:
+        if cur and cur_len + 1 + len(w) > max_line_chars:
+            lines.append(cur)
+            cur = [w]
+            cur_len = len(w)
+        else:
+            cur.append(w)
+            cur_len += len(w) if cur_len == 0 else (1 + len(w))
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _is_highlight_word(word: str, highlight: str) -> bool:
+    hl_tokens = [re.sub(r"[^a-z0-9à-ÿ]", "", ht.lower()) for ht in highlight.split()]
+    hl_tokens = [t for t in hl_tokens if t]
+    w_clean = re.sub(r"[^a-z0-9à-ÿ]", "", word.lower())
+    if not w_clean or not hl_tokens:
+        return False
+    return any(w_clean == ht or (len(w_clean) >= 4 and w_clean in ht) for ht in hl_tokens)
+
+
+def _format_ass_block(
+    lines: Sequence[Sequence[str]],
+    *,
+    active_word_idx: int | None,
+    highlight_fallback: str,
+) -> str:
+    """Format 1–2 ASS lines highlighting either the currently spoken word OR the key character."""
+    ass_yellow = "&H001BE0FF&"  # #FFE01B in ASS BGR
+    ass_white = "&H00FFFFFF&"
+    cursor = 0
+    out_lines: list[str] = []
+    for row in lines:
+        parts: list[str] = []
+        for word in row:
+            esc = word.replace("\\", "\\\\").replace("{", "(").replace("}", ")")
+            if active_word_idx is not None:
+                if cursor == active_word_idx:
+                    parts.append(f"{{\\c{ass_yellow}\\fscx107\\fscy107}}{esc}{{\\c{ass_white}\\fscx100\\fscy100}}")
+                else:
+                    parts.append(esc)
+            else:
+                if _is_highlight_word(word, highlight_fallback):
+                    parts.append(f"{{\\c{ass_yellow}}}{esc}{{\\c{ass_white}}}")
+                else:
+                    parts.append(esc)
+            cursor += 1
+        out_lines.append(" ".join(parts))
+    return r"\N".join(out_lines)
+
+
+def build_dilemma_ass(
+    dilemma: AnimeDilemma,
+    words: Sequence[WordTimestamp],
+    *,
+    speech_dur_s: float,
+    total_dur_s: float,
+) -> str:
+    """Build voice-synced ASS karaoke overlays for Top (benefit) & Bottom (downside) text."""
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {SLIDE_WIDTH}\n"
+        f"PlayResY: {SLIDE_HEIGHT}\n"
+        "ScaledBorderAndShadow: yes\n"
+        "WrapStyle: 2\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: TopText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,80,80,0,1\n"
+        "Style: BotText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,80,80,0,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    top_lines = _wrap_ass_lines(dilemma.benefit_text, max_line_chars=26)
+    bot_lines = _wrap_ass_lines(dilemma.downside_text, max_line_chars=26)
+    top_fs = 44 if len(top_lines) >= 3 or len(dilemma.benefit_text) > 38 else 52
+    bot_fs = 44 if len(bot_lines) >= 3 or len(dilemma.downside_text) > 38 else 52
+    top_prefix = f"{{\\q2\\pos(540,758)\\fs{top_fs}}}"
+    bot_prefix = f"{{\\q2\\pos(540,1158)\\fs{bot_fs}}}"
+
+    n_top = sum(len(r) for r in top_lines)
+    n_bot = sum(len(r) for r in bot_lines)
+    # Match ElevenLabs spoken word timings onto benefit/downside words proportionally if token counts differ
+    spoken_clean = [w for w in words if re.search(r"[A-Za-zÀ-ÿ0-9]", w.word)]
+    total_tokens = max(1, n_top + n_bot)
+
+    def _span_for_word(word_idx: int) -> tuple[int, int]:
+        if spoken_clean:
+            s_idx = min(len(spoken_clean) - 1, int(word_idx * len(spoken_clean) / total_tokens))
+            next_idx = int((word_idx + 1) * len(spoken_clean) / total_tokens)
+            st_cs = _to_ass_cs(spoken_clean[s_idx].start_s)
+            en_s = (
+                spoken_clean[min(len(spoken_clean) - 1, next_idx)].start_s
+                if next_idx < len(spoken_clean) and next_idx > s_idx
+                else spoken_clean[s_idx].end_s
+            )
+            return st_cs, max(st_cs + 8, _to_ass_cs(en_s))
+        step = speech_dur_s / total_tokens
+        return _to_ass_cs(word_idx * step), _to_ass_cs((word_idx + 1) * step)
+
+    top_events: list[tuple[int, int, str]] = []
+    bot_events: list[tuple[int, int, str]] = []
+
+    top_spans = [_span_for_word(i) for i in range(n_top)]
+    bot_spans = [_span_for_word(n_top + j) for j in range(n_bot)]
+    end_total_cs = _to_ass_cs(total_dur_s)
+    downside_start_cs = bot_spans[0][0] if bot_spans else _to_ass_cs(speech_dur_s * 0.5)
+    speech_end_cs = _to_ass_cs(speech_dur_s)
+
+    # Top layer: voice-synced word-by-word yellow pop, then static character highlight
+    for i, (st, en) in enumerate(top_spans):
+        top_events.append((st, en, top_prefix + _format_ass_block(top_lines, active_word_idx=i, highlight_fallback=dilemma.benefit_highlight)))
+    if top_spans and top_spans[0][0] > 0:
+        top_events.insert(0, (0, top_spans[0][0], top_prefix + _format_ass_block(top_lines, active_word_idx=None, highlight_fallback="")))
+    top_static_start = max(downside_start_cs, top_spans[-1][1] if top_spans else 0)
+    top_events.append((top_static_start, end_total_cs, top_prefix + _format_ass_block(top_lines, active_word_idx=None, highlight_fallback=dilemma.benefit_highlight)))
+
+    # Bottom layer: clean white while top speaks -> voice-synced yellow pop -> static character highlight
+    if downside_start_cs > 0:
+        bot_events.append((0, downside_start_cs, bot_prefix + _format_ass_block(bot_lines, active_word_idx=None, highlight_fallback="")))
+    for j, (st, en) in enumerate(bot_spans):
+        bot_events.append((st, en, bot_prefix + _format_ass_block(bot_lines, active_word_idx=j, highlight_fallback=dilemma.downside_highlight)))
+    bot_static_start = max(speech_end_cs, bot_spans[-1][1] if bot_spans else downside_start_cs)
+    bot_events.append((bot_static_start, end_total_cs, bot_prefix + _format_ass_block(bot_lines, active_word_idx=None, highlight_fallback=dilemma.downside_highlight)))
+
+    def _emit_non_overlapping(raw_evs: list[tuple[int, int, str]], layer: int, style: str) -> list[str]:
+        raw_evs.sort(key=lambda e: e[0])
+        out: list[str] = []
+        last_end = 0
+        for idx, (st, en, txt) in enumerate(raw_evs):
+            s_cs = max(st, last_end)
+            nxt = raw_evs[idx + 1][0] if idx + 1 < len(raw_evs) else end_total_cs
+            e_cs = min(en, nxt) if idx + 1 < len(raw_evs) else en
+            if e_cs <= s_cs:
+                continue
+            last_end = e_cs
+            out.append(f"Dialogue: {layer},{_format_ass_cs(s_cs)},{_format_ass_cs(e_cs)},{style},,0,0,0,,{txt}")
+        return out
+
+    all_dialogues = _emit_non_overlapping(top_events, 1, "TopText") + _emit_non_overlapping(bot_events, 2, "BotText")
+    return header + "\n".join(all_dialogues) + "\n"
+
+
 def render_dilemma_layers(
     dilemma: AnimeDilemma,
     *,
     fonts_dir: str | Path | None = "assets/fonts",
+    include_static_text: bool = True,
 ) -> dict[str, bytes]:
     """Render background + 5 RGBA overlays (`btn`, `c3`, `c2`, `c1`, `pct`) for one dilemma."""
     fdir = Path(fonts_dir) if fonts_dir is not None else None
@@ -587,23 +810,24 @@ def render_dilemma_layers(
 
     def _base_text_layer() -> Image.Image:
         ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
-        od = ImageDraw.Draw(ov)
-        _draw_highlighted_lines(
-            od,
-            dilemma.benefit_text,
-            dilemma.benefit_highlight,
-            center_y=758,
-            max_width=max_tw,
-            fonts_dir=fdir,
-        )
-        _draw_highlighted_lines(
-            od,
-            dilemma.downside_text,
-            dilemma.downside_highlight,
-            center_y=1158,
-            max_width=max_tw,
-            fonts_dir=fdir,
-        )
+        if include_static_text:
+            od = ImageDraw.Draw(ov)
+            _draw_highlighted_lines(
+                od,
+                dilemma.benefit_text,
+                dilemma.benefit_highlight,
+                center_y=758,
+                max_width=max_tw,
+                fonts_dir=fdir,
+            )
+            _draw_highlighted_lines(
+                od,
+                dilemma.downside_text,
+                dilemma.downside_highlight,
+                center_y=1158,
+                max_width=max_tw,
+                fonts_dir=fdir,
+            )
         return ov
 
     # 1) Plain red buzzer button (during narration)
@@ -664,6 +888,7 @@ def _render_single_dilemma_segment(
     gling_path: Path,
     speech_dur_s: float,
     output_mp4: Path,
+    ass_path: Path | None = None,
     fps: int = 30,
 ) -> float:
     """Render one complete dilemma clip (`speech` -> `3-2-1 tick` -> `GLING + %`)."""
@@ -698,6 +923,7 @@ def _render_single_dilemma_segment(
     t2 = speech_dur_s + 2.0
     t3 = speech_dur_s + 3.0
 
+    ass_tail = f",ass='{escape_ass_filter_path(ass_path)}'" if ass_path is not None else ""
     v_filter = (
         f"[0:v]fps={fps},format=rgba[bg];"
         f"[1:v]fps={fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th},setsar=1,format=rgba[tm];"
@@ -708,7 +934,7 @@ def _render_single_dilemma_segment(
         f"[s3][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
         f"[s4][5:v]overlay=0:0:enable='gte(t,{t1:.3f})*lt(t,{t2:.3f})'[s5];"
         f"[s5][6:v]overlay=0:0:enable='gte(t,{t2:.3f})*lt(t,{t3:.3f})'[s6];"
-        f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})',format=yuv420p[vout]"
+        f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})'{ass_tail},format=yuv420p[vout]"
     )
     a_filter = (
         f"[8:a]aresample=44100,aformat=channel_layouts=stereo,volume=1.05[va];"
@@ -763,15 +989,28 @@ async def build_dilemma_video(
             v_path.write_bytes(speech.audio_bytes)
             speech_dur = _probe_audio_duration(v_path, max(1.8, speech.duration_s + 0.25))
 
-            top_media = await fetch_character_media(dil.benefit_gif_query, tmp, f"top_{idx}")
-            bot_media = await fetch_character_media(dil.downside_gif_query, tmp, f"bot_{idx}")
+            b_char = dil.benefit_character or dil.benefit_highlight
+            d_char = dil.downside_character or dil.downside_highlight
+            top_media = await fetch_character_gif(b_char, dil.benefit_gif_query, tmp, f"top_{idx}")
+            bot_media = await fetch_character_gif(d_char, dil.downside_gif_query, tmp, f"bot_{idx}")
 
-            raw_layers = await asyncio.to_thread(render_dilemma_layers, dil)
+            raw_layers = await asyncio.to_thread(render_dilemma_layers, dil, include_static_text=False)
             layer_paths: dict[str, Path] = {}
             for lname, lbytes in raw_layers.items():
                 lp = tmp / f"l_{idx}_{lname}.png"
                 lp.write_bytes(lbytes)
                 layer_paths[lname] = lp
+
+            ass_p = tmp / f"dlm_{idx}.ass"
+            ass_p.write_text(
+                build_dilemma_ass(
+                    dil,
+                    speech.words,
+                    speech_dur_s=speech_dur,
+                    total_dur_s=speech_dur + _COUNTDOWN_S + _REVEAL_S,
+                ),
+                encoding="utf-8",
+            )
 
             seg_mp4 = tmp / f"seg_{idx}.mp4"
             seg_d = await asyncio.to_thread(
@@ -786,6 +1025,7 @@ async def build_dilemma_video(
                 gling_path=gling_wav,
                 speech_dur_s=speech_dur,
                 output_mp4=seg_mp4,
+                ass_path=ass_p,
             )
             seg_paths.append(seg_mp4)
             total_dur += seg_d

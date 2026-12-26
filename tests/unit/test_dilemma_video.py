@@ -85,3 +85,47 @@ def test_render_dilemma_layers_and_callbacks(tmp_path: Path) -> None:
     markup = build_dilemma_music_keyboard([tmp_path / "musique_1.mp3", tmp_path / "musique_2.mp3"])
     cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
     assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
+
+
+def test_character_matching_and_voice_synced_dilemma_ass() -> None:
+    from bot.services.dilemma_video import _character_matches_candidate, build_dilemma_ass
+    from bot.services.elevenlabs_client import WordTimestamp
+
+    # Reject Spider-Man result for Muzan!
+    assert _character_matches_candidate("Muzan", "https://fightersgeneration.com/spiderman-vs-ry.gif", "spiderman vs") is False
+    assert _character_matches_candidate("Muzan", "https://media.tenor.com/abc/muzan-demon-slayer.gif", "Muzan Kibutsuji") is True
+    assert _character_matches_candidate("L Lawliet", "https://media.tenor.com/xyz/l-death-note.gif", "L Death Note") is True
+    assert _character_matches_candidate("L Lawliet", "https://media.tenor.com/xyz/lawliet-sit.gif", "Lawliet") is True
+    assert _character_matches_candidate("L Lawliet", "https://media.tenor.com/xyz/light-yagami-death-note.gif", "Light Yagami Death Note") is False
+    assert _character_matches_candidate("L Lawliet", "https://media.tenor.com/xyz/l-letter.gif", "L letter") is False
+
+    d = AnimeDilemma(
+        benefit_text="Tu maîtrises l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Satoru Gojo gif",
+        downside_text="Mais tu affrontes Sukuna chaque mois",
+        downside_highlight="Sukuna",
+        downside_gif_query="Sukuna gif",
+        percentage=54,
+        difficulty="equilibre",
+        benefit_character="Satoru Gojo",
+        downside_character="Sukuna",
+    )
+    words = [
+        WordTimestamp("Tu", 0.0, 0.2),
+        WordTimestamp("maîtrises", 0.2, 0.6),
+        WordTimestamp("l'Infini", 0.6, 1.0),
+        WordTimestamp("de", 1.0, 1.1),
+        WordTimestamp("Gojo,", 1.1, 1.5),
+        WordTimestamp("Mais", 1.6, 1.8),
+        WordTimestamp("tu", 1.8, 1.9),
+        WordTimestamp("affrontes", 1.9, 2.3),
+        WordTimestamp("Sukuna", 2.3, 2.7),
+        WordTimestamp("chaque", 2.7, 3.0),
+        WordTimestamp("mois.", 3.0, 3.4),
+    ]
+    ass = build_dilemma_ass(d, words, speech_dur_s=3.5, total_dur_s=8.35)
+    assert "TopText" in ass and "BotText" in ass
+    assert "&H001BE0FF&" in ass  # yellow #FFE01B active highlight
+    assert r"\pos(540,758)" in ass and r"\pos(540,1158)" in ass
+    assert "Gojo" in ass and "Sukuna" in ass
