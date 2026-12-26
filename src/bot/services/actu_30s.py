@@ -435,6 +435,18 @@ async def fetch_hot_announcements(
     return items
 
 
+def _spoken_anime_title(title: str) -> str:
+    """Return a natural spoken French title without awkward English taglines (e.g. 'Sekiro')."""
+    cleaned = re.sub(
+        r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r":\s*no defeat\b", "", cleaned, flags=re.IGNORECASE)
+    return " ".join(cleaned.split()).strip(" :-") or title
+
+
 async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
@@ -450,21 +462,21 @@ async def write_actu30_script(
         re.IGNORECASE,
     )
     part_num = (part_match.group(1) or part_match.group(2)) if part_match else None
-    base_title = (
-        " ".join(re.sub(r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b", "", item.title, flags=re.IGNORECASE).split()).strip()
-        if part_num
-        else item.title
-    )
+    spoken_title = _spoken_anime_title(item.title)
+    is_sequel = bool(part_num or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
     if part_num:
         part_note = (
             f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num} / Cour {part_num}) — la saison a déjà débuté ! "
             f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
-        lead_fallback = f"C'est officiel ! La suite de {base_title} (partie {part_num}) est {status_txt}e pour le {spoken_date}. "
+        lead_fallback = f"C'est officiel ! La suite de {spoken_title} (partie {part_num}) est {status_txt}e pour le {spoken_date}. "
+    elif is_sequel:
+        part_note = ""
+        lead_fallback = f"C'est officiel ! {spoken_title} revient : sa sortie est {status_txt}e pour le {spoken_date}. "
     else:
         part_note = ""
-        lead_fallback = f"C'est officiel ! {item.title} revient : sa sortie est {status_txt} pour le {spoken_date}. "
+        lead_fallback = f"C'est officiel ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date}. "
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
@@ -482,12 +494,14 @@ async def write_actu30_script(
         "Tu es un créateur TikTok anime francophone naturel, chaleureux et captivant (jamais robotique ni survolté).\n"
         "Écris un script VOIX OFF fluide et humain d'environ 28 SECONDES "
         "(OBLIGATOIREMENT entre 62 et 74 mots, avec des virgules et des points naturels pour bien respirer).\n"
-        f"Annonce : {item.title}\n"
+        f"Annonce (nom oral à utiliser) : {spoken_title}\n"
+        f"Titre complet (ne lis PAS les sous-titres anglais inutiles comme « No Defeat » ou « Cour 2 ») : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
-        "EXEMPLE EXACT DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier cet anime) :\n"
-        "« C'est officiel ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n\n"
+        "EXEMPLES DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
+        "- Suite : « C'est officiel ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n"
+        "- Nouvelle adaptation : « C'est officiel ! Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027. »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
         "1. Début (0–5s) : Accroche naturelle et humaine avec le retour / la date (nomme un personnage principal connu si certain).\n"
         "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "
@@ -531,6 +545,8 @@ async def write_actu30_script(
             break
 
     if len(best_cleaned.split()) >= 35:
+        if "no defeat" in item.title.lower():
+            best_cleaned = " ".join(re.sub(r":?\s*\bno defeat\b", "", best_cleaned, flags=re.IGNORECASE).split())
         if "donne envie" not in best_cleaned.lower():
             best_cleaned = re.sub(
                 r"Alors,?\s*cette annonce.*$",

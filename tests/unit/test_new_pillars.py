@@ -426,6 +426,23 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
     assert "LA SUITE (partie 2 / Cour 2)" in sent_prompt
 
+    # Sekiro: drop awkward English subtitle "No Defeat" and say "arrive enfin en anime"
+    sekiro = Actu30Candidate(
+        title="Sekiro: No Defeat",
+        format_label="ANIME",
+        date_label="06 JANV. 2027",
+        is_official=True,
+        studio="Qzil.la",
+        has_trailer=True,
+        description="Adaptation anime du jeu d'action samouraï.",
+        source_url="https://anilist.co/anime/197620",
+        cover_url="https://example.com/s.jpg",
+    )
+    sekiro_fb = await write_actu30_script(sekiro, None)
+    assert "no defeat" not in sekiro_fb.lower()
+    assert "Sekiro arrive enfin en anime" in sekiro_fb
+    assert "elle vous donne envie ?" in sekiro_fb
+
 
 def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> None:
     from bot.services.trailer_extractor import pick_longer_trailer_candidate
