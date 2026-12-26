@@ -182,6 +182,55 @@ def test_action_icon_windows_and_layers() -> None:
     assert wins[0][1] == 2.0 and wins[1][1] == 2.5 and wins[2][1] == 3.4 and wins[2][2] == 4.2
 
 
+def test_dilemma_history_anti_repetition_and_funny_prompt(tmp_path: Path) -> None:
+    from bot.services.dilemma_video import (
+        _build_dilemma_prompt,
+        load_dilemma_history,
+        record_dilemma_history,
+    )
+
+    hp = tmp_path / "dilemma_history.json"
+    d = AnimeDilemma(
+        benefit_text="Tu as le Gear 5 de Luffy",
+        benefit_highlight="Luffy",
+        benefit_gif_query="Luffy gif",
+        downside_text="Mais tu affrontes Sukuna chaque mois",
+        downside_highlight="Sukuna",
+        downside_gif_query="Sukuna gif",
+        percentage=52,
+        difficulty="equilibre",
+        benefit_character="Luffy",
+        downside_character="Sukuna",
+    )
+    hook = AnimeDilemma(
+        benefit_text="Tu as l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Gojo gif",
+        downside_text="Mais tu cliques sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Gojo gif",
+        percentage=74,
+        difficulty="partage",
+        benefit_character="Satoru Gojo",
+        downside_character="Satoru Gojo",
+    )
+    record_dilemma_history([d, hook], path=hp)
+    chars, texts = load_dilemma_history(path=hp)
+    # Hook dilemmas are excluded from anti-repetition history (they rotate on their own cycle)
+    assert "Luffy" in chars and "Sukuna" in chars and "Satoru Gojo" not in chars
+    assert len(texts) == 1
+
+    prompt = _build_dilemma_prompt(
+        6,
+        recent_characters=chars,
+        recent_texts=texts,
+        spotlight_animes=["Dandadan", "JoJo's Bizarre Adventure", "Spy x Family"],
+    )
+    assert "Luffy" in prompt and "Sukuna" in prompt
+    assert "UN PEU ABUSÉS ET HYPER MARRANTS" in prompt
+    assert "Dandadan" in prompt
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 

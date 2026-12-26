@@ -53,6 +53,47 @@ logger = logging.getLogger(__name__)
 DEFAULT_DILEMMA_VOICE_ID: Final[str] = DEFAULT_FREE_VOICE_ID  # Liam (verified 200 OK, male)
 DILEMMA_MUSIC_CACHE_DIR: Final[Path] = Path("data/videos/dilemma_music")
 _DILEMMA_HOOK_STATE_PATH: Final[Path] = Path("data/dilemma_hooks.json")
+_DILEMMA_HISTORY_PATH: Final[Path] = Path("data/dilemma_history.json")
+_ANIME_UNIVERSE_POOL: Final[tuple[str, ...]] = (
+    "One Piece",
+    "Naruto",
+    "Dragon Ball",
+    "Jujutsu Kaisen",
+    "Demon Slayer",
+    "Attack on Titan",
+    "Bleach",
+    "Hunter x Hunter",
+    "Death Note",
+    "Solo Leveling",
+    "Chainsaw Man",
+    "My Hero Academia",
+    "One Punch Man",
+    "Blue Lock",
+    "JoJo's Bizarre Adventure",
+    "Fullmetal Alchemist",
+    "Fairy Tail",
+    "Black Clover",
+    "Tokyo Ghoul",
+    "Mob Psycho 100",
+    "Vinland Saga",
+    "Berserk",
+    "Dandadan",
+    "Kaiju No. 8",
+    "Frieren",
+    "Spy x Family",
+    "Haikyuu",
+    "Dr. Stone",
+    "Baki",
+    "Seven Deadly Sins",
+    "Tokyo Revengers",
+    "Fire Force",
+    "Gintama",
+    "Sword Art Online",
+    "Re:Zero",
+    "Code Geass",
+    "Yu-Gi-Oh!",
+    "Mashle",
+)
 
 _TOP_BLUE: Final[tuple[int, int, int]] = (11, 124, 255)
 _BOT_RED: Final[tuple[int, int, int]] = (229, 25, 35)
@@ -380,13 +421,103 @@ def get_dilemma_voice_id() -> str:
     return DEFAULT_DILEMMA_VOICE_ID
 
 
+def load_dilemma_history(path: Path | None = None) -> tuple[list[str], list[str]]:
+    """Return `(recent_characters, recent_texts)` persisted across videos to prevent repeats."""
+    p = path or _DILEMMA_HISTORY_PATH
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                chars = [str(c) for c in raw.get("recent_characters", []) if str(c).strip()]
+                texts = [str(t) for t in raw.get("recent_texts", []) if str(t).strip()]
+                return chars[-24:], texts[-36:]
+    except (OSError, ValueError):
+        pass
+    return [], []
+
+
+def record_dilemma_history(items: Sequence[AnimeDilemma], path: Path | None = None) -> None:
+    """Persist freshly generated dilemma premises & characters (excludes rotating CTA hooks)."""
+    p = path or _DILEMMA_HISTORY_PATH
+    chars, texts = load_dilemma_history(p)
+    for d in items:
+        if d.difficulty in {"partage", "abonne", "enregistre"}:
+            continue
+        for c in (d.benefit_character, d.downside_character):
+            c_clean = c.strip()
+            if c_clean and c_clean.lower() not in {x.lower() for x in chars}:
+                chars.append(c_clean)
+        line = f"{d.benefit_text} / {d.downside_text}".strip()
+        if line and line not in texts:
+            texts.append(line)
+    # Keep rolling window so characters eventually come back after several videos
+    chars = chars[-24:]
+    texts = texts[-36:]
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps({"recent_characters": chars, "recent_texts": texts}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError:
+        logger.debug("Could not persist dilemma history at %s", p)
+
+
+def _build_dilemma_prompt(
+    count: int,
+    *,
+    recent_characters: Sequence[str],
+    recent_texts: Sequence[str],
+    spotlight_animes: Sequence[str],
+) -> str:
+    ban_chars = ", ".join(recent_characters[-20:]) or "aucun"
+    ban_ideas = "\n".join(f"- {t}" for t in recent_texts[-18:]) or "- aucune"
+    spotlights = ", ".join(spotlight_animes)
+    return (
+        f"Crée exactement {count} dilemmes anime 100% NOUVEAUX et viraux pour TikTok "
+        "(format « Appuie sur le bouton rouge : avantage énorme, MAIS contrepartie »), "
+        "en français naturel, drôle et ultra court.\n"
+        "INTERDIT DE COPIER OU REFORMULER CES EXEMPLES :\n"
+        "- One For All une fois par mois / Kaméhaméha sur Partager / Aura de Goku lampe\n"
+        "- Beerus sans capacités humaines / All For One vs All Might / Bakugo sur meilleur pote\n"
+        "- Deku vs Bakugo / Sasuke sans potes\n\n"
+        f"PERSONNAGES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS DANS CETTE VIDÉO) :\n{ban_chars}\n\n"
+        f"IDÉES DÉJÀ UTILISÉES RÉCEMMENT (INTERDITES) :\n{ban_ideas}\n\n"
+        f"PIOCE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
+        "ÉQUILIBRE OBLIGATOIRE sur les 6 dilemmes (dans un ordre rythmé) :\n"
+        "- 1 à 2 « facile » (pourcentage réaliste entre 76 et 93)\n"
+        "- 1 à 2 « equilibre » (vrai débat, entre 42 et 62)\n"
+        "- 2 « oui_non » UN PEU ABUSÉS ET HYPER MARRANTS (style trend TikTok : pouvoir insane mais "
+        "contrepartie délirante, gênante ou absurde dans la vraie vie — ex : coupe ridicule à vie, "
+        "devoir crier le nom de l'attaque en réunion, éternuer du feu sur son canapé, se perdre même "
+        "pour aller aux toilettes, dire « Dattebayo » à chaque phrase, dormir dans une boîte en bois… ; "
+        "pourcentage réaliste entre 25 et 78)\n"
+        "- 1 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
+        "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
+        "- Faire 4 à 9 mots maximum (lisible instantanément sur 1 seule ligne).\n"
+        "- NOMMER EXPLICITEMENT le personnage anime dans `benefit_text` et dans `benefit_character` "
+        "(et dans `downside_character` pour le GIF ; si le défaut est absurde/vie réelle, mets quand même "
+        "un personnage anime connu qui illustre la blague dans `downside_character`).\n"
+        "- VRAI DILEMME DU POINT DE VUE DU SPECTATEUR (CRITIQUE) : la contrepartie doit VRAIMENT coûter cher "
+        "ou être ultra drôle/gênante dans la vraie vie du spectateur (INTERDIT les fausses contreparties "
+        "du type « tu perds tes souvenirs de Sasuke » ou « un personnage secondaire t'en veut »).\n"
+        "- Avoir une requête GIF anglaise précise commençant par le nom complet du personnage + anime + `gif`.\n"
+        f"Réponds UNIQUEMENT en JSON valide (tableau de {count} objets) avec ces clés exactes :\n"
+        '[{"benefit_text": "<avantage court avec nom>", "benefit_character": "<personnage 1>", '
+        '"benefit_highlight": "<mot clé>", "benefit_gif_query": "<personnage 1 anime gif>", '
+        '"downside_text": "Mais <contrepartie courte>", "downside_character": "<personnage 2>", '
+        '"downside_highlight": "<mot clé>", "downside_gif_query": "<personnage 2 anime gif>", '
+        '"percentage": 52, "difficulty": "equilibre"}]'
+    )
+
+
 async def generate_dilemmas(
     generator: GeminiCarouselGenerator | None,
     *,
     count: int = 6,
     include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` balanced dilemmas + 1 rotating Share/Subscribe hook in the middle."""
+    """Generate `count` fresh non-repeating dilemmas (incl. 2 absurd/funny) + 1 mid-video hook."""
     def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         if not include_engagement_hook or not items:
             return items
@@ -397,43 +528,14 @@ async def generate_dilemmas(
     if generator is None:
         return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
-    prompt = (
-        f"Crée exactement {count} dilemmes anime viraux pour TikTok (format « Appuie sur le bouton rouge : "
-        "avantage énorme, MAIS contrepartie »), en français naturel et court.\n"
-        "INTERDIT DE COPIER OU REFORMULER CES EXEMPLES (utilise d'autres pouvoirs/personnages) :\n"
-        "- One For All une fois par mois\n"
-        "- Kaméhaméha sur Partager et plus\n"
-        "- Aura de Goku avec lampe Goku\n"
-        "- Devenir Beerus en perdant ses capacités humaines\n"
-        "- All For One vs All Might\n"
-        "- Bakugo sur son meilleur pote\n"
-        "- Deku vs Bakugo\n"
-        "- Devenir Sasuke en perdant tous ses potes\n\n"
-        "ÉQUILIBRE OBLIGATOIRE sur les 6 dilemmes (dans un ordre rythmé) :\n"
-        "- 1 à 2 « facile » (pourcentage réaliste entre 76 et 93)\n"
-        "- 2 « equilibre » (vrai débat, entre 42 et 62)\n"
-        "- 1 « oui_non » (dilemme drôle ou personnel, entre 28 et 70)\n"
-        "- 1 à 2 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
-        "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
-        "- Faire 4 à 10 mots maximum (lisible instantanément).\n"
-        "- NOMMER EXPLICITEMENT un personnage anime célèbre (`benefit_character` et `downside_character`) "
-        "— ex : « Tu obtiens le Gear 5 de Luffy » / « Mais tu affrontes Sukuna chaque mois ». "
-        "JAMAIS de phrase vague sans prénom de personnage !\n"
-        "- VRAI DILEMME DU POINT DE VUE DU SPECTATEUR (CRITIQUE) : mets-toi à la place d'un humain réel ! "
-        "La contrepartie doit VRAIMENT coûter cher dans la vraie vie ou en combat/survie (ex : affronter un boss "
-        "redoutable chaque mois, ne plus jamais dormir, perdre ton plat préféré, être traqué, ne plus utiliser ton "
-        "téléphone, perdre un sens). INTERDIT les fausses contreparties dont le spectateur se fiche totalement "
-        "(ex : « tu perds tes souvenirs de Sasuke », « Sakura te fait la tête », « tu oublies le nom d'un anime ») !\n"
-        "- Avoir une requête GIF anglaise précise commençant par le nom complet du personnage + anime + `gif` "
-        "(ex : « Satoru Gojo Jujutsu Kaisen gif », « Roronoa Zoro One Piece gif »).\n"
-        "Mets les animes les plus connus (One Piece, Naruto, Dragon Ball, JJK, Demon Slayer, Attack on Titan, "
-        "Bleach, Hunter x Hunter, Death Note, Solo Leveling, Chainsaw Man, MHA).\n"
-        "Réponds UNIQUEMENT en JSON valide (tableau de {count} objets) avec ces clés exactes :\n"
-        '[{"benefit_text": "Tu maîtrises l\'Infini de Gojo", "benefit_character": "Satoru Gojo", "benefit_highlight": "Gojo", '
-        '"benefit_gif_query": "Satoru Gojo Jujutsu Kaisen gif", '
-        '"downside_text": "Mais tu affrontes Sukuna chaque mois", "downside_character": "Sukuna", "downside_highlight": "Sukuna", '
-        '"downside_gif_query": "Sukuna Jujutsu Kaisen gif", "percentage": 52, "difficulty": "equilibre"}]'
-    ).replace("{count}", str(count))
+    recent_chars, recent_texts = load_dilemma_history()
+    spotlights = random.sample(_ANIME_UNIVERSE_POOL, k=min(8, len(_ANIME_UNIVERSE_POOL)))
+    prompt = _build_dilemma_prompt(
+        count,
+        recent_characters=recent_chars,
+        recent_texts=recent_texts,
+        spotlight_animes=spotlights,
+    )
 
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     try:
@@ -441,7 +543,7 @@ async def generate_dilemmas(
             url,
             {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json"},
+                "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
             },
             timeout=25.0,
         )
@@ -490,7 +592,9 @@ async def generate_dilemmas(
                 )
             )
         if len(out) >= min(4, count):
-            return _with_hook(out[:count])
+            chosen = out[:count]
+            record_dilemma_history(chosen)
+            return _with_hook(chosen)
     except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         logger.warning("Dilemma generation fallback used: %s", exc)
     return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
@@ -1748,6 +1852,19 @@ _FRENCH_ANIME_TTS_PHONETICS_CI: Final[dict[str, str]] = {
     "like": "laïk",
     "likes": "laïke",
     "liker": "laïké",
+    "bulma": "Boulma",
+    "vegito": "Védjito",
+    "gogeta": "Godjéta",
+    "yamcha": "Yamtcha",
+    "roshi": "Rochi",
+    "kabuto": "Kabouto",
+    "hidan": "Hidane",
+    "polnareff": "Polnarèf",
+    "dattebayo": "Datébayo",
+    "draken": "Drakène",
+    "takemichi": "Takémitchi",
+    "baji": "Badji",
+    "jiji": "Djidji",
 }
 
 # Case-sensitive entries that could collide with lowercase French words (`pain`, `light`, etc.)
