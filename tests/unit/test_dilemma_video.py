@@ -129,3 +129,24 @@ def test_character_matching_and_voice_synced_dilemma_ass() -> None:
     assert "&H001BE0FF&" in ass  # yellow #FFE01B active highlight
     assert r"\pos(540,758)" in ass and r"\pos(540,1158)" in ass
     assert "Gojo" in ass and "Sukuna" in ass
+
+
+def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
+    from bot.services.dilemma_video import apply_french_anime_tts_phonetics
+
+    cases = [
+        ("Mais Muzan t'envoie une lune", "Mais Mouzane t'envoie une lune"),
+        ("Tu obtiens le Gear 5 de Luffy", "Tu obtiens le Guir 5 de Louffi"),
+        ("Tu maîtrises l'Infini de Gojo, mais Sukuna te traque", "Tu maîtrises l'Infini de Godjo, mais Soukouna te traque"),
+        ("Tu as le Sharingan d'Itachi", "Tu as le Charingane d'Itatchi"),
+        ("Tu affrontes Levi Ackerman et Eren Jaeger", "Tu affrontes Livaï Akermane et Érène Yéguer"),
+        ("Tu obtiens le Death Note de Light", "Tu obtiens le Death Note de Laïte"),
+        ("Tu bats Pain mais tu manges du pain", "Tu bats Peïne mais tu manges du pain"),
+        ("Tu deviens aussi rapide que Killua et Gon", "Tu deviens aussi rapide que Kiloua et Gone"),
+        ("Tu as le pouvoir de Naruto et Sasuke", "Tu as le pouvoir de Narouto et Sassouké"),
+    ]
+    for src, expected in cases:
+        got = apply_french_anime_tts_phonetics(src)
+        assert got == expected
+        # Crucial: exact 1:1 token count keeps ASS voice-synced highlighting aligned!
+        assert len(got.split()) == len(src.split())
