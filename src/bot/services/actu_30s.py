@@ -515,6 +515,9 @@ _EN_SPOKEN_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\bcour\s+([2-9])\b", re.IGNORECASE), r"partie \1"),
     (re.compile(r"\bpart\s+([2-9])\b", re.IGNORECASE), r"partie \1"),
     (re.compile(r"\bseason\s+(\d+)\b", re.IGNORECASE), r"saison \1"),
+    # Fix TTS pronouncing final -z on "marquez" + kill robotic imperative cliché
+    (re.compile(r"\bmarquez\s+bien\b", re.IGNORECASE), "retenez bien"),
+    (re.compile(r"\bmarquez\b", re.IGNORECASE), "retenez"),
 )
 
 
@@ -564,23 +567,23 @@ async def write_actu30_script(
 
     if is_film:
         part_note = (
-            "FORMAT : c'est un FILM d'animation pour le grand écran ! "
-            "Adapte une accroche originale spécial cinéma (sans répéter une formule déjà vue).\n"
+            "FORMAT : c'est un FILM d'animation pour le cinéma ! "
+            "Adapte une accroche orale simple et naturelle spécial cinéma (jamais solennelle ni publicitaire).\n"
         )
         lead_options = (
-            f"Cap sur le grand écran : un nouveau film {spoken_title} arrive le {spoken_date} ! ",
-            f"Eh oui ! Enfin un nouveau film {spoken_title}, confirmé pour le {spoken_date} ! ",
-            f"Notez bien le {spoken_date} : {spoken_title} débarque au cinéma avec un tout nouveau film ! ",
+            f"Un nouveau film {spoken_title} arrive au cinéma le {spoken_date}. ",
+            f"Grosse nouvelle si vous aimez {spoken_title} : un nouveau film sort le {spoken_date}. ",
+            f"Cette fois, {spoken_title} passe au cinéma dès le {spoken_date}. ",
         )
     elif is_fan_anime:
         part_note = (
             "PRÉCISION CRITIQUE : c'est un PROJET FAN-ANIME INDÉPENDANT (PAS un anime officiel Toei Animation !). "
-            "Précise-le honnêtement en une tournure naturelle (« un projet fan-anime incroyable »).\n"
+            "Précise-le simplement comme un humain (« un projet créé par des fans, et franchement le niveau est dingue »).\n"
         )
         lead_options = (
-            f"Ce que les fans rêvaient de voir devient réalité : {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
-            f"Vous n'êtes pas prêts : un projet fan-anime autour de {spoken_title} débarque dès {spoken_date} ! ",
-            f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
+            f"Regardez ce qui se prépare : {spoken_title} arrive en fan-anime en {spoken_date}. ",
+            f"Franchement, vous avez vu ça ? Un fan-anime {spoken_title} sort en {spoken_date}. ",
+            f"Un projet fan-anime autour de {spoken_title} arrive en {spoken_date}, et ça envoie déjà du lourd. ",
         )
     elif part_num:
         part_note = (
@@ -589,23 +592,23 @@ async def write_actu30_script(
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
         lead_options = (
-            f"L'attente touche enfin à sa fin : la suite de {spoken_title} (partie {part_num}) est {status_txt}e pour le {spoken_date} ! ",
-            f"Vous pensiez devoir patienter encore longtemps ? La suite de {spoken_title} (partie {part_num}) arrive le {spoken_date} ! ",
-            f"Notez la date du {spoken_date} : la suite de {spoken_title} (partie {part_num}) est bel et bien {status_txt}e ! ",
+            f"On connaît enfin la date pour la suite de {spoken_title} : partie {part_num}, le {spoken_date}. ",
+            f"Bonne nouvelle pour {spoken_title} : la partie {part_num} débarque le {spoken_date}. ",
+            f"Pas besoin d'attendre plus longtemps pour savoir : la suite de {spoken_title} arrive le {spoken_date}. ",
         )
     elif is_sequel:
         part_note = ""
         lead_options = (
-            f"On l'attendait depuis des mois : {spoken_title} revient, et c'est prévu pour le {spoken_date} ! ",
-            f"Préparez-vous à plonger de nouveau dans l'action : {spoken_title} est {status_txt} pour le {spoken_date} ! ",
-            f"Marquez bien le {spoken_date} : {spoken_title} fait son grand retour ! ",
+            f"On va enfin avoir la suite de {spoken_title}, et ça sort le {spoken_date}. ",
+            f"Bonne nouvelle si vous suivez {spoken_title} : la suite arrive le {spoken_date}. ",
+            f"{spoken_title} revient bien le {spoken_date}, et franchement ça fait plaisir. ",
         )
     else:
         part_note = ""
         lead_options = (
-            f"Préparez-vous : {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! ",
-            f"Les fans en rêvaient depuis longtemps, et c'est enfin réel : {spoken_title} débarque le {spoken_date} ! ",
-            f"Eh oui ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! ",
+            f"Ça y est, {spoken_title} arrive enfin en anime, sortie prévue le {spoken_date}. ",
+            f"On en parlait depuis longtemps : {spoken_title} débarque en anime le {spoken_date}. ",
+            f"Si vous attendiez {spoken_title} en anime, c'est confirmé pour le {spoken_date}. ",
         )
 
     lead_fallback = next(
@@ -618,8 +621,8 @@ async def write_actu30_script(
     )
     fallback = (
         f"{lead_fallback}"
-        "On va pouvoir se replonger dans cet univers et revivre son épopée avec une intensité folle — "
-        "une ambiance et une animation qui promettent de faire vibrer tous les fans ! "
+        "On va pouvoir retrouver cet univers et voir ce que la suite nous réserve. "
+        "Franchement, vu l'ambiance et les premières images, ça donne vraiment envie de regarder dès le jour de la sortie. "
         f"{outro_line}"
     )
     if generator is None:
@@ -630,47 +633,47 @@ async def write_actu30_script(
     if recent_openers:
         bullets = "\n".join(f"- « {o} »" for o in recent_openers[-6:])
         avoid_block = (
-            "OUVERTURES DÉJÀ UTILISÉES (INTERDIT ABSOLU de réutiliser la même première phrase, "
-            "les mêmes premiers mots « Incroyable ! », « Eh oui ! », « C'est officiel ! » s'ils y figurent, "
-            "ou une tournure similaire — invente un angle TOUT NEUF pour que chaque vidéo soit unique) :\n"
+            "OUVERTURES DÉJÀ UTILISÉES (INTERDIT ABSOLU de réutiliser la même première phrase "
+            "ou une tournure proche — change vraiment de formulation à chaque vidéo) :\n"
             f"{bullets}\n\n"
         )
 
     prompt = (
-        "Tu es un créateur TikTok anime francophone brillant, inventif et humain (jamais mou, jamais répétitif).\n"
-        "Écris un script VOIX OFF unique et fluide d'environ 28 SECONDES "
-        "(OBLIGATOIREMENT entre 62 et 74 mots, rythmé avec des points d'exclamation, des virgules et des phrases courtes).\n"
+        "Tu es un vrai passionné d'anime français qui parle à la caméra sur TikTok comme à un pote — "
+        "simple, fluide, posé, naturel. ZÉRO ton de pub, ZÉRO ton de journaliste TV, ZÉRO monologue IA.\n"
+        "Écris un script VOIX OFF d'environ 28 SECONDES "
+        "(OBLIGATOIREMENT entre 60 et 72 mots, avec des phrases courtes et naturelles comme à l'oral).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
         f"Titre complet (ne lis PAS les sous-titres/mots anglais ou japonais de fin inutiles) : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
         f"{avoid_block}"
-        "CHOISIS UN ANGLE D'OUVERTURE ORIGINAL ET INTELLIGENT ADAPTÉ À CET ANIME :\n"
-        "- Personnage iconique (« Maomao n'en a pas fini avec les secrets du palais… », « Denji est loin d'avoir tout vu… »)\n"
-        "- Question complice (« Vous pensiez avoir tout vu cette année ? »)\n"
-        "- Date / compte à rebours (« Notez bien le 6 août 2027 dans votre agenda… »)\n"
-        "- Ambiance / frisson (« Affûtez vos lames, l'un des mondes les plus impitoyables débarque enfin… »)\n"
-        "- Grand écran pour un film (« Cap sur le cinéma ! … »)\n"
-        "- Événement inattendu (« Personne n'était vraiment prêt pour ce retour… »)\n"
-        "Ne recycle PAS systématiquement « Incroyable ! », « Eh oui ! » ou « C'est officiel ! ».\n\n"
+        "PHRASES CLICHÉS IA STRICTEMENT INTERDITES (ne les écris JAMAIS, même reformulées) :\n"
+        "- « marquez bien le / notez bien dans votre calendrier / agenda »\n"
+        "- « l'attente touche enfin à sa fin / on l'attendait depuis des mois »\n"
+        "- « promet de faire vibrer / s'annonce tout simplement immanquable / intensité folle / épopée mythique »\n"
+        "- « plonger de nouveau dans l'action / préparez-vous / personne n'était prêt / véritable événement »\n"
+        "- « si vous avez aimé les premières saisons » / « retourner la communauté »\n"
+        "- Ne recycle pas non plus en boucle « Incroyable ! », « Eh oui ! » ou « C'est officiel ! ».\n\n"
+        "EXEMPLE DU TON HUMAIN RECHERCHÉ (adapte totalement à l'anime, ne copie pas le sujet) :\n"
+        "« On va enfin avoir la suite de Chainsaw Man. Sortie prévue en été 2027, et autant dire que Denji "
+        "ne va clairement pas avoir le temps de souffler. Entre les nouveaux adversaires qui débarquent et "
+        "les enjeux qui montent d'un cran, cet arc change vraiment la donne. Perso, j'ai trop hâte de voir "
+        "comment ça va rendre à l'écran. Alors, cette annonce, elle vous donne envie ? Dites-le en commentaire, "
+        "et abonnez-vous pour ne pas rater la suite ! »\n\n"
         "RÈGLE ZÉRO MOT ANGLAIS À L'ORAL : traduis TOUT en français naturel ! "
         "INTERDIT de dire « movie », « remake », « trailer », « teaser », « season », « cour », « part », « hype », « sequel » ou « The » devant un titre connu. "
         "Utilise uniquement : « film », « nouvelle version », « bande-annonce », « aperçu », « saison », « partie », « suite ».\n"
-        "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.). "
-        "Crée le rythme et l'émotion UNIQUEMENT avec de la vraie ponctuation française (`!`, `...`, `—`, `?`, `,`).\n\n"
-        "Respecte EXACTEMENT cette structure :\n"
-        "1. Début (0–5s) : une accroche UNIQUE, intelligente et liée à l'univers de l'anime + la date.\n"
-        "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, aventures, ambiance, enjeux, ce qu'on a hâte de revivre). "
-        "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
-        "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
+        "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.).\n\n"
+        "STRUCTURE SIMPLE ET NATURELLE :\n"
+        "1. Début : dis simplement l'info avec la date et une tournure orale différente à chaque vidéo.\n"
+        "2. Milieu : raconte 2 ou 3 choses concrètes de l'histoire (personnages, conflit, ambiance) + un avis humain court (« perso, j'ai vraiment hâte de voir… »). "
+        "INTERDIT de citer le nom du studio ou le format TV/ONA (déjà affichés en haut).\n"
         f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucune balise [...], aucun minutage. "
         "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 4 février 2027 », JAMAIS « deux mille vingt-sept » ni « FÉVR. »). "
-        "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
-        "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
-        "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "
-        "pour une lecture vocale naturelle (ne sépare jamais les apostrophes en « c est » ou « l anime »)."
+        "Accents et apostrophes français impeccables obligatoires (c'est, l'anime, d'un, qu'il, jusqu'à, é, è, ê, à, ç)."
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     best_cleaned = ""
@@ -681,14 +684,14 @@ async def write_actu30_script(
             if attempt == 0
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
-                f"({best_spoken_count} mots). Développe les enjeux de l'histoire pour atteindre "
-                "STRICTEMENT 62 à 74 mots dynamiques et naturels (sans parler du studio, sans mot anglais, sans balise [...])."
+                f"({best_spoken_count} mots). Ajoute un détail concret sur l'histoire pour atteindre "
+                "STRICTEMENT 60 à 72 mots naturels et simples (sans clichés IA, sans studio, sans mot anglais)."
             )
         )
         try:
             data = await generator._post_json(
                 url,
-                {"contents": [{"parts": [{"text": ask}]}], "generationConfig": {"temperature": 0.72}},
+                {"contents": [{"parts": [{"text": ask}]}], "generationConfig": {"temperature": 0.78}},
                 timeout=25.0,
             )
             raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
