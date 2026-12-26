@@ -516,6 +516,9 @@ _EN_SPOKEN_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"\bpart\s+([2-9])\b", re.IGNORECASE), r"partie \1"),
     (re.compile(r"\bseason\s+(\d+)\b", re.IGNORECASE), r"saison \1"),
     # Fix TTS pronouncing final -z on "marquez" + kill robotic imperative cliché
+    (re.compile(r"\bgros\s+scoop\b", re.IGNORECASE), "grande nouvelle"),
+    (re.compile(r"\bun\s+scoop\b", re.IGNORECASE), "une grande nouvelle"),
+    (re.compile(r"\bscoop\b", re.IGNORECASE), "nouvelle"),
     (re.compile(r"\bmarquez\s+bien\b", re.IGNORECASE), "retenez bien"),
     (re.compile(r"\bmarquez\b", re.IGNORECASE), "retenez"),
 )
@@ -568,12 +571,13 @@ async def write_actu30_script(
     if is_film:
         part_note = (
             "FORMAT : c'est un FILM d'animation pour le cinéma ! "
-            "Adapte une accroche orale simple et naturelle spécial cinéma (jamais solennelle ni publicitaire).\n"
+            "Adapte une accroche courte et naturelle spécial cinéma.\n"
         )
         lead_options = (
-            f"Un nouveau film {spoken_title} arrive au cinéma le {spoken_date}. ",
-            f"Grosse nouvelle si vous aimez {spoken_title} : un nouveau film sort le {spoken_date}. ",
-            f"Cette fois, {spoken_title} passe au cinéma dès le {spoken_date}. ",
+            f"Enfin ! On l'attendait tellement : un nouveau film {spoken_title} sort le {spoken_date} ! ",
+            f"C'est officiel ! {spoken_title} débarque au cinéma le {spoken_date} ! ",
+            f"Incroyable ! Un nouveau film {spoken_title} est prévu pour le {spoken_date} ! ",
+            f"Ça y est ! {spoken_title} arrive au cinéma le {spoken_date} ! ",
         )
     elif is_fan_anime:
         part_note = (
@@ -581,9 +585,10 @@ async def write_actu30_script(
             "Précise-le simplement comme un humain (« un projet créé par des fans, et franchement le niveau est dingue »).\n"
         )
         lead_options = (
-            f"Regardez ce qui se prépare : {spoken_title} arrive en fan-anime en {spoken_date}. ",
-            f"Franchement, vous avez vu ça ? Un fan-anime {spoken_title} sort en {spoken_date}. ",
-            f"Un projet fan-anime autour de {spoken_title} arrive en {spoken_date}, et ça envoie déjà du lourd. ",
+            f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
+            f"Enfin ! On l'attendait tellement : {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
+            f"Ça y est ! Un fan-anime autour de {spoken_title} sort dès {spoken_date} ! ",
+            f"Bonne nouvelle ! Un projet fan-anime {spoken_title} arrive dès {spoken_date} ! ",
         )
     elif part_num:
         part_note = (
@@ -592,23 +597,26 @@ async def write_actu30_script(
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
         lead_options = (
-            f"On connaît enfin la date pour la suite de {spoken_title} : partie {part_num}, le {spoken_date}. ",
-            f"Bonne nouvelle pour {spoken_title} : la partie {part_num} débarque le {spoken_date}. ",
-            f"Pas besoin d'attendre plus longtemps pour savoir : la suite de {spoken_title} arrive le {spoken_date}. ",
+            f"C'est officiel ! La suite de {spoken_title} (partie {part_num}) arrive le {spoken_date} ! ",
+            f"Enfin ! On l'attendait tellement : la partie {part_num} de {spoken_title} sort le {spoken_date} ! ",
+            f"Bonne nouvelle ! La suite de {spoken_title} est confirmée pour le {spoken_date} ! ",
+            f"Ça y est ! On a la date pour la partie {part_num} de {spoken_title} : {spoken_date} ! ",
         )
     elif is_sequel:
         part_note = ""
         lead_options = (
-            f"On va enfin avoir la suite de {spoken_title}, et ça sort le {spoken_date}. ",
-            f"Bonne nouvelle si vous suivez {spoken_title} : la suite arrive le {spoken_date}. ",
-            f"{spoken_title} revient bien le {spoken_date}, et franchement ça fait plaisir. ",
+            f"Enfin ! On l'attendait tellement : voici la suite de {spoken_title}, prévue pour le {spoken_date} ! ",
+            f"C'est officiel ! La suite de {spoken_title} arrive le {spoken_date} ! ",
+            f"Incroyable ! {spoken_title} revient dès le {spoken_date} ! ",
+            f"Bonne nouvelle ! {spoken_title} est bien de retour le {spoken_date} ! ",
         )
     else:
         part_note = ""
         lead_options = (
-            f"Ça y est, {spoken_title} arrive enfin en anime, sortie prévue le {spoken_date}. ",
-            f"On en parlait depuis longtemps : {spoken_title} débarque en anime le {spoken_date}. ",
-            f"Si vous attendiez {spoken_title} en anime, c'est confirmé pour le {spoken_date}. ",
+            f"Enfin ! On l'attendait tellement : {spoken_title} arrive en anime le {spoken_date} ! ",
+            f"C'est officiel ! {spoken_title} débarque en anime le {spoken_date} ! ",
+            f"Incroyable ! {spoken_title} arrive enfin en anime dès le {spoken_date} ! ",
+            f"Ça y est ! {spoken_title} est confirmé en anime pour le {spoken_date} ! ",
         )
 
     lead_fallback = next(
@@ -649,22 +657,26 @@ async def write_actu30_script(
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
         f"{avoid_block}"
-        "PHRASES CLICHÉS IA STRICTEMENT INTERDITES (ne les écris JAMAIS, même reformulées) :\n"
+        "STYLE D'OUVERTURE ATTENDU (choisis-en UNE différente de la liste ci-dessus, courte et punchy en 100 % français) :\n"
+        "- « Enfin ! On l'attendait tellement… »\n"
+        "- « Incroyable ! … »\n"
+        "- « C'est officiel ! … »\n"
+        "- « Ça y est ! … »\n"
+        "- « Bonne nouvelle ! … »\n"
+        "- « C'est enfin tombé ! … »\n\n"
+        "PHRASES / MOTS STRICTEMENT INTERDITS (ne les écris JAMAIS) :\n"
+        "- Tout mot anglais comme « scoop / gros scoop », « movie », « remake », « trailer », « teaser », « season », « cour », « part », « hype », « sequel », « news », « breaking », ou « The » devant un titre connu\n"
         "- « marquez bien le / notez bien dans votre calendrier / agenda »\n"
-        "- « l'attente touche enfin à sa fin / on l'attendait depuis des mois »\n"
         "- « promet de faire vibrer / s'annonce tout simplement immanquable / intensité folle / épopée mythique »\n"
-        "- « plonger de nouveau dans l'action / préparez-vous / personne n'était prêt / véritable événement »\n"
-        "- « si vous avez aimé les premières saisons » / « retourner la communauté »\n"
-        "- Ne recycle pas non plus en boucle « Incroyable ! », « Eh oui ! » ou « C'est officiel ! ».\n\n"
+        "- « plonger de nouveau dans l'action / personne n'était prêt / véritable événement »\n"
+        "- « si vous avez aimé les premières saisons » / « retourner la communauté »\n\n"
         "EXEMPLE DU TON HUMAIN RECHERCHÉ (adapte totalement à l'anime, ne copie pas le sujet) :\n"
-        "« On va enfin avoir la suite de Chainsaw Man. Sortie prévue en été 2027, et autant dire que Denji "
+        "« Enfin ! On l'attendait tellement, voici la suite de Chainsaw Man. Sortie prévue en été 2027, et Denji "
         "ne va clairement pas avoir le temps de souffler. Entre les nouveaux adversaires qui débarquent et "
         "les enjeux qui montent d'un cran, cet arc change vraiment la donne. Perso, j'ai trop hâte de voir "
         "comment ça va rendre à l'écran. Alors, cette annonce, elle vous donne envie ? Dites-le en commentaire, "
         "et abonnez-vous pour ne pas rater la suite ! »\n\n"
-        "RÈGLE ZÉRO MOT ANGLAIS À L'ORAL : traduis TOUT en français naturel ! "
-        "INTERDIT de dire « movie », « remake », « trailer », « teaser », « season », « cour », « part », « hype », « sequel » ou « The » devant un titre connu. "
-        "Utilise uniquement : « film », « nouvelle version », « bande-annonce », « aperçu », « saison », « partie », « suite ».\n"
+        "Utilise uniquement du vrai français naturel : « film », « nouvelle version », « bande-annonce », « aperçu », « saison », « partie », « suite », « nouvelle ».\n"
         "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.).\n\n"
         "STRUCTURE SIMPLE ET NATURELLE :\n"
         "1. Début : dis simplement l'info avec la date et une tournure orale différente à chaque vidéo.\n"

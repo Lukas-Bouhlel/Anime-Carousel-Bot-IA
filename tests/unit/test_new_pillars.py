@@ -464,7 +464,9 @@ async def test_film_and_no_english_words_in_spoken_script(tmp_path: Path) -> Non
     assert _spoken_anime_title("ONE PIECE FILM: GOD VALLEY") == "ONE PIECE GOD VALLEY"
     assert _spoken_anime_title("Chainsaw Man: Shikaku-hen") == "Chainsaw Man"
     assert _spoken_anime_title("Dandadan Movie") == "Dandadan"
-    scrubbed = _scrub_english_for_french_tts("Marquez bien : un remake movie de The One Piece avec un trailer de hype !")
+    scrubbed = _scrub_english_for_french_tts("Gros scoop ! Marquez bien : un remake movie de The One Piece avec un trailer de hype !")
+    assert "scoop" not in scrubbed.lower()
+    assert "grande nouvelle" in scrubbed.lower()
     assert "movie" not in scrubbed.lower()
     assert "marquez" not in scrubbed.lower()
     assert "retenez bien" in scrubbed.lower()
