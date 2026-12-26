@@ -124,6 +124,37 @@ def _is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     return user.id in settings.admin_ids
 
 
+_FR_MONTHS_BTN: Final[tuple[str, ...]] = (
+    "Janvier",
+    "Février",
+    "Mars",
+    "Avril",
+    "Mai",
+    "Juin",
+    "Juillet",
+    "Août",
+    "Septembre",
+    "Octobre",
+    "Novembre",
+    "Décembre",
+)
+
+
+def build_monthly_picker_keyboard(*, today: date | None = None) -> InlineKeyboardMarkup:
+    """Build a compact picker with the current month and the next 3 months (`s:mg:Y:M`)."""
+    ref = today or date.today()
+    rows: list[list[InlineKeyboardButton]] = []
+    for offset in range(4):
+        total_m = (ref.year * 12) + (ref.month - 1) + offset
+        y, m_idx = divmod(total_m, 12)
+        m_num = m_idx + 1
+        base = f"{_FR_MONTHS_BTN[m_idx]} {y}"
+        label = f"• {base} (actuel)" if offset == 0 else base
+        rows.append([InlineKeyboardButton(label, callback_data=f"s:mg:{y}:{m_num}")])
+    rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
+    return InlineKeyboardMarkup(rows)
+
+
 def build_studio_category_keyboard() -> InlineKeyboardMarkup:
     """Build the streamlined 4-pillar /studio menu (Actus, Hommages, Attentes 2027, Actu 30s)."""
     rows = [
@@ -777,32 +808,53 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     if data == "s:month":
+        today = date.today()
+        await query.answer()
+        await _safe_edit(
+            query.edit_message_text,
+            "📅 <b>Actualité du mois</b> — Choisis le mois à générer :\n"
+            "<i>Mois actuel ou +1 / +2 / +3 mois • 4 animes/page • 1080×1920</i>",
+            build_monthly_picker_keyboard(today=today),
+        )
+        return
+
+    if data.startswith("s:mg:"):
+        m_parts = data.split(":")
+        if len(m_parts) != 4 or not m_parts[2].isdigit() or not m_parts[3].isdigit():
+            await query.answer("Mois invalide.", show_alert=True)
+            return
+        target_year = max(2020, min(2035, int(m_parts[2])))
+        target_month = int(m_parts[3])
+        if not (1 <= target_month <= 12):
+            await query.answer("Mois invalide.", show_alert=True)
+            return
         service = context.bot_data.get(SERVICE_KEY)
         if not isinstance(service, CarouselService):
             await query.answer("Service indisponible.", show_alert=True)
             return
 
         today = date.today()
+        month_label = _FR_MONTHS_BTN[target_month - 1]
         settings = context.bot_data.get(SETTINGS_KEY)
         media_dir = settings.media_dir if isinstance(settings, Settings) else "data/media"
-        await query.answer("Récupération AniList + Kitsu en cours...")
+        await query.answer(f"Récupération {month_label} {target_year}...")
         await _safe_edit(
             query.edit_message_text,
-            f"📅 Collecte complète <b>{today.month:02d}/{today.year}</b> (AniList + Kitsu)...\n"
+            f"📅 Collecte complète <b>{month_label} {target_year}</b> (AniList + Kitsu)...\n"
             "Dédoublonnage • Vérification dates officielles vs leaks • Rendu 4/page",
             None,
         )
 
-        releases = await fetch_all_month_releases(today.year, today.month, today=today)
+        releases = await fetch_all_month_releases(target_year, target_month, today=today)
         if not releases:
             await _safe_edit(
                 query.edit_message_text,
-                "Aucune sortie anime trouvée pour ce mois.",
-                build_studio_category_keyboard(),
+                f"Aucune sortie anime trouvée pour <b>{month_label} {target_year}</b>.",
+                build_monthly_picker_keyboard(today=today),
             )
             return
 
-        # Dynamic page count matching ALL releases of the month (TikTok max = 35 slides)
+        # Dynamic page count matching ALL releases of the chosen month (TikTok max = 35 slides)
         pages = paginate_releases(releases, per_page=RELEASES_PER_SLIDE)[:35]
         total_pages = len(pages)
         monthly_renderer = MonthlySlideRenderer(media_dir=media_dir)
@@ -812,8 +864,8 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             with_imgs = await download_release_images(page_entries)
             png_path = monthly_renderer.render_page_to_file(
                 with_imgs,
-                year=today.year,
-                month=today.month,
+                year=target_year,
+                month=target_month,
                 page_index=p_idx,
                 total_pages=total_pages,
             )
@@ -824,7 +876,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 summary_lines.append(f"• {e.title} ({dt_str} • {tag})")
             service.create_slide(
                 category=Category.ACTUS,
-                title=f"Sorties Anime {today.month:02d}/{today.year} ({p_idx}/{total_pages})",
+                title=f"Sorties Anime {month_label} {target_year} ({p_idx}/{total_pages})",
                 description="\n".join(summary_lines)[:800],
                 media_url=png_path,
             )
@@ -835,7 +887,7 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
         await _safe_edit(
             query.edit_message_text,
-            f"✅ <b>{len(releases)} anime(s) unique(s)</b> répartis sur "
+            f"✅ <b>{month_label} {target_year}</b> : <b>{len(releases)} anime(s) unique(s)</b> répartis sur "
             f"<b>{total_pages} slide(s)</b> (4/page, 1080×1920) dans <b>Actus</b> !",
             build_studio_actions_keyboard(Category.ACTUS),
         )

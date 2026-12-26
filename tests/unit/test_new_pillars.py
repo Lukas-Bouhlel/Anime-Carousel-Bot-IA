@@ -592,6 +592,30 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         == "9rProUQlD-I"
     )
 
+    # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
+    cover = tmp_path / "cover.png"
+    vis1 = tmp_path / "banner.png"
+    vis2 = tmp_path / "char.png"
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    trailer = tmp_path / "teaser15.mp4"
+    trailer.write_bytes(b"mp4")
+    segs, _ = build_4beat_segments(
+        total_duration_s=28.0,
+        image_paths=[cover, vis1, vis2],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+        trailer_duration_s=15.0,
+        opening_s=3.0,
+        closing_s=4.0,
+    )
+    tr_seg = next(s for s in segs if s.asset_path == trailer)
+    assert tr_seg.loop_clip is False
+    assert tr_seg.duration_s <= 14.4
+    fill_assets = [s.asset_path for s in segs if s.beat == 3]
+    assert fill_assets and len(fill_assets) == len(set(fill_assets))
+    cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
+    assert "-stream_loop" not in cmd
+
 
 def test_cleanup_old_videos_respects_retention_and_keeps_recent(tmp_path: Path) -> None:
     import os
@@ -624,29 +648,18 @@ def test_cleanup_old_videos_respects_retention_and_keeps_recent(tmp_path: Path) 
     assert sorted(p.name for p in vdir.glob("*.mp4")) == ["v_2.mp4", "v_3.mp4", "v_4.mp4"]
     assert not stale_c.exists() and fresh_c.exists()
 
-    # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
-    cover = tmp_path / "cover.png"
-    vis1 = tmp_path / "banner.png"
-    vis2 = tmp_path / "char.png"
-    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
-    trailer = tmp_path / "teaser15.mp4"
-    trailer.write_bytes(b"mp4")
-    segs, _ = build_4beat_segments(
-        total_duration_s=28.0,
-        image_paths=[cover, vis1, vis2],
-        overlay_paths=ovs,
-        full_trailer_path=trailer,
-        trailer_duration_s=15.0,
-        opening_s=3.0,
-        closing_s=4.0,
-    )
-    tr_seg = next(s for s in segs if s.asset_path == trailer)
-    assert tr_seg.loop_clip is False
-    assert tr_seg.duration_s <= 14.4
-    fill_assets = [s.asset_path for s in segs if s.beat == 3]
-    assert fill_assets and len(fill_assets) == len(set(fill_assets))
-    cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
-    assert "-stream_loop" not in cmd
+
+def test_monthly_picker_keyboard_shows_current_and_next_three_months() -> None:
+    from datetime import date
+
+    from bot.handlers.studio import build_monthly_picker_keyboard
+
+    markup = build_monthly_picker_keyboard(today=date(2026, 12, 26))
+    cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
+    assert cbs == ["s:mg:2026:12", "s:mg:2027:1", "s:mg:2027:2", "s:mg:2027:3", "s:menu"]
+    labels = [btn.text for row in markup.inline_keyboard for btn in row]
+    assert labels[:4] == ["• Décembre 2026 (actuel)", "Janvier 2027", "Février 2027", "Mars 2027"]
+    assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
 
 
 def test_select_clean_windows_skips_black_white_and_text_cards() -> None:
