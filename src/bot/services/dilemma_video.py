@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import wave
 from collections.abc import Sequence
@@ -1462,12 +1463,68 @@ def render_action_icon_layers() -> dict[str, bytes]:
     return out
 
 
+_WIN_TRANSIENT_FFMPEG_CODES: Final[frozenset[int]] = frozenset(
+    {
+        3221225501,   # 0xC000001D STATUS_ILLEGAL_INSTRUCTION (unsigned)
+        -1073741795,  # 0xC000001D (signed)
+        3221225477,   # 0xC0000005 STATUS_ACCESS_VIOLATION (unsigned)
+        -1073741819,  # 0xC0000005 (signed)
+    }
+)
+
+
 def _run_ffmpeg(cmd: list[str], *, timeout_s: float, label: str) -> subprocess.CompletedProcess[str]:
-    """Run FFmpeg with a hard timeout so a bad GIF or filtergraph can never hang the bot."""
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout_s)
-    except subprocess.TimeoutExpired as exc:
-        raise VideoBuildError(f"FFmpeg timeout ({label}, >{int(timeout_s)}s).") from exc
+    """Run FFmpeg with safe threading, hard timeout, and automatic retries on Windows crashes."""
+    safe_base = [
+        cmd[0],
+        "-threads", "2",
+        "-filter_threads", "1",
+        "-filter_complex_threads", "1",
+        *cmd[1:],
+    ]
+    single_thread = [
+        cmd[0],
+        "-threads", "1",
+        "-filter_threads", "1",
+        "-filter_complex_threads", "1",
+        *cmd[1:],
+    ]
+    attempts: list[tuple[str, list[str]]] = [
+        ("safe-threads", safe_base),
+        ("single-thread", single_thread),
+    ]
+    if "libx264" in single_thread:
+        enc_idx = single_thread.index("libx264")
+        no_asm = [*single_thread[: enc_idx + 1], "-x264-params", "asm=0", *single_thread[enc_idx + 1 :]]
+        attempts.append(("single-thread+no-asm", no_asm))
+
+    last_proc: subprocess.CompletedProcess[str] | None = None
+    for idx_a, (mode, attempt_cmd) in enumerate(attempts):
+        try:
+            proc = subprocess.run(
+                attempt_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise VideoBuildError(f"FFmpeg timeout ({label}, {mode}, >{int(timeout_s)}s).") from exc
+        last_proc = proc
+        if proc.returncode == 0 or proc.returncode not in _WIN_TRANSIENT_FFMPEG_CODES:
+            return proc
+        logger.warning(
+            "FFmpeg Windows crash (%s) on %s [%s]; retrying (%d/%d).",
+            proc.returncode,
+            label,
+            mode,
+            idx_a + 1,
+            len(attempts),
+        )
+        time.sleep(0.35 * (idx_a + 1))
+
+    assert last_proc is not None
+    return last_proc
 
 
 def _preconvert_media_to_mp4(
@@ -1600,7 +1657,8 @@ def _render_single_dilemma_segment(
         )
         proc = _run_ffmpeg(cmd, timeout_s=90.0, label=f"segment {output_mp4.stem}")
         if proc.returncode != 0:
-            raise VideoBuildError(f"Dilemma segment render failed ({proc.returncode}): {proc.stderr[-300:]}")
+            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
+            raise VideoBuildError(f"Dilemma segment render failed ({proc.returncode}): {detail}")
         return total_d
     finally:
         top_mp4.unlink(missing_ok=True)

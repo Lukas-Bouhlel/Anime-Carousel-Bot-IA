@@ -231,6 +231,34 @@ def test_dilemma_history_anti_repetition_and_funny_prompt(tmp_path: Path) -> Non
     assert "Dandadan" in prompt
 
 
+def test_run_ffmpeg_retries_on_windows_illegal_instruction() -> None:
+    import subprocess
+
+    from bot.services.dilemma_video import _run_ffmpeg
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        rc = 3221225501 if len(calls) < 3 else 0
+        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr="")
+
+    with (
+        patch("bot.services.dilemma_video.subprocess.run", side_effect=_fake_run),
+        patch("bot.services.dilemma_video.time.sleep"),
+    ):
+        proc = _run_ffmpeg(
+            ["ffmpeg", "-y", "-i", "in.mp4", "-c:v", "libx264", "out.mp4"],
+            timeout_s=30.0,
+            label="test",
+        )
+    assert proc.returncode == 0
+    assert len(calls) == 3
+    assert "-threads" in calls[0] and calls[0][calls[0].index("-threads") + 1] == "2"
+    assert calls[1][calls[1].index("-threads") + 1] == "1"
+    assert "-x264-params" in calls[2] and "asm=0" in calls[2]
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
