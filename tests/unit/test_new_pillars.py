@@ -426,13 +426,23 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
     from bot.services.trailer_extractor import pick_longer_trailer_candidate
 
     rows = [
-        ("xz4oxoJD0JQ", 15.0, "The Apothecary Diaries Season 3 Official Teaser"),  # excluded
-        ("1Xr9qWRKAmc", 16.0, "The Apothecary Diaries Season 3 Official Teaser"),  # too short
-        ("zzzzzzzzzzz", 180.0, "The Apothecary Diaries Season 3 Reaction Review"),  # rejected
-        ("4yoAbcCKMzQ", 161.0, "The Apothecary Diaries Movie Official Final Trailer"),  # movie penalized
-        ("9aFlpf00KZs", 118.0, "The Apothecary Diaries Season 3 | Official Trailer | Crunchyroll"),
+        ("xz4oxoJD0JQ", 15.0, "TOHO animation", "The Apothecary Diaries Season 3 Official Teaser"),  # excluded
+        ("1Xr9qWRKAmc", 16.0, "TOHO animation", "The Apothecary Diaries Season 3 Official Teaser"),  # too short
+        ("zzzzzzzzzzz", 180.0, "Random Fan", "The Apothecary Diaries Season 3 Reaction Review"),  # rejected
+        ("Jrl-i_uw3fQ", 109.0, "Crunchyroll India", "The Apothecary Diaries Season 3 | OFFICIAL TRAILER"),  # burnt subs rejected
+        ("4yoAbcCKMzQ", 161.0, "TOHO animation", "The Apothecary Diaries Movie Official Final Trailer"),  # movie penalized
+        ("oyHqh8ue4zw", 100.0, "TOHO animation チャンネル", "TVアニメ『薬屋のひとりごと』本PV"),  # season 1 PV
+        ("9rProUQlD-I", 105.0, "TOHO animation チャンネル", "TVアニメ『薬屋のひとりごと』第3期 本PV"),  # season 3 match!
     ]
-    assert pick_longer_trailer_candidate(rows, "The Apothecary Diaries Season 3", exclude_id="xz4oxoJD0JQ") == "9aFlpf00KZs"
+    assert (
+        pick_longer_trailer_candidate(
+            rows,
+            "The Apothecary Diaries Season 3",
+            native_title="薬屋のひとりごと 第3期 第2クール",
+            exclude_id="xz4oxoJD0JQ",
+        )
+        == "9rProUQlD-I"
+    )
 
     # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
     cover = tmp_path / "cover.png"

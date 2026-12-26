@@ -104,7 +104,7 @@ query ($perPage: Int) {
       status_in: [NOT_YET_RELEASED]
       sort: [TRENDING_DESC, POPULARITY_DESC]
     ) {
-      title { english romaji }
+      title { english romaji native }
       format
       season
       seasonYear
@@ -144,6 +144,7 @@ class Actu30Candidate:
     season_year: int | None = None
     trailer_id: str | None = None
     trailer_site: str | None = None
+    native_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +234,7 @@ query ($search: String, $perPage: Int) {
       format_in: [TV, MOVIE, ONA]
       sort: [STATUS_DESC, START_DATE_DESC, POPULARITY_DESC]
     ) {
-      title { english romaji }
+      title { english romaji native }
       status
       format
       season
@@ -328,6 +329,7 @@ def _parse_entry_to_candidate(entry: dict[str, Any]) -> Actu30Candidate | None:
         season_year=season_year,
         trailer_id=trailer_id,
         trailer_site=trailer_site,
+        native_title=str(titles.get("native")).strip() if titles.get("native") else None,
     )
 
 
@@ -1061,6 +1063,7 @@ async def build_actu_30s_video(
     if not anime_clips and (full_trailer is None or (trailer_dur is not None and trailer_dur < 24.0)):
         longer = await fetch_longer_official_trailer(
             item.title,
+            native_title=item.native_title,
             exclude_id=item.trailer_id,
             min_duration_s=28.0,
         )

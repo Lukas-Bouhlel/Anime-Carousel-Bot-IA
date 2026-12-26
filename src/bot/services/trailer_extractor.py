@@ -43,6 +43,37 @@ _REJECT_TITLE_WORDS: Final[tuple[str, ...]] = (
     "full movie",
     "gameplay",
     "walkthrough",
+    "eng sub",
+    "english sub",
+    "subtitled",
+    "vostfr",
+    "multi sub",
+    "sub indo",
+    "crunchyroll",
+    "netflix",
+    "muse asia",
+    "ani-one",
+    "india",
+)
+_OFFICIAL_JP_CHANNELS: Final[tuple[str, ...]] = (
+    "toho",
+    "aniplex",
+    "kadokawa",
+    "mappa",
+    "avex",
+    "bandai",
+    "ponycanyon",
+    "pony canyon",
+    "shochiku",
+    "shopro",
+    "twin engine",
+    "king amusement",
+    "cloverworks",
+    "ufotable",
+    "madhouse",
+    "チャンネル",
+    "公式",
+    "アニメ",
 )
 _CORE_STOPWORDS: Final[frozenset[str]] = frozenset(
     {"the", "of", "and", "in", "to", "a", "an", "no", "season", "cour", "part", "movie", "arc", "tv", "2nd", "3rd", "4th"}
@@ -477,43 +508,83 @@ async def fetch_full_muted_trailer(
 
 
 def pick_longer_trailer_candidate(
-    rows: Sequence[tuple[str, float, str]],
+    rows: Sequence[tuple[str, float, str] | tuple[str, float, str, str]],
     anime_title: str,
     *,
+    native_title: str | None = None,
     exclude_id: str | None = None,
     min_duration_s: float = 28.0,
     max_duration_s: float = 300.0,
 ) -> str | None:
-    """Pick the best matching longer official trailer ID from `(id, duration_s, title)` rows."""
+    """Pick the best clean (no English subs) official trailer ID from yt-dlp rows.
+
+    Accepts `(id, duration_s, title)` or `(id, duration_s, channel, title)`.
+    """
     raw_tokens = re.findall(r"[a-z0-9]+", anime_title.lower())
     core_tokens = [t for t in raw_tokens if len(t) >= 3 and t not in _CORE_STOPWORDS]
     if not core_tokens:
         core_tokens = [t for t in raw_tokens if len(t) >= 2]
     req_matches = min(2, len(core_tokens))
 
+    # Extract clean Japanese core phrase (before season/cour markers) for matching raw JP PVs
+    jp_core = ""
+    if native_title:
+        jp_clean = re.sub(r"第\s*\d+\s*(?:期|クール|部|章)|(?:シーズン|パート)\s*\d+", "", native_title)
+        jp_clean = re.sub(r"[『』「」【】()（）・:\-\s]+", "", jp_clean).strip()
+        if len(jp_clean) >= 3:
+            jp_core = jp_clean
+
     scored: list[tuple[int, float, str]] = []
-    for vid, dur, title in rows:
+    for row in rows:
+        if len(row) == 4:
+            vid, dur, channel, title = row
+        else:
+            vid, dur, title = row
+            channel = ""
         if not is_valid_youtube_id(vid) or (exclude_id and vid == exclude_id):
             continue
         if dur < min_duration_s or dur > max_duration_s:
             continue
         tl = title.lower()
-        if any(bad in tl for bad in _REJECT_TITLE_WORDS):
+        cl = channel.lower()
+        combined = f"{cl} {tl}"
+        if any(bad in combined for bad in _REJECT_TITLE_WORDS):
             continue
-        hits = sum(1 for tok in core_tokens if tok in tl)
-        if hits < req_matches:
+        if re.search(r"\b(?:eng|fr|vf|es|pt)\s*sub\b|\bmuse\b", combined):
             continue
-        score = hits * 10
-        if "official" in tl:
+
+        title_compact = re.sub(r"[『』「」【】()（）・:\-\s]+", "", title)
+        jp_match = bool(jp_core and jp_core in title_compact)
+        en_hits = sum(1 for tok in core_tokens if tok in tl)
+        if not jp_match and en_hits < req_matches:
+            continue
+
+        score = (24 if jp_match else 0) + (en_hits * 10)
+        # Prefer the matching season PV (e.g. 第3期 / Season 3) over Season 1 PVs
+        jp_season = re.search(r"第\s*(\d+)\s*期", native_title) if native_title else None
+        if jp_season and re.search(rf"第\s*{jp_season.group(1)}\s*期", title):
+            score += 16
+        en_season = re.search(r"\b(?:season|s)\s*(\d+)\b|\b(\d+)(?:nd|rd|th)\s+season\b", anime_title.lower())
+        if en_season:
+            sn = en_season.group(1) or en_season.group(2)
+            if sn and (re.search(rf"\b(?:season|s)\s*{sn}\b", tl) or re.search(rf"第\s*{sn}\s*期", title)):
+                score += 16
+        if any(ch in cl for ch in _OFFICIAL_JP_CHANNELS):
+            score += 18
+        if "本pv" in tl:
+            score += 14
+        elif "pv" in tl or "予告" in title:
             score += 8
-        if "trailer" in tl:
+        if "official" in tl:
             score += 6
-        if "pv" in tl or "main" in tl:
-            score += 3
-        if "crunchyroll" in tl or "netflix" in tl or "toho" in tl or "aniplex" in tl:
+        if "trailer" in tl:
+            score += 5
+        if "main" in tl or "第2弾" in title or "第1弾" in title:
             score += 4
         if "movie" in tl and "movie" not in anime_title.lower() and "film" not in anime_title.lower():
-            score -= 10
+            score -= 12
+        if "劇場版" in title and "movie" not in anime_title.lower() and "film" not in anime_title.lower():
+            score -= 12
         scored.append((score, -abs(dur - 90.0), vid))
     if not scored:
         return None
@@ -521,16 +592,7 @@ def pick_longer_trailer_candidate(
     return scored[0][2]
 
 
-def _search_longer_trailer_id_sync(
-    anime_title: str,
-    *,
-    exclude_id: str | None,
-    min_duration_s: float,
-) -> str | None:
-    # Strip "Cour N" / "Part N" so YouTube finds the full Season official trailer instead of a 15s CM
-    base_title = re.sub(r"\b(?:cour|part)\s+\d+\b", "", anime_title, flags=re.IGNORECASE)
-    base_title = " ".join(base_title.split()).strip() or anime_title
-    query = f"ytsearch6:{base_title} official trailer"
+def _run_ytsearch_rows(query: str) -> list[tuple[str, float, str, str]]:
     try:
         proc = subprocess.run(
             [
@@ -542,7 +604,7 @@ def _search_longer_trailer_id_sync(
                 "--socket-timeout",
                 "12",
                 "--print",
-                "%(id)s\t%(duration)s\t%(title)s",
+                "%(id)s\t%(duration)s\t%(channel)s\t%(title)s",
                 query,
             ],
             capture_output=True,
@@ -551,48 +613,78 @@ def _search_longer_trailer_id_sync(
             timeout=25.0,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("Longer trailer search skipped for %s: %s", base_title, exc)
-        return None
+        logger.warning("Longer trailer search skipped for %s: %s", query, exc)
+        return []
     if proc.returncode != 0 or not proc.stdout:
-        return None
+        return []
 
-    rows: list[tuple[str, float, str]] = []
+    rows: list[tuple[str, float, str, str]] = []
     for line in proc.stdout.splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) != 3:
+        parts = line.split("\t", 3)
+        if len(parts) != 4:
             continue
-        vid, dur_raw, title = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        vid, dur_raw, channel, title = parts[0].strip(), parts[1].strip(), parts[2].strip(), parts[3].strip()
         try:
             dur = float(dur_raw)
         except ValueError:
             continue
-        rows.append((vid, dur, title))
-    return pick_longer_trailer_candidate(
-        rows,
-        base_title,
-        exclude_id=exclude_id,
-        min_duration_s=min_duration_s,
-    )
+        rows.append((vid, dur, channel, title))
+    return rows
+
+
+def _search_longer_trailer_id_sync(
+    anime_title: str,
+    *,
+    native_title: str | None,
+    exclude_id: str | None,
+    min_duration_s: float,
+) -> str | None:
+    # Strip "Cour N" / "Part N" so YouTube returns the full Season official PV instead of a 15s CM
+    base_title = re.sub(r"\b(?:cour|part)\s+\d+\b", "", anime_title, flags=re.IGNORECASE)
+    base_title = " ".join(base_title.split()).strip() or anime_title
+
+    queries: list[str] = []
+    if native_title:
+        clean_native = re.sub(r"第\s*\d+\s*クール", "", native_title).strip()
+        if clean_native:
+            queries.append(f"ytsearch6:{clean_native} 本PV")
+    queries.append(f"ytsearch6:{base_title} official PV")
+    queries.append(f"ytsearch6:{base_title} official trailer")
+
+    for q in queries:
+        rows = _run_ytsearch_rows(q)
+        vid = pick_longer_trailer_candidate(
+            rows,
+            base_title,
+            native_title=native_title,
+            exclude_id=exclude_id,
+            min_duration_s=min_duration_s,
+        )
+        if vid:
+            return vid
+    return None
 
 
 async def fetch_longer_official_trailer(
     anime_title: str,
     *,
+    native_title: str | None = None,
     exclude_id: str | None = None,
     min_duration_s: float = 28.0,
     cache_dir: str | Path = DEFAULT_TRAILER_CACHE_DIR,
     max_duration_s: float = 90.0,
 ) -> Path | None:
-    """Find & download a longer (>= 28s) official muted trailer when the AniList teaser is too short."""
+    """Find & download a clean (>= 28s, no English subs) official muted PV/trailer."""
     vid = await asyncio.to_thread(
         _search_longer_trailer_id_sync,
         anime_title,
+        native_title=native_title,
         exclude_id=exclude_id,
         min_duration_s=min_duration_s,
     )
     if not vid:
         return None
-    logger.info("Found longer official trailer %s for %s", vid, anime_title)
+    logger.info("Found longer clean official trailer %s for %s", vid, anime_title)
     return await fetch_full_muted_trailer(vid, trailer_site="youtube", cache_dir=cache_dir, max_duration_s=max_duration_s)
 
 
