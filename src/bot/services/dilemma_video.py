@@ -1000,14 +1000,33 @@ def _format_ass_block(
     return r"\N".join(out_lines)
 
 
+def _single_line_font_size(
+    text: str,
+    *,
+    fonts_dir: Path | None,
+    max_width: int = 900,
+    max_fs: int = 54,
+    min_fs: int = 24,
+) -> int:
+    """Choose the largest Impact font size fitting `text` on ONE single line with pop margin."""
+    probe = ImageDraw.Draw(Image.new("RGB", (SLIDE_WIDTH, 160)))
+    for fs in range(max_fs, min_fs - 1, -2):
+        font = _load_font(fs, "impact", fonts_dir)
+        bbox = probe.textbbox((0, 0), text, font=font, stroke_width=6)
+        if (bbox[2] - bbox[0]) <= max_width:
+            return fs
+    return min_fs
+
+
 def build_dilemma_ass(
     dilemma: AnimeDilemma,
     words: Sequence[WordTimestamp],
     *,
     speech_dur_s: float,
     total_dur_s: float,
+    fonts_dir: str | Path | None = "assets/fonts",
 ) -> str:
-    """Build voice-synced ASS karaoke overlays for Top (benefit) & Bottom (downside) text."""
+    """Build strictly single-line voice-synced ASS karaoke overlays for Top & Bottom text."""
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -1019,25 +1038,19 @@ def build_dilemma_ass(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: TopText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,80,80,0,1\n"
-        "Style: BotText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,80,80,0,1\n\n"
+        "Style: TopText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,40,40,0,1\n"
+        "Style: BotText,Impact,54,&H00FFFFFF&,&H001BE0FF&,&H00000000&,&H80000000&,1,0,0,0,100,100,0,0,1,6,2,5,40,40,0,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
-    top_wrap = 34 if len(dilemma.benefit_text) > 52 else 26
-    bot_wrap = 34 if len(dilemma.downside_text) > 52 else 26
-    top_lines = _wrap_ass_lines(dilemma.benefit_text, max_line_chars=top_wrap)
-    bot_lines = _wrap_ass_lines(dilemma.downside_text, max_line_chars=bot_wrap)
+    fdir = Path(fonts_dir) if fonts_dir is not None else None
+    top_words = dilemma.benefit_text.split()
+    bot_words = dilemma.downside_text.split()
+    top_lines: list[list[str]] = [top_words] if top_words else []
+    bot_lines: list[list[str]] = [bot_words] if bot_words else []
 
-    def _pick_fs(text: str, lines: Sequence[Sequence[str]]) -> int:
-        if len(text) > 56 or len(lines) >= 3:
-            return 36
-        if len(text) > 38:
-            return 44
-        return 52
-
-    top_fs = _pick_fs(dilemma.benefit_text, top_lines)
-    bot_fs = _pick_fs(dilemma.downside_text, bot_lines)
+    top_fs = _single_line_font_size(dilemma.benefit_text, fonts_dir=fdir)
+    bot_fs = _single_line_font_size(dilemma.downside_text, fonts_dir=fdir)
     top_prefix = f"{{\\q2\\pos(540,758)\\fs{top_fs}}}"
     bot_prefix = f"{{\\q2\\pos(540,1158)\\fs{bot_fs}}}"
 
@@ -1194,6 +1207,157 @@ def render_dilemma_layers(
     }
 
 
+_ACTION_ICON_KEYWORDS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
+    ("partage", frozenset({"partage", "partager", "partages", "partagez"})),
+    ("abonne", frozenset({"abonne", "abonnes", "abonnez", "abonnés", "abonné", "tabonnes", "tabonner", "sabonner"})),
+    ("like", frozenset({"like", "likes", "liker", "likez", "laïk", "laïke"})),
+    ("enregistre", frozenset({"enregistre", "enregistres", "enregistrer", "enregistrez"})),
+)
+
+
+def detect_action_icon_windows(
+    dilemma: AnimeDilemma,
+    words: Sequence[WordTimestamp],
+    *,
+    speech_dur_s: float,
+) -> list[tuple[str, float, float]]:
+    """Return `[(icon_name, start_s, end_s), ...]` synced to spoken Share/Subscribe/Like/Save words."""
+    display_tokens = dilemma.benefit_text.split() + dilemma.downside_text.split()
+    total_tokens = max(1, len(display_tokens))
+    spoken_clean = [w for w in words if re.search(r"[A-Za-zÀ-ÿ0-9]", w.word)]
+
+    triggers: list[tuple[str, float]] = []
+    for idx, tok in enumerate(display_tokens):
+        w_clean = re.sub(r"[^a-z0-9à-ÿ]", "", tok.lower())
+        icon_hit: str | None = None
+        for icon_name, kws in _ACTION_ICON_KEYWORDS:
+            if w_clean in kws:
+                icon_hit = icon_name
+                break
+        if icon_hit is None:
+            continue
+        if spoken_clean:
+            s_idx = min(len(spoken_clean) - 1, int(idx * len(spoken_clean) / total_tokens))
+            start_s = max(0.0, min(speech_dur_s - 0.15, spoken_clean[s_idx].start_s))
+        else:
+            start_s = max(0.0, min(speech_dur_s - 0.15, idx * (speech_dur_s / total_tokens)))
+        if triggers and triggers[-1][0] == icon_hit:
+            continue
+        triggers.append((icon_hit, start_s))
+
+    if not triggers:
+        return []
+    windows: list[tuple[str, float, float]] = []
+    for i, (icon_name, st_s) in enumerate(triggers):
+        en_s = triggers[i + 1][1] if i + 1 < len(triggers) else speech_dur_s
+        if en_s - st_s >= 0.12:
+            windows.append((icon_name, st_s, en_s))
+    return windows
+
+
+def _draw_chrome_badge_base(
+    canvas: Image.Image,
+    cx: int,
+    cy: int,
+    radius: int,
+    *,
+    base_rgb: tuple[int, int, int],
+    hi_rgb: tuple[int, int, int],
+) -> None:
+    """Draw a glossy colored badge with the exact same brushed-chrome ring as the center buzzer."""
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    sd.ellipse([cx - radius - 14, cy - radius - 4, cx + radius + 14, cy + radius + 24], fill=(0, 0, 0, 155))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(12))
+    canvas.alpha_composite(shadow)
+
+    d = ImageDraw.Draw(canvas)
+    for dr, col in (
+        (18, (72, 75, 82, 255)),
+        (14, (226, 230, 238, 255)),
+        (9, (118, 122, 130, 255)),
+        (5, (242, 245, 250, 255)),
+        (0, (32, 34, 42, 255)),
+    ):
+        rr = radius + dr
+        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=col)
+
+    dome_r = radius - 6
+    for step in range(12, 0, -1):
+        frac = step / 12.0
+        rr = int(dome_r * frac)
+        oy = int((1.0 - frac) * -12)
+        cr = int(base_rgb[0] + (hi_rgb[0] - base_rgb[0]) * (1.0 - frac) * 0.8)
+        cg = int(base_rgb[1] + (hi_rgb[1] - base_rgb[1]) * (1.0 - frac) * 0.8)
+        cb = int(base_rgb[2] + (hi_rgb[2] - base_rgb[2]) * (1.0 - frac) * 0.8)
+        d.ellipse([cx - rr, cy - rr + oy, cx + rr, cy + rr + oy], fill=(cr, cg, cb, 255))
+
+
+def render_action_icon_layers() -> dict[str, bytes]:
+    """Render 4 crisp 2×-supersampled center badge overlays: `partage`, `abonne`, `like`, `enregistre`."""
+    out: dict[str, bytes] = {}
+    white = (255, 255, 255, 255)
+    dark = (22, 26, 36, 255)
+
+    def _make_icon_canvas(base_rgb: tuple[int, int, int], hi_rgb: tuple[int, int, int]) -> tuple[Image.Image, Image.Image]:
+        ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+        _draw_chrome_badge_base(ov, _BTN_CX, _BTN_CY, _BTN_RADIUS, base_rgb=base_rgb, hi_rgb=hi_rgb)
+        glyph = Image.new("RGBA", (240, 240), (0, 0, 0, 0))
+        return ov, glyph
+
+    def _finish(ov: Image.Image, glyph: Image.Image) -> bytes:
+        small = glyph.resize((120, 120), Image.Resampling.LANCZOS)
+        ov.alpha_composite(small, (_BTN_CX - 60, _BTN_CY - 60))
+        return _save_rgba(ov)
+
+    # 1) PARTAGE — white envelope + share arrow badge (royal cyan-blue dome)
+    ov_p, gp = _make_icon_canvas((14, 118, 224), (72, 198, 255))
+    dp = ImageDraw.Draw(gp)
+    dp.rounded_rectangle([32, 68, 200, 178], radius=16, fill=white, outline=dark, width=6)
+    dp.polygon([(38, 74), (116, 134), (194, 74)], fill=(215, 238, 255, 255), outline=dark)
+    dp.line([(38, 74), (116, 134), (194, 74)], fill=dark, width=7, joint="curve")
+    # Small green/gold circular forward-arrow share badge at top-right
+    dp.ellipse([154, 34, 222, 102], fill=(25, 224, 96, 255), outline=dark, width=5)
+    dp.polygon([(176, 56), (206, 68), (176, 84), (181, 72)], fill=white)
+    out["partage"] = _finish(ov_p, gp)
+
+    # 2) ABONNÉ — white notification bell + `+` badge (vibrant crimson dome)
+    ov_a, ga = _make_icon_canvas((212, 22, 40), (255, 92, 92))
+    da = ImageDraw.Draw(ga)
+    da.pieslice([62, 52, 170, 160], start=180, end=360, fill=white, outline=dark, width=6)
+    da.rectangle([62, 104, 170, 152], fill=white)
+    da.line([(62, 104), (62, 152), (170, 152), (170, 104)], fill=dark, width=6)
+    da.rounded_rectangle([42, 148, 190, 170], radius=10, fill=white, outline=dark, width=5)
+    da.ellipse([98, 168, 134, 198], fill=white, outline=dark, width=5)
+    da.ellipse([106, 36, 126, 56], fill=white, outline=dark, width=5)
+    # Bright yellow `+` circle badge
+    da.ellipse([148, 36, 212, 100], fill=(*_YELLOW, 255), outline=dark, width=5)
+    da.rectangle([174, 50, 186, 86], fill=dark)
+    da.rectangle([162, 62, 198, 74], fill=dark)
+    out["abonne"] = _finish(ov_a, ga)
+
+    # 3) LIKE — bold white heart (hot TikTok rose-pink dome)
+    ov_l, gl = _make_icon_canvas((228, 28, 78), (255, 112, 148))
+    dl = ImageDraw.Draw(gl)
+    dl.ellipse([42, 48, 128, 134], fill=white)
+    dl.ellipse([112, 48, 198, 134], fill=white)
+    dl.polygon([(46, 106), (194, 106), (120, 198)], fill=white)
+    out["like"] = _finish(ov_l, gl)
+
+    # 4) ENREGISTRÉ — bold white bookmark ribbon (warm gold-amber dome)
+    ov_e, ge = _make_icon_canvas((212, 146, 0), (255, 224, 62))
+    de = ImageDraw.Draw(ge)
+    de.polygon(
+        [(62, 36), (178, 36), (178, 200), (120, 156), (62, 200)],
+        fill=white,
+        outline=dark,
+        width=7,
+    )
+    out["enregistre"] = _finish(ov_e, ge)
+
+    return out
+
+
 def _run_ffmpeg(cmd: list[str], *, timeout_s: float, label: str) -> subprocess.CompletedProcess[str]:
     """Run FFmpeg with a hard timeout so a bad GIF or filtergraph can never hang the bot."""
     try:
@@ -1247,9 +1411,10 @@ def _render_single_dilemma_segment(
     speech_dur_s: float,
     output_mp4: Path,
     ass_path: Path | None = None,
+    action_icon_overlays: Sequence[tuple[Path, float, float]] = (),
     fps: int = 30,
 ) -> float:
-    """Render one complete dilemma clip (`speech` -> `3-2-1 tick` -> `GLING + %`)."""
+    """Render one complete dilemma clip (`speech` + action icons -> `3-2-1 tick` -> `GLING + %`)."""
     total_d = speech_dur_s + _COUNTDOWN_S + _REVEAL_S
     tick_ms = max(0, int(round(speech_dur_s * 1000)))
     gling_ms = max(0, int(round((speech_dur_s + _COUNTDOWN_S) * 1000)))
@@ -1281,10 +1446,22 @@ def _render_single_dilemma_segment(
             "-i", str(tick_path),                                                # 9: tick 3s
             "-i", str(gling_path),                                               # 10: gling
         ]
+        for icon_path, _, _ in action_icon_overlays:
+            cmd.extend(["-loop", "1", "-t", f"{total_d:.3f}", "-i", str(icon_path)])
+
         t0 = speech_dur_s
         t1 = speech_dur_s + 1.0
         t2 = speech_dur_s + 2.0
         t3 = speech_dur_s + 3.0
+        btn_end = action_icon_overlays[0][1] if action_icon_overlays else t0
+
+        icon_chain = ""
+        cur_label = "s3"
+        for k, (_, st_s, en_s) in enumerate(action_icon_overlays):
+            in_idx = 11 + k
+            nxt_label = f"si{k}"
+            icon_chain += f"[{cur_label}][{in_idx}:v]overlay=0:0:enable='gte(t,{st_s:.3f})*lt(t,{en_s:.3f})'[{nxt_label}];"
+            cur_label = nxt_label
 
         ass_tail = f",ass='{escape_ass_filter_path(ass_path)}'" if ass_path is not None else ""
         v_filter = (
@@ -1293,8 +1470,9 @@ def _render_single_dilemma_segment(
             f"[2:v]fps={fps},format=rgba[bm];"
             f"[bg][tm]overlay={_TOP_BOX[0]}:{_TOP_BOX[1]}:eof_action=repeat:shortest=1[s1];"
             f"[s1][bm]overlay={_BOT_BOX[0]}:{_BOT_BOX[1]}:eof_action=repeat:shortest=1[s2];"
-            f"[s2][3:v]overlay=0:0:enable='lt(t,{t0:.3f})'[s3];"
-            f"[s3][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
+            f"[s2][3:v]overlay=0:0:enable='lt(t,{btn_end:.3f})'[s3];"
+            f"{icon_chain}"
+            f"[{cur_label}][4:v]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[s4];"
             f"[s4][5:v]overlay=0:0:enable='gte(t,{t1:.3f})*lt(t,{t2:.3f})'[s5];"
             f"[s5][6:v]overlay=0:0:enable='gte(t,{t2:.3f})*lt(t,{t3:.3f})'[s6];"
             f"[s6][7:v]overlay=0:0:enable='gte(t,{t3:.3f})'{ass_tail},format=yuv420p[vout]"
@@ -1622,6 +1800,12 @@ async def build_dilemma_video(
     with tempfile.TemporaryDirectory(prefix="dlm_") as td:
         tmp = Path(td)
         tick_wav, gling_wav = await asyncio.to_thread(synthesize_sfx_wavs, tmp)
+        raw_action_icons = await asyncio.to_thread(render_action_icon_layers)
+        action_icon_paths: dict[str, Path] = {}
+        for ikey, ibytes in raw_action_icons.items():
+            ip = tmp / f"icon_{ikey}.png"
+            ip.write_bytes(ibytes)
+            action_icon_paths[ikey] = ip
 
         seg_paths: list[Path] = []
         used_gif_digests: set[str] = set()
@@ -1676,6 +1860,9 @@ async def build_dilemma_video(
                 encoding="utf-8",
             )
 
+            icon_wins = detect_action_icon_windows(dil, speech.words, speech_dur_s=speech_dur)
+            icon_overlays = [(action_icon_paths[name], st, en) for name, st, en in icon_wins if name in action_icon_paths]
+
             seg_mp4 = tmp / f"seg_{idx}.mp4"
             seg_d = await asyncio.to_thread(
                 _render_single_dilemma_segment,
@@ -1690,6 +1877,7 @@ async def build_dilemma_video(
                 speech_dur_s=speech_dur,
                 output_mp4=seg_mp4,
                 ass_path=ass_p,
+                action_icon_overlays=icon_overlays,
             )
             seg_paths.append(seg_mp4)
             total_dur += seg_d

@@ -140,6 +140,46 @@ def test_character_matching_and_voice_synced_dilemma_ass() -> None:
     assert "&H001BE0FF&" in ass  # yellow #FFE01B active highlight
     assert r"\pos(540,758)" in ass and r"\pos(540,1158)" in ass
     assert "Gojo" in ass and "Sukuna" in ass
+    # Strictly single-line top AND bottom (no \N line breaks anywhere!)
+    assert r"\N" not in ass
+
+
+def test_action_icon_windows_and_layers() -> None:
+    from bot.services.dilemma_video import detect_action_icon_windows, render_action_icon_layers
+    from bot.services.elevenlabs_client import WordTimestamp
+
+    icons = render_action_icon_layers()
+    assert set(icons.keys()) == {"partage", "abonne", "like", "enregistre"}
+    for raw in icons.values():
+        with Image.open(io.BytesIO(raw)) as im:
+            assert im.size == (1080, 1920)
+
+    d_multi = AnimeDilemma(
+        benefit_text="Tu maîtrises le Bankai d'Ichigo",
+        benefit_highlight="Ichigo",
+        benefit_gif_query="Ichigo gif",
+        downside_text="Mais tu likes, enregistres et partages",
+        downside_highlight="enregistres",
+        downside_gif_query="Ichigo gif",
+        percentage=87,
+        difficulty="enregistre",
+    )
+    words = [
+        WordTimestamp("Tu", 0.0, 0.2),
+        WordTimestamp("maîtrises", 0.2, 0.6),
+        WordTimestamp("le", 0.6, 0.7),
+        WordTimestamp("Bankai", 0.7, 1.1),
+        WordTimestamp("d'Ichigo,", 1.1, 1.6),
+        WordTimestamp("Mais", 1.7, 1.9),
+        WordTimestamp("tu", 1.9, 2.0),
+        WordTimestamp("laïke,", 2.0, 2.5),
+        WordTimestamp("enregistres", 2.5, 3.2),
+        WordTimestamp("et", 3.2, 3.4),
+        WordTimestamp("partages.", 3.4, 4.0),
+    ]
+    wins = detect_action_icon_windows(d_multi, words, speech_dur_s=4.2)
+    assert [name for name, _, _ in wins] == ["like", "enregistre", "partage"]
+    assert wins[0][1] == 2.0 and wins[1][1] == 2.5 and wins[2][1] == 3.4 and wins[2][2] == 4.2
 
 
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
