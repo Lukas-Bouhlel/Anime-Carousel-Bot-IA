@@ -346,6 +346,36 @@ async def _run_search_query(search_term: str, per_page: int, http_client: httpx.
     return [n for n in nodes if isinstance(n, dict)]
 
 
+_CURATED_FAN_ANNOUNCEMENTS: Final[tuple[tuple[tuple[str, ...], Actu30Candidate], ...]] = (
+    (
+        ("dragon ball kakumei", "kakumei", "kukumei", "sang azur", "poisson labo"),
+        Actu30Candidate(
+            title="Dragon Ball Kakumei: Sang Azur",
+            format_label="FAN-ANIME",
+            date_label="2027",
+            is_official=False,
+            studio="Poisson Labo",
+            has_trailer=True,
+            description=(
+                "Projet fan-anime indépendant réalisé par l'équipe française Poisson Labo "
+                "(non officiel Toei Animation), adaptant le fan-manga Dragon Ball Kakumei "
+                "après le Tournoi du Pouvoir et les conséquences du vœu de C-17 sur les univers."
+            ),
+            source_url="https://www.youtube.com/watch?v=sjFHWdlbO-s",
+            cover_url="https://i.ytimg.com/vi/sjFHWdlbO-s/maxresdefault.jpg",
+            season_year=2027,
+            trailer_id="sjFHWdlbO-s",
+            trailer_site="youtube",
+        ),
+    ),
+)
+
+
+def _match_curated_announcements(query_text: str) -> list[Actu30Candidate]:
+    ql = " ".join(query_text.lower().split())
+    return [cand for aliases, cand in _CURATED_FAN_ANNOUNCEMENTS if any(a in ql for a in aliases)]
+
+
 async def search_announcements(
     query_text: str,
     *,
@@ -385,8 +415,8 @@ async def search_announcements(
     status_order = {"NOT_YET_RELEASED": 0, "RELEASING": 1, "FINISHED": 2}
     nodes.sort(key=lambda e: status_order.get(str(e.get("status") or ""), 3))
 
-    items: list[Actu30Candidate] = []
-    seen_titles: set[str] = set()
+    items: list[Actu30Candidate] = _match_curated_announcements(cleaned)
+    seen_titles: set[str] = {c.title.lower() for c in items}
     for entry in nodes:
         cand = _parse_entry_to_candidate(entry)
         if cand is None or cand.title.lower() in seen_titles:
@@ -417,8 +447,8 @@ async def fetch_hot_announcements(
         logger.warning("AniList hot announcements fetch failed: %s", exc)
         return []
 
-    seen: set[str] = set()
-    items: list[Actu30Candidate] = []
+    items: list[Actu30Candidate] = [cand for _, cand in _CURATED_FAN_ANNOUNCEMENTS][:limit]
+    seen: set[str] = {_franchise_key(c.title) or c.title.lower() for c in items}
     for entry in nodes:
         if not isinstance(entry, dict):
             continue
@@ -436,14 +466,14 @@ async def fetch_hot_announcements(
 
 
 def _spoken_anime_title(title: str) -> str:
-    """Return a natural spoken French title without awkward English taglines (e.g. 'Sekiro')."""
+    """Return a natural spoken French title without awkward English/project taglines."""
     cleaned = re.sub(
         r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b",
         "",
         title,
         flags=re.IGNORECASE,
     )
-    cleaned = re.sub(r":\s*no defeat\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r":\s*(?:no defeat|sang azur)\b", "", cleaned, flags=re.IGNORECASE)
     return " ".join(cleaned.split()).strip(" :-") or title
 
 
@@ -451,8 +481,8 @@ async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
 ) -> str:
-    """Write a natural, human ~28s French breaking-news script (~62-74 words, no studio filler)."""
-    from bot.services.elevenlabs_client import normalize_french_tts_punctuation
+    """Write a natural, human ~28s French script with subtle ElevenLabs v3 audio tags (~62-74 spoken words)."""
+    from bot.services.elevenlabs_client import normalize_french_tts_punctuation, strip_audio_tags
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
     status_txt = "officiellement confirmé" if item.is_official else "annoncé"
@@ -463,29 +493,47 @@ async def write_actu30_script(
     )
     part_num = (part_match.group(1) or part_match.group(2)) if part_match else None
     spoken_title = _spoken_anime_title(item.title)
+    is_fan_anime = item.format_label.upper() == "FAN-ANIME"
     is_sequel = bool(part_num or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
-    if part_num:
+    if is_fan_anime:
+        part_note = (
+            "PRÉCISION CRITIQUE : c'est un PROJET FAN-ANIME INDÉPENDANT (PAS un anime officiel Toei Animation !). "
+            "Précise-le honnêtement en une tournure naturelle (« un projet fan-anime incroyable »).\n"
+        )
+        lead_fallback = (
+            f"[excited] Incroyable ! [short pause] {spoken_title} arrive en fan-anime dès {spoken_date}. "
+        )
+    elif part_num:
         part_note = (
             f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num} / Cour {part_num}) — la saison a déjà débuté ! "
             f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
-        lead_fallback = f"C'est officiel ! La suite de {spoken_title} (partie {part_num}) est {status_txt}e pour le {spoken_date}. "
+        lead_fallback = (
+            f"[excited] Incroyable ! [short pause] La suite de {spoken_title} (partie {part_num}) "
+            f"est {status_txt}e pour le {spoken_date}. "
+        )
     elif is_sequel:
         part_note = ""
-        lead_fallback = f"C'est officiel ! {spoken_title} revient : sa sortie est {status_txt}e pour le {spoken_date}. "
+        lead_fallback = (
+            f"[excited] Incroyable ! [short pause] {spoken_title} revient : "
+            f"sa sortie est {status_txt}e pour le {spoken_date}. "
+        )
     else:
         part_note = ""
-        lead_fallback = f"C'est officiel ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date}. "
+        lead_fallback = (
+            f"[excited] Incroyable ! [short pause] {spoken_title} arrive enfin en anime, "
+            f"confirmé pour le {spoken_date}. "
+        )
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
         f"{lead_fallback}"
-        "On va pouvoir se replonger dans cet univers et découvrir la suite de l'histoire, "
-        "avec une ambiance et une animation qui promettent de faire vibrer tous les fans dès le retour de la série. "
-        f"{outro_line}"
+        "[curious] On va pouvoir se replonger dans cet univers et découvrir ce qui nous attend, "
+        "[impressed] avec une ambiance et une animation qui promettent de faire vibrer tous les fans. "
+        f"[short pause] [warm] {outro_line}"
     )
     if generator is None:
         return fallback
@@ -493,23 +541,30 @@ async def write_actu30_script(
     prompt = (
         "Tu es un créateur TikTok anime francophone naturel, chaleureux et captivant (jamais robotique ni survolté).\n"
         "Écris un script VOIX OFF fluide et humain d'environ 28 SECONDES "
-        "(OBLIGATOIREMENT entre 62 et 74 mots, avec des virgules et des points naturels pour bien respirer).\n"
+        "(OBLIGATOIREMENT entre 62 et 74 MOTS PARLÉS hors balises [...], avec des virgules et des points naturels pour bien respirer).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
-        f"Titre complet (ne lis PAS les sous-titres anglais inutiles comme « No Defeat » ou « Cour 2 ») : {item.title}\n"
+        f"Titre complet (ne lis PAS les sous-titres anglais inutiles comme « No Defeat », « Sang Azur » ou « Cour 2 ») : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
+        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « [excited] Incroyable ! [short pause] » puis enchaîne directement avec l'accroche.\n"
+        "BALISES AUDIO ELEVENLABS v3 (3 à 5 balises MAX dans tout le texte, sobres et placées intelligemment selon l'émotion, JAMAIS affichées à l'écran) :\n"
+        "- `[excited]` au tout début sur « Incroyable ! »\n"
+        "- `[short pause]` juste après « Incroyable ! » et juste avant la question de fin\n"
+        "- `[curious]` ou `[intrigued]` pour teaser l'histoire / les mystères\n"
+        "- `[impressed]` ou `[awe]` pour appuyer la qualité visuelle / les combats / la tension\n"
+        "- `[warm]` ou `[smiling]` pour la question finale\n\n"
         "EXEMPLES DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
-        "- Suite : « C'est officiel ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n"
-        "- Nouvelle adaptation : « C'est officiel ! Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027. »\n\n"
+        "- Suite : « [excited] Incroyable ! [short pause] Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n"
+        "- Nouvelle adaptation : « [excited] Incroyable ! [short pause] Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027. »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
-        "1. Début (0–5s) : Accroche naturelle et humaine avec le retour / la date (nomme un personnage principal connu si certain).\n"
+        "1. Début (0–5s) : « [excited] Incroyable ! [short pause] » + accroche naturelle avec le retour / la date (nomme un personnage principal connu si certain).\n"
         "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "
         "Ex de tournure : « On va pouvoir se replonger dans les intrigues politiques et les mystères du palais... ».\n"
         "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
         "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
-        f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
-        "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
+        f"3. Fin : Termine OBLIGATOIREMENT par « [short pause] [warm] {outro_line} »\n"
+        "RÈGLES : texte brut parlé + uniquement les balises `[...]` ci-dessus. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucun minutage. "
         "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
         "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
@@ -518,14 +573,15 @@ async def write_actu30_script(
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     best_cleaned = ""
+    best_spoken_count = 0
     for attempt in range(2):
         ask = (
             prompt
             if attempt == 0
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
-                f"({len(best_cleaned.split())} mots). Développe les enjeux de l'histoire pour atteindre "
-                "STRICTEMENT 62 à 74 mots naturels (sans parler du studio)."
+                f"({best_spoken_count} mots parlés). Développe les enjeux de l'histoire pour atteindre "
+                "STRICTEMENT 62 à 74 mots parlés naturels (sans parler du studio)."
             )
         )
         try:
@@ -535,18 +591,27 @@ async def write_actu30_script(
                 timeout=25.0,
             )
             raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-            cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
-            if len(cleaned.split()) > len(best_cleaned.split()):
+            # Keep ElevenLabs v3 `[audio tag]` brackets intact; strip only Markdown symbols
+            cleaned = " ".join(re.sub(r"[*_#]", "", raw).split())
+            spoken_n = len(strip_audio_tags(cleaned).split())
+            if spoken_n > best_spoken_count:
                 best_cleaned = cleaned
-            if len(cleaned.split()) >= 52:
+                best_spoken_count = spoken_n
+            if spoken_n >= 52:
                 break
         except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
             break
 
-    if len(best_cleaned.split()) >= 35:
+    if best_spoken_count >= 35:
         if "no defeat" in item.title.lower():
             best_cleaned = " ".join(re.sub(r":?\s*\bno defeat\b", "", best_cleaned, flags=re.IGNORECASE).split())
+        if "sang azur" in item.title.lower():
+            best_cleaned = " ".join(re.sub(r":?\s*\bsang azur\b", "", best_cleaned, flags=re.IGNORECASE).split())
+        # Guarantee video always opens with "Incroyable !"
+        lead_plain = strip_audio_tags(best_cleaned).lstrip().lower()
+        if not lead_plain.startswith("incroyable"):
+            best_cleaned = f"[excited] Incroyable ! [short pause] {best_cleaned}"
         if "donne envie" not in best_cleaned.lower():
             best_cleaned = re.sub(
                 r"Alors,?\s*cette annonce.*$",
@@ -555,8 +620,8 @@ async def write_actu30_script(
                 flags=re.IGNORECASE,
             )
             if "donne envie" not in best_cleaned.lower():
-                best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
-        return best_cleaned[:760]
+                best_cleaned = f"{best_cleaned.rstrip('.!?')} ! [short pause] [warm] {outro_line}"
+        return best_cleaned[:920]
     return fallback
 
 
@@ -582,8 +647,8 @@ async def download_actu30_assets(
         follow_redirects=True,
         headers={"User-Agent": "AnimeCarouselBotIA/1.0"},
     ) as client:
-        # Prefer crisp Kitsu poster for TV/ONA; keep clean AniList key visual for MOVIE
-        if item.format_label != "FILM":
+        # Prefer crisp Kitsu poster for TV/ONA; keep official key visual for MOVIE / FAN-ANIME
+        if item.format_label not in {"FILM", "FAN-ANIME"}:
             kitsu = await fetch_kitsu_poster_url(item.title, year=item.season_year, http_client=client)
             if kitsu:
                 urls.append(kitsu)

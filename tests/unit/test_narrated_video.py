@@ -187,3 +187,17 @@ def test_build_tiktok_ass_never_overlaps_across_fast_chunks() -> None:
         assert start_cs >= prev_end, f"Overlap detected in ASS: {ln} (start={start_cs} < prev_end={prev_end})"
         assert r"\q2" in ln and r"\N" not in ln
         prev_end = end_cs
+
+
+def test_elevenlabs_v3_audio_tags_preserved_for_tts_and_stripped_from_subtitles() -> None:
+    raw = "[excited] Incroyable ! [short pause] C est l anime d une annee meme deja"
+    norm = normalize_french_tts_punctuation(raw)
+    assert "[excited]" in norm and "[short pause]" in norm
+    assert "C'est l'anime" in norm and "déjà" in norm
+
+    chars = list("[excited] Incroyable ! [short pause] Sekiro")
+    starts = [i * 0.05 for i in range(len(chars))]
+    ends = [(i + 1) * 0.05 for i in range(len(chars))]
+    words = group_chars_to_words(chars, starts, ends)
+    assert [w.word for w in words] == ["Incroyable", "!", "Sekiro"]
+    assert all("[" not in w.word and "]" not in w.word for w in words)

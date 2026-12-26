@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 
 ELEVENLABS_API_BASE: Final[str] = "https://api.elevenlabs.io/v1"
 DEFAULT_FREE_VOICE_ID: Final[str] = "TX3LPaxmHKxFdv7VOQHJ"  # Liam (premade multilingual, Free API OK)
-DEFAULT_MODEL_ID: Final[str] = "eleven_multilingual_v2"
+DEFAULT_MODEL_ID: Final[str] = "eleven_v3"
+_AUDIO_TAG_RE: Final[re.Pattern[str]] = re.compile(r"\[[a-zA-Z][a-zA-Z0-9\s_-]{0,32}\]")
 
 _CURLY_APOS_RE: Final[re.Pattern[str]] = re.compile(r"[’‘ʼ`´]")
 _SPACE_AROUND_APOS_RE: Final[re.Pattern[str]] = re.compile(r"\b([cdjlmnst]|qu|jusqu|lorsqu|puisqu)\s*'\s*", re.IGNORECASE)
@@ -69,9 +70,25 @@ _FR_ACCENT_FIXES: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 )
 
 
+def strip_audio_tags(text: str) -> str:
+    """Remove inline ElevenLabs v3 `[audio tag]` directives (leaving pure spoken text)."""
+    return " ".join(_AUDIO_TAG_RE.sub(" ", text).split())
+
+
 def normalize_french_tts_punctuation(text: str) -> str:
-    """Preserve & restore French apostrophes, accents, spacing, month names, and ending punctuation."""
-    out = " ".join(_CURLY_APOS_RE.sub("'", text).strip().split())
+    """Preserve & restore French apostrophes, accents, spacing, month names, and ending punctuation.
+
+    Inline ElevenLabs v3 `[audio tag]` markers are preserved untouched.
+    """
+    tags: list[str] = []
+
+    def _stash_tag(match: re.Match[str]) -> str:
+        idx = len(tags)
+        tags.append(match.group(0).lower())
+        return f"\x00TAG{idx}\x00"
+
+    protected = _AUDIO_TAG_RE.sub(_stash_tag, text)
+    out = " ".join(_CURLY_APOS_RE.sub("'", protected).strip().split())
     if not out:
         return ""
     out = _SPACE_AROUND_APOS_RE.sub(r"\1'", out)
@@ -92,7 +109,11 @@ def normalize_french_tts_punctuation(text: str) -> str:
     out = re.sub(r"\s+([,.])", r"\1", out)
     out = re.sub(r"([,.!?])(?=[A-Za-zÀ-ÿ])", r"\1 ", out)
     out = " ".join(out.split())
-    if out and out[-1] not in ".!?…":
+    for idx, tag in enumerate(tags):
+        out = out.replace(f"\x00TAG{idx}\x00", tag)
+    out = " ".join(out.split())
+    spoken_tail = strip_audio_tags(out)
+    if spoken_tail and spoken_tail[-1] not in ".!?…":
         out += "."
     return out
 
@@ -135,6 +156,7 @@ def group_chars_to_words(
     cur_chars: list[str] = []
     cur_start: float | None = None
     cur_end: float = 0.0
+    in_tag = False
 
     def _flush() -> None:
         nonlocal cur_chars, cur_start, cur_end
@@ -148,6 +170,15 @@ def group_chars_to_words(
 
     for idx in range(count):
         ch = str(characters[idx])
+        # Never leak ElevenLabs v3 `[audio tag]` directives into subtitle timestamps
+        if ch == "[":
+            _flush()
+            in_tag = True
+            continue
+        if in_tag:
+            if ch == "]":
+                in_tag = False
+            continue
         if ch.isspace():
             _flush()
             continue
@@ -180,22 +211,32 @@ class ElevenLabsClient:
         self._fallback_voice_id = fallback_voice_id.strip() or DEFAULT_FREE_VOICE_ID
         self._external_client = http_client
 
-    async def _post_tts(self, voice_id: str, text: str) -> httpx.Response:
+    async def _post_tts(self, voice_id: str, text: str, *, model_id: str | None = None) -> httpx.Response:
+        active_model = model_id or self._model_id
         url = f"{ELEVENLABS_API_BASE}/text-to-speech/{voice_id}/with-timestamps"
         headers = {
             "xi-api-key": self._api_key,
             "Content-Type": "application/json",
         }
-        payload = {
-            "text": text,
-            "model_id": self._model_id,
-            "voice_settings": {
+        voice_settings: dict[str, float | bool]
+        if active_model == "eleven_v3":
+            voice_settings = {
+                "stability": 0.5,
+                "similarity_boost": 0.78,
+                "speed": 0.90,
+            }
+        else:
+            voice_settings = {
                 "stability": 0.56,
                 "similarity_boost": 0.78,
                 "style": 0.22,
                 "speed": 0.89,
                 "use_speaker_boost": True,
-            },
+            }
+        payload = {
+            "text": text,
+            "model_id": active_model,
+            "voice_settings": voice_settings,
         }
         try:
             if self._external_client is not None:
@@ -223,6 +264,13 @@ class ElevenLabsClient:
         target_voice = (voice_id or self._voice_id).strip()
         fallback_used = False
         resp = await self._post_tts(target_voice, cleaned)
+
+        if resp.status_code in {400, 404} and self._model_id == "eleven_v3":
+            logger.warning(
+                "ElevenLabs eleven_v3 unavailable (%s); falling back to eleven_multilingual_v2 without tags.",
+                resp.status_code,
+            )
+            resp = await self._post_tts(target_voice, strip_audio_tags(cleaned), model_id="eleven_multilingual_v2")
 
         if resp.status_code == 402 and target_voice != self._fallback_voice_id:
             logger.warning(

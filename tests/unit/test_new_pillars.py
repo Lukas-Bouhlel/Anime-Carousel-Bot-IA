@@ -441,7 +441,37 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     sekiro_fb = await write_actu30_script(sekiro, None)
     assert "no defeat" not in sekiro_fb.lower()
     assert "Sekiro arrive enfin en anime" in sekiro_fb
+    assert "Incroyable !" in sekiro_fb
+    assert "[excited]" in sekiro_fb
     assert "elle vous donne envie ?" in sekiro_fb
+    assert "Incroyable !" in out
+    assert "[excited]" in out
+
+
+async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from bot.services.actu_30s import fetch_hot_announcements, search_announcements, write_actu30_script
+
+    req = httpx.Request("POST", "https://graphql.anilist.co")
+    mock_http = AsyncMock(spec=httpx.AsyncClient)
+    mock_http.post.return_value = httpx.Response(200, json={"data": {"Page": {"media": []}}}, request=req)
+
+    # Works even with the user's "kukumei" spelling
+    found = await search_announcements("dragon ball kukumei", limit=5, http_client=mock_http)
+    assert found and found[0].title == "Dragon Ball Kakumei: Sang Azur"
+    assert found[0].trailer_id == "sjFHWdlbO-s"
+    assert found[0].is_official is False and found[0].format_label == "FAN-ANIME"
+
+    hot = await fetch_hot_announcements(limit=5, http_client=mock_http)
+    assert any(c.title == "Dragon Ball Kakumei: Sang Azur" for c in hot)
+
+    fb = await write_actu30_script(found[0], None)
+    assert "fan-anime" in fb.lower()
+    assert "sang azur" not in fb.lower()
+    assert "[excited] Incroyable !" in fb
 
 
 def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> None:
