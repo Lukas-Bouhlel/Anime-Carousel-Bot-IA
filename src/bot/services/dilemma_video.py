@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import struct
 import subprocess
@@ -587,6 +588,65 @@ def _character_matches_candidate(character_name: str, url: str, title: str) -> b
     )
 
 
+_FUNNY_GIF_TOKENS: Final[tuple[str, ...]] = (
+    "dance",
+    "dancing",
+    "funny",
+    "meme",
+    "vibe",
+    "vibing",
+    "groove",
+    "silly",
+    "goofy",
+    "chibi",
+    "laugh",
+    "derp",
+    "troll",
+)
+
+
+def choose_funny_gif_slots(
+    dilemma_count: int,
+    *,
+    rng: random.Random | None = None,
+) -> set[tuple[int, str]]:
+    """Pick 1 or 2 distinct `(dilemma_idx, 'top'|'bot')` slots for funny/dancing meme GIFs."""
+    if dilemma_count <= 0:
+        return set()
+    r = rng if rng is not None else random.Random()
+    n_funny = 1 if dilemma_count == 1 else r.choice((1, 2))
+    chosen_indices = r.sample(range(dilemma_count), k=n_funny)
+    return {(idx, r.choice(("top", "bot"))) for idx in chosen_indices}
+
+
+def _build_gif_queries(character_name: str, query: str, *, funny_mode: bool) -> list[str]:
+    char = character_name.strip()
+    queries: list[str] = []
+    if funny_mode and char:
+        queries.extend(
+            [
+                f"{char} dancing funny anime gif",
+                f"{char} dance meme gif",
+                f"{char} funny meme anime gif",
+            ]
+        )
+    if query.strip():
+        queries.append(query.strip())
+    if char:
+        queries.append(f"{char} anime gif")
+        queries.append(f"{char} gif")
+    return list(dict.fromkeys(queries))
+
+
+def _rank_gif_candidate(pair: tuple[str, str], *, funny_mode: bool) -> tuple[int, int, int]:
+    url_low = pair[0].lower()
+    hay = f"{url_low} {pair[1].lower()}"
+    funny_score = 1 if (funny_mode and any(tok in hay for tok in _FUNNY_GIF_TOKENS)) else 0
+    hd_score = 1 if ("aaaad/" in url_low or "aaaac/" in url_low or "alphacoders" in url_low) else 0
+    not_tiny = 0 if "aaaam/" in url_low else 1
+    return (funny_score, hd_score, not_tiny)
+
+
 async def fetch_character_gif(
     character_name: str,
     query: str,
@@ -594,28 +654,20 @@ async def fetch_character_gif(
     stem: str,
     *,
     exclude_sha256: set[str] | None = None,
+    funny_mode: bool = False,
 ) -> Path:
     """Fetch a STRICT animated `.gif` matching `character_name` (prefers HD Tenor/Alphacoders GIFs)."""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
-    queries = [query.strip()]
-    if character_name.strip():
-        queries.append(f"{character_name.strip()} anime gif")
-        queries.append(f"{character_name.strip()} gif")
+    queries = _build_gif_queries(character_name, query, funny_mode=funny_mode)
 
     best_small: tuple[bytes, int, str] | None = None
     best_dup: tuple[bytes, str] | None = None
     seen_urls: set[str] = set()
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
-        for q in dict.fromkeys(queries):
+        for q in queries:
             candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=12)
-            # Prefer full-size Tenor (`AAAAC` / `AAAAd`) & Alphacoders over tiny `AAAAM` thumbnails
-            candidates.sort(
-                key=lambda pair: (
-                    1 if ("aaaad/" in pair[0].lower() or "aaaac/" in pair[0].lower() or "alphacoders" in pair[0].lower()) else 0,
-                    0 if "aaaam/" in pair[0].lower() else 1,
-                ),
-                reverse=True,
-            )
+            # In funny mode, prioritize dancing/meme GIFs first; always prefer HD over tiny `AAAAM`.
+            candidates.sort(key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode), reverse=True)
             for u, title in candidates:
                 if u in seen_urls:
                     continue
@@ -1405,6 +1457,8 @@ async def build_dilemma_video(
 
         seg_paths: list[Path] = []
         used_gif_digests: set[str] = set()
+        funny_slots = choose_funny_gif_slots(len(dilemmas))
+        logger.info("Dilemma funny/meme GIF slots selected: %s", sorted(funny_slots))
         total_dur = 0.0
         for idx, dil in enumerate(dilemmas):
             spoken = apply_french_anime_tts_phonetics(
@@ -1418,10 +1472,20 @@ async def build_dilemma_video(
             b_char = dil.benefit_character or dil.benefit_highlight
             d_char = dil.downside_character or dil.downside_highlight
             top_media = await fetch_character_gif(
-                b_char, dil.benefit_gif_query, tmp, f"top_{idx}", exclude_sha256=used_gif_digests
+                b_char,
+                dil.benefit_gif_query,
+                tmp,
+                f"top_{idx}",
+                exclude_sha256=used_gif_digests,
+                funny_mode=(idx, "top") in funny_slots,
             )
             bot_media = await fetch_character_gif(
-                d_char, dil.downside_gif_query, tmp, f"bot_{idx}", exclude_sha256=used_gif_digests
+                d_char,
+                dil.downside_gif_query,
+                tmp,
+                f"bot_{idx}",
+                exclude_sha256=used_gif_digests,
+                funny_mode=(idx, "bot") in funny_slots,
             )
 
             raw_layers = await asyncio.to_thread(render_dilemma_layers, dil, include_static_text=False)

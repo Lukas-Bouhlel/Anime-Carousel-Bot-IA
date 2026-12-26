@@ -163,3 +163,24 @@ def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> N
         assert got == expected
         # Crucial: exact 1:1 token count keeps ASS voice-synced highlighting aligned!
         assert len(got.split()) == len(src.split())
+
+
+def test_funny_meme_gif_slots_queries_and_ranking() -> None:
+    import random
+
+    from bot.services.dilemma_video import _build_gif_queries, _rank_gif_candidate, choose_funny_gif_slots
+
+    for seed in range(10):
+        slots = choose_funny_gif_slots(7, rng=random.Random(seed))
+        assert 1 <= len(slots) <= 2
+        assert len({idx for idx, _ in slots}) == len(slots)
+        assert all(0 <= idx < 7 and side in {"top", "bot"} for idx, side in slots)
+
+    qs = _build_gif_queries("Madara", "Madara Uchiha Naruto gif", funny_mode=True)
+    assert "Madara dancing funny anime gif" in qs[0]
+    assert qs[-1] == "Madara gif"
+
+    funny_pair = ("https://media.tenor.com/AAAAM/madara-dancing.gif", "Madara dancing meme")
+    serious_pair = ("https://media.tenor.com/AAAAC/madara-fight.gif", "Madara Uchiha fight")
+    assert _rank_gif_candidate(funny_pair, funny_mode=True) > _rank_gif_candidate(serious_pair, funny_mode=True)
+    assert _rank_gif_candidate(serious_pair, funny_mode=False) > _rank_gif_candidate(funny_pair, funny_mode=False)
