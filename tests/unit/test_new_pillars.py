@@ -583,6 +583,38 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         == "MF_lIdbXEMc"
     )
 
+
+def test_cleanup_old_videos_respects_retention_and_keeps_recent(tmp_path: Path) -> None:
+    import os
+
+    from bot.services.cleanup import cleanup_old_videos
+
+    now = 1_800_000_000.0
+    vdir = tmp_path / "videos"
+    vdir.mkdir()
+    # 5 old MP4s (72h old) -> keeps 3 newest, removes 2 oldest
+    for i in range(5):
+        p = vdir / f"v_{i}.mp4"
+        p.write_bytes(b"mp4")
+        t = now - (72 * 3600) + i * 60
+        os.utime(p, (t, t))
+    # 1 stale cache dir (10 days old) + 1 fresh cache dir (1 day old)
+    stale_c = vdir / "trailer_cache" / "old_id"
+    fresh_c = vdir / "trailer_cache" / "new_id"
+    stale_c.mkdir(parents=True)
+    fresh_c.mkdir(parents=True)
+    sf = stale_c / "full_muted.mp4"
+    ff = fresh_c / "full_muted.mp4"
+    sf.write_bytes(b"old")
+    ff.write_bytes(b"new")
+    os.utime(sf, (now - 10 * 86400, now - 10 * 86400))
+    os.utime(ff, (now - 1 * 86400, now - 1 * 86400))
+
+    dv, dc = cleanup_old_videos(vdir, video_max_age_hours=48.0, cache_max_age_days=7.0, keep_recent_videos=3, now_ts=now)
+    assert (dv, dc) == (2, 1)
+    assert sorted(p.name for p in vdir.glob("*.mp4")) == ["v_2.mp4", "v_3.mp4", "v_4.mp4"]
+    assert not stale_c.exists() and fresh_c.exists()
+
     # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
     cover = tmp_path / "cover.png"
     vis1 = tmp_path / "banner.png"

@@ -34,6 +34,7 @@ from bot.services.anime_sources import (
     _franchise_key,
     fetch_kitsu_poster_url,
 )
+from bot.services.cleanup import cleanup_old_videos
 from bot.services.elevenlabs_client import ElevenLabsClient
 from bot.services.image_enhancer import enhance_image_bytes
 from bot.services.music_sync import MusicAnalysis, analyze_music_track, snap_to_beat
@@ -1423,6 +1424,9 @@ async def build_actu_30s_video(
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:320]
             raise VideoBuildError(f"FFmpeg Actu 30s failed ({proc.returncode}): {detail}")
+
+    # Prune expired MP4s (>48h, keeping 3 newest) and stale trailer caches (>7d)
+    cleanup_old_videos(out_dir)
 
     return Actu30VideoResult(
         mp4_path=final_path,
