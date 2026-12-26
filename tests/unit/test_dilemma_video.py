@@ -240,7 +240,7 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
             assert "plus il y a d'abonnés" not in h.downside_text.lower()
         else:
             assert h.difficulty in {"enregistre", "partage"}
-    assert any(h.difficulty == "enregistre" and "likes" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
+    assert any(h.difficulty == "enregistre" and "liker" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
     assert any(
         h.difficulty == "partage" and "quand tu cliques sur partager" in h.downside_text.lower()
         for h in _ENGAGEMENT_HOOK_DILEMMAS
