@@ -38,7 +38,7 @@ _IMAGE_EXTS: Final[frozenset[str]] = frozenset({".png", ".jpg", ".jpeg", ".webp"
 _AUDIO_EXTS: Final[frozenset[str]] = frozenset({".mp3", ".wav", ".m4a", ".aac", ".ogg"})
 _DEFAULT_CLIPS_DIR: Final[Path] = Path("assets/clips")
 _DEFAULT_SONGS_DIR: Final[Path] = Path("data/songs")
-_DEFAULT_MUSIC_VOLUME: Final[float] = 0.14  # ~ -17 dB under crisp narration
+_DEFAULT_MUSIC_VOLUME: Final[float] = 0.10  # ~ -20 dB under crisp narration
 _TARGET_SHOT_SECONDS: Final[float] = 2.8
 
 _VOICE_TOPIC_QUERY: Final[str] = """
