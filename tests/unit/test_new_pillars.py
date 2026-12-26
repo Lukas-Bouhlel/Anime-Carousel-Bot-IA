@@ -470,6 +470,10 @@ async def test_film_and_no_english_words_in_spoken_script(tmp_path: Path) -> Non
     assert "movie" not in scrubbed.lower()
     assert "marquez" not in scrubbed.lower()
     assert "retenez bien" in scrubbed.lower()
+    fem_check = _scrub_english_for_french_tts("Perso, je suis trop impatient et je suis bluffé, mais Luffy est prêt !")
+    assert "je suis trop impatiente" in fem_check
+    assert "je suis bluffée" in fem_check
+    assert "Luffy est prêt" in fem_check
     assert "remake" not in scrubbed.lower()
     assert "trailer" not in scrubbed.lower()
     assert "hype" not in scrubbed.lower()

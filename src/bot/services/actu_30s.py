@@ -538,9 +538,34 @@ def _spoken_anime_title(title: str) -> str:
     return " ".join(cleaned.split()).strip(" :-") or title
 
 
+_FEM_FIRST_PERSON_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
+    (
+        re.compile(rf"\b(je\s+(?:suis|étais|serai|reste)(?:\s+(?:trop|vraiment|tellement|super|hyper|si|bien|déjà|encore|franchement))?\s+){masc}\b", re.IGNORECASE),
+        rf"\1{fem}",
+    )
+    for masc, fem in (
+        ("impatient", "impatiente"),
+        ("prêt", "prête"),
+        ("convaincu", "convaincue"),
+        ("ravi", "ravie"),
+        ("excité", "excitée"),
+        ("persuadé", "persuadée"),
+        ("scotché", "scotchée"),
+        ("bluffé", "bluffée"),
+        ("choqué", "choquée"),
+        ("refait", "refaite"),
+        ("certain", "certaine"),
+        ("sûr", "sûre"),
+        ("curieux", "curieuse"),
+    )
+)
+
+
 def _scrub_english_for_french_tts(text: str) -> str:
     out = text
     for pat, repl in _EN_SPOKEN_SUBS:
+        out = pat.sub(repl, out)
+    for pat, repl in _FEM_FIRST_PERSON_SUBS:
         out = pat.sub(repl, out)
     return " ".join(out.split())
 
@@ -647,8 +672,11 @@ async def write_actu30_script(
         )
 
     prompt = (
-        "Tu es un vrai passionné d'anime français qui parle à la caméra sur TikTok comme à un pote — "
-        "simple, fluide, posé, naturel. ZÉRO ton de pub, ZÉRO ton de journaliste TV, ZÉRO monologue IA.\n"
+        "Tu es une vraie passionnée d'anime française qui parle à la caméra sur TikTok comme à des amis — "
+        "simple, fluide, posée, naturelle. ZÉRO ton de pub, ZÉRO ton de journaliste TV, ZÉRO monologue IA.\n"
+        "ACCORD FÉMININ OBLIGATOIRE : la voix off est UNE FEMME ! Accorde TOUS les adjectifs et participes "
+        "au féminin quand elle parle d'elle-même (ex : « je suis impatiente », « ravie », « convaincue », "
+        "« prête », « scotchée », « bluffée », JAMAIS « impatient », « ravi », « prêt », « convaincu »).\n"
         "Écris un script VOIX OFF d'environ 28 SECONDES "
         "(OBLIGATOIREMENT entre 60 et 72 mots, avec des phrases courtes et naturelles comme à l'oral).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
