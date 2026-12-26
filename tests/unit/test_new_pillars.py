@@ -424,7 +424,7 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     # Verify Cour 2 continuation precision was passed in the Gemini prompt
     sent_payload = fake_gen._post_json.call_args_list[0].args[1]
     sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
-    assert "LA SUITE (partie 2 / Cour 2)" in sent_prompt
+    assert "LA SUITE (partie 2)" in sent_prompt
 
     # Sekiro: drop awkward English subtitle "No Defeat" and say "arrive enfin en anime"
     sekiro = Actu30Candidate(
@@ -441,11 +441,71 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     sekiro_fb = await write_actu30_script(sekiro, None)
     assert "no defeat" not in sekiro_fb.lower()
     assert "Sekiro arrive enfin en anime" in sekiro_fb
-    assert sekiro_fb.startswith("Incroyable !")
+    assert sekiro_fb.startswith(("Incroyable !", "Eh oui !"))
     assert "[" not in sekiro_fb and "]" not in sekiro_fb
     assert "elle vous donne envie ?" in sekiro_fb
-    assert out.startswith("Incroyable !")
+    assert out.startswith(("Incroyable !", "Eh oui !", "C'est officiel !"))
     assert "[" not in out and "]" not in out
+
+
+async def test_film_and_no_english_words_in_spoken_script() -> None:
+    from unittest.mock import AsyncMock
+
+    from bot.services.actu_30s import _scrub_english_for_french_tts, _spoken_anime_title, write_actu30_script
+
+    assert _spoken_anime_title("THE ONE PIECE") == "ONE PIECE"
+    assert _spoken_anime_title("ONE PIECE FILM: GOD VALLEY") == "ONE PIECE GOD VALLEY"
+    assert _spoken_anime_title("Dandadan Movie") == "Dandadan"
+    scrubbed = _scrub_english_for_french_tts("Un remake movie de The One Piece avec un trailer de hype !")
+    assert "movie" not in scrubbed.lower()
+    assert "remake" not in scrubbed.lower()
+    assert "trailer" not in scrubbed.lower()
+    assert "hype" not in scrubbed.lower()
+    assert "the one piece" not in scrubbed.lower()
+    assert "nouvelle version" in scrubbed.lower()
+    assert "une bande-annonce" in scrubbed.lower()
+
+    op_film = Actu30Candidate(
+        title="ONE PIECE FILM: GOD VALLEY",
+        format_label="FILM",
+        date_label="06 AOÛT 2027",
+        is_official=True,
+        studio="Toei Animation",
+        has_trailer=True,
+        description="Nouveau film One Piece.",
+        source_url="https://anilist.co/anime/215855",
+        cover_url="https://example.com/op.jpg",
+    )
+    fb_film = await write_actu30_script(op_film, None)
+    assert fb_film.lower().startswith("eh oui ! enfin un nouveau film one piece")
+
+    fake_gen = AsyncMock()
+    fake_gen._text_model = "gemini-test"
+    fake_gen._post_json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": (
+                                "Eh oui ! Enfin un nouveau movie de The One Piece avec un trailer énorme "
+                                "confirmé pour le 6 août 2027 : Luffy reprend la mer pour nous faire revivre "
+                                "l'épopée mythique depuis East Blue avec une intensité folle, des combats "
+                                "mémorables et une aventure qui promet de retourner tous les fans dès la sortie "
+                                "en salle. Alors, cette annonce, elle vous donne envie ? "
+                                "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
+                            )
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    cleaned = await write_actu30_script(op_film, fake_gen)
+    assert "movie" not in cleaned.lower()
+    assert "trailer" not in cleaned.lower()
+    assert "the one piece" not in cleaned.lower()
+    assert "film" in cleaned.lower() and "bande-annonce" in cleaned.lower()
 
 
 async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:

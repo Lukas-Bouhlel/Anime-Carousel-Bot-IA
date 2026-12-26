@@ -465,23 +465,49 @@ async def fetch_hot_announcements(
     return items
 
 
+_EN_SPOKEN_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"\bthe one piece\b", re.IGNORECASE), "One Piece"),
+    (re.compile(r"\bthe movie\b", re.IGNORECASE), ""),
+    (re.compile(r"\bmovie\b", re.IGNORECASE), "film"),
+    (re.compile(r"\bun\s+remake\b", re.IGNORECASE), "une nouvelle version"),
+    (re.compile(r"\bremake\b", re.IGNORECASE), "nouvelle version"),
+    (re.compile(r"\bun\s+trailer\b", re.IGNORECASE), "une bande-annonce"),
+    (re.compile(r"\btrailer\b", re.IGNORECASE), "bande-annonce"),
+    (re.compile(r"\bteaser\b", re.IGNORECASE), "aperçu"),
+    (re.compile(r"\bsequel\b", re.IGNORECASE), "suite"),
+    (re.compile(r"\bhype\b", re.IGNORECASE), "enthousiasme"),
+    (re.compile(r"\bcour\s+([2-9])\b", re.IGNORECASE), r"partie \1"),
+    (re.compile(r"\bpart\s+([2-9])\b", re.IGNORECASE), r"partie \1"),
+    (re.compile(r"\bseason\s+(\d+)\b", re.IGNORECASE), r"saison \1"),
+)
+
+
 def _spoken_anime_title(title: str) -> str:
-    """Return a natural spoken French title without awkward English/project taglines."""
+    """Return a natural spoken French title without English noise words or taglines."""
     cleaned = re.sub(
         r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b",
         "",
         title,
         flags=re.IGNORECASE,
     )
+    cleaned = re.sub(r"\b(?:the\s+)?movie\b|\bfilm\s*:", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r":\s*(?:no defeat|sang azur)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^the\s+(?=one piece\b)", "", cleaned, flags=re.IGNORECASE)
     return " ".join(cleaned.split()).strip(" :-") or title
+
+
+def _scrub_english_for_french_tts(text: str) -> str:
+    out = text
+    for pat, repl in _EN_SPOKEN_SUBS:
+        out = pat.sub(repl, out)
+    return " ".join(out.split())
 
 
 async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
 ) -> str:
-    """Write a lively, natural ~28s French script (~62-74 words, expressive punctuation, NO tags)."""
+    """Write a lively, natural ~28s French script (~62-74 words, NO English filler, NO tags)."""
     from bot.services.elevenlabs_client import normalize_french_tts_punctuation, strip_audio_tags
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
@@ -494,8 +520,15 @@ async def write_actu30_script(
     part_num = (part_match.group(1) or part_match.group(2)) if part_match else None
     spoken_title = _spoken_anime_title(item.title)
     is_fan_anime = item.format_label.upper() == "FAN-ANIME"
+    is_film = item.format_label.upper() == "FILM"
     is_sequel = bool(part_num or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
-    if is_fan_anime:
+    if is_film:
+        part_note = (
+            "FORMAT : c'est un FILM d'animation ! Commence obligatoirement par « Eh oui ! Enfin un nouveau film ... » "
+            "(ex : « Eh oui ! Enfin un nouveau film One Piece, confirmé pour le ... »).\n"
+        )
+        lead_fallback = f"Eh oui ! Enfin un nouveau film {spoken_title}, confirmé pour le {spoken_date} ! "
+    elif is_fan_anime:
         part_note = (
             "PRÉCISION CRITIQUE : c'est un PROJET FAN-ANIME INDÉPENDANT (PAS un anime officiel Toei Animation !). "
             "Précise-le honnêtement en une tournure naturelle (« un projet fan-anime incroyable »).\n"
@@ -503,7 +536,7 @@ async def write_actu30_script(
         lead_fallback = f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! "
     elif part_num:
         part_note = (
-            f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num} / Cour {part_num}) — la saison a déjà débuté ! "
+            f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num}) — la saison a déjà débuté ! "
             f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
@@ -516,44 +549,53 @@ async def write_actu30_script(
         lead_fallback = f"Incroyable ! {spoken_title} revient : sa sortie est {status_txt}e pour le {spoken_date} ! "
     else:
         part_note = ""
-        lead_fallback = f"Incroyable ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! "
+        lead_fallback = f"Eh oui ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! "
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
         f"{lead_fallback}"
-        "On va pouvoir se replonger dans cet univers et découvrir ce qui nous attend — "
-        "avec une ambiance et une animation qui promettent de faire vibrer tous les fans ! "
+        "On va pouvoir se replonger dans cet univers et revivre son épopée avec une intensité folle — "
+        "une ambiance et une animation qui promettent de faire vibrer tous les fans ! "
         f"{outro_line}"
     )
     if generator is None:
         return fallback
 
+    opener_rule = (
+        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « Eh oui ! Enfin un nouveau film » puis le nom français naturel.\n"
+        if is_film
+        else "OUVERTURE OBLIGATOIRE : commence par « Eh oui ! » ou « Incroyable ! » selon le ton naturel de l'annonce.\n"
+    )
     prompt = (
         "Tu es un créateur TikTok anime francophone vivant, dynamique et naturel (jamais mou, jamais robotique).\n"
         "Écris un script VOIX OFF fluide et énergique d'environ 28 SECONDES "
         "(OBLIGATOIREMENT entre 62 et 74 mots, rythmé avec des points d'exclamation, des virgules et des phrases courtes).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
-        f"Titre complet (ne lis PAS les sous-titres anglais inutiles comme « No Defeat », « Sang Azur » ou « Cour 2 ») : {item.title}\n"
+        f"Titre complet (ne lis PAS les sous-titres/mots anglais inutiles) : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
-        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « Incroyable ! » puis enchaîne avec dynamisme.\n"
+        f"{opener_rule}"
+        "RÈGLE ZÉRO MOT ANGLAIS À L'ORAL : traduis TOUT en français naturel ! "
+        "INTERDIT de dire « movie », « remake », « trailer », « teaser », « season », « cour », « part », « hype », « sequel » ou « The » devant un titre connu. "
+        "Utilise uniquement : « film », « nouvelle version », « bande-annonce », « aperçu », « saison », « partie », « suite ».\n"
         "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.). "
         "Crée le rythme et l'émotion UNIQUEMENT avec de la vraie ponctuation française (`!`, `...`, `—`, `?`, `,`).\n\n"
         "EXEMPLES DU TON HUMAIN ET VIVANT ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
+        "- Film : « Eh oui ! Enfin un nouveau film One Piece, confirmé pour le 6 août 2027 : Luffy reprend la mer pour nous faire revivre l'épopée mythique avec une intensité folle ! »\n"
         "- Suite : « Incroyable ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027 ! »\n"
-        "- Nouvelle adaptation : « Incroyable ! Sekiro arrive enfin en anime, confirmé pour le 6 janvier 2027 ! »\n\n"
+        "- Série / nouvelle adaptation : « Eh oui ! One Piece revient dans une nouvelle version confirmée pour le 4 février 2027 : Luffy reprend la mer depuis East Blue ! »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
-        "1. Début (0–5s) : « Incroyable ! » + accroche énergique avec le retour / la date (nomme un personnage principal connu si certain).\n"
-        "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "
-        "Ex de tournure : « On va pouvoir se replonger dans les intrigues politiques et les mystères du palais... ».\n"
+        "1. Début (0–5s) : accroche vivante avec le héros/retour et la date (nomme un personnage principal connu si certain).\n"
+        "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, aventures, ambiance, enjeux, ce qu'on a hâte de revivre). "
+        "Ex de tournure : « Luffy reprend la mer pour nous faire revivre l'épopée mythique depuis East Blue avec une intensité folle... ».\n"
         "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
         "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
         f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucune balise [...], aucun minutage. "
-        "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
+        "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 4 février 2027 », JAMAIS « deux mille vingt-sept » ni « FÉVR. »). "
         "Ponctuation et accents français impeccables OBLIGATOIRES : conserve TOUS les accents "
         "(é, è, ê, à, ç, ô, î, œ) et TOUTES les apostrophes "
         "(c'est, l'anime, d'un, qu'il, n'est, jusqu'à), les virgules, les points et les ? / ! "
@@ -569,7 +611,7 @@ async def write_actu30_script(
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
                 f"({best_spoken_count} mots). Développe les enjeux de l'histoire pour atteindre "
-                "STRICTEMENT 62 à 74 mots dynamiques et naturels (sans parler du studio, sans aucune balise [...])."
+                "STRICTEMENT 62 à 74 mots dynamiques et naturels (sans parler du studio, sans mot anglais, sans balise [...])."
             )
         )
         try:
@@ -595,8 +637,12 @@ async def write_actu30_script(
             best_cleaned = " ".join(re.sub(r":?\s*\bno defeat\b", "", best_cleaned, flags=re.IGNORECASE).split())
         if "sang azur" in item.title.lower():
             best_cleaned = " ".join(re.sub(r":?\s*\bsang azur\b", "", best_cleaned, flags=re.IGNORECASE).split())
-        if not best_cleaned.lstrip().lower().startswith("incroyable"):
-            best_cleaned = f"Incroyable ! {best_cleaned}"
+        best_cleaned = _scrub_english_for_french_tts(best_cleaned)
+        lead_low = best_cleaned.lstrip().lower()
+        if is_film and not lead_low.startswith(("eh oui", "incroyable")):
+            best_cleaned = f"Eh oui ! Enfin un nouveau film {spoken_title} : {best_cleaned}"
+        elif not lead_low.startswith(("eh oui", "incroyable", "c'est officiel")):
+            best_cleaned = f"Eh oui ! {best_cleaned}"
         if "donne envie" not in best_cleaned.lower():
             best_cleaned = re.sub(
                 r"Alors,?\s*cette annonce.*$",
