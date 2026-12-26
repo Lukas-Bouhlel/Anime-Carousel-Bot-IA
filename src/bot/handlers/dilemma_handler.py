@@ -243,6 +243,7 @@ async def handle_dilemma_callback(
             return True
 
         msg = update.effective_message
+        size_mb = result.mp4_path.stat().st_size / (1024 * 1024)
         if msg is not None:
             caption = (
                 f"🔴 <b>Dilemmes Anime — Appuie sur le bouton ?</b>\n"
@@ -250,15 +251,30 @@ async def handle_dilemma_callback(
                 "Tu appuies sur lesquels ? Dis ton score en commentaire !\n"
                 "#AnimeFR #DilemmeAnime #PourToi #OtakuFR #ActuAnime"
             )
-            await msg.reply_video(
-                video=result.mp4_path.read_bytes(),
-                caption=caption,
-                parse_mode=ParseMode.HTML,
-                supports_streaming=True,
-            )
+            try:
+                with result.mp4_path.open("rb") as video_fh:
+                    await msg.reply_video(
+                        video=video_fh,
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                        supports_streaming=True,
+                        read_timeout=180,
+                        write_timeout=180,
+                        connect_timeout=30,
+                    )
+            except Exception as exc:
+                logger.exception("Failed to upload dilemma video (%0.1f MB)", size_mb)
+                await safe_edit(  # type: ignore[misc]
+                    query.edit_message_text,
+                    f"⚠️ Vidéo générée (<b>{size_mb:.1f} Mo</b>) mais l'envoi Telegram a échoué : "
+                    f"{html.escape(str(exc)[:180])}\n"
+                    f"Fichier local : <code>{html.escape(str(result.mp4_path))}</code>",
+                    menu_keyboard(),
+                )
+                return True
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "✅ <b>Vidéo Dilemmes Anime prête et envoyée !</b>",
+            f"✅ <b>Vidéo Dilemmes Anime prête et envoyée !</b> ({size_mb:.1f} Mo)",
             menu_keyboard(),
         )
         return True

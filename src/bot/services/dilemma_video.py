@@ -65,6 +65,7 @@ _BOT_BOX: Final[tuple[int, int, int, int]] = (48, 1236, 1032, 1786) # 984×550
 _COUNTDOWN_S: Final[float] = 3.0
 _REVEAL_S: Final[float] = 1.85
 _MAX_GIF_BYTES: Final[int] = 12 * 1024 * 1024
+_TELEGRAM_SAFE_VIDEO_BYTES: Final[int] = 46 * 1024 * 1024
 
 _YT_URL_RE: Final[re.Pattern[str]] = re.compile(
     r"^https://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=([A-Za-z0-9_-]{11})|shorts/([A-Za-z0-9_-]{11}))|youtu\.be/([A-Za-z0-9_-]{11}))",
@@ -947,8 +948,9 @@ def _render_single_dilemma_segment(
         [
             "-filter_complex", f"{v_filter};{a_filter}",
             "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-t", f"{total_d:.3f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-maxrate", "4200k", "-bufsize", "8400k", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k", "-t", f"{total_d:.3f}",
             str(output_mp4),
         ]
     )
@@ -1061,6 +1063,29 @@ async def build_dilemma_video(
         proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise VideoBuildError(f"Dilemma concat failed ({proc.returncode}): {proc.stderr[-300:]}")
+
+    # Guarantee Telegram Bot API compatibility (< 50 MB upload cap)
+    if final_path.is_file() and final_path.stat().st_size > _TELEGRAM_SAFE_VIDEO_BYTES:
+        target_v_kbps = max(
+            900,
+            min(3800, int((40 * 1024 * 1024 * 8) / max(1.0, total_dur) / 1000) - 160),
+        )
+        shrunk_path = final_path.with_name(f"{final_path.stem}_tg.mp4")
+        shrink_cmd = [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(final_path),
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-b:v", f"{target_v_kbps}k", "-maxrate", f"{target_v_kbps}k",
+            "-bufsize", f"{target_v_kbps * 2}k", "-pix_fmt", "yuv420p",
+            "-c:a", "copy", "-movflags", "+faststart",
+            str(shrunk_path),
+        ]
+        s_proc = await asyncio.to_thread(subprocess.run, shrink_cmd, capture_output=True, text=True, check=False)
+        if s_proc.returncode == 0 and shrunk_path.is_file():
+            shrunk_path.replace(final_path)
+        else:
+            shrunk_path.unlink(missing_ok=True)
+            raise VideoBuildError(f"Compression <50 Mo échouée ({s_proc.returncode}): {s_proc.stderr[-220:]}")
 
     cleanup_old_videos(out_dir)
     return DilemmaVideoResult(
