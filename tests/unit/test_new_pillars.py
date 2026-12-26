@@ -474,6 +474,14 @@ async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
     assert "[excited] Incroyable !" in fb
 
 
+def test_music_3_start_override_is_80_seconds(tmp_path: Path) -> None:
+    from bot.services.music_sync import _TRACK_START_OVERRIDES_S, analyze_music_track
+
+    assert _TRACK_START_OVERRIDES_S["musique_3.mp3"] == 80.0
+    missing = tmp_path / "musique_3.mp3"
+    assert analyze_music_track(missing, 28.0).start_s == 80.0
+
+
 def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> None:
     from bot.services.trailer_extractor import pick_longer_trailer_candidate
 

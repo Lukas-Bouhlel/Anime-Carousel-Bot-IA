@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 _SAMPLE_RATE: Final[int] = 11_025
 _HOPS_PER_SEC: Final[int] = 50  # 20 ms hop
 _HOP_SAMPLES: Final[int] = _SAMPLE_RATE // _HOPS_PER_SEC
+# Explicit user-preferred entry points (seconds) for specific tracks in data/songs/
+_TRACK_START_OVERRIDES_S: Final[dict[str, float]] = {
+    "musique_3.mp3": 80.0,  # 1min20s
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +129,14 @@ def analyze_music_track(
     target_duration_s: float = 30.0,
 ) -> MusicAnalysis:
     """Decode `music_path` via FFmpeg and compute best start offset, BPM, and beat length."""
-    fallback = MusicAnalysis(track_duration_s=0.0, start_s=0.0, bpm=120.0, beat_s=0.5, drop_offset_s=None)
+    override_s = _TRACK_START_OVERRIDES_S.get(music_path.name.lower())
+    fallback = MusicAnalysis(
+        track_duration_s=0.0,
+        start_s=override_s if override_s is not None else 0.0,
+        bpm=120.0,
+        beat_s=0.5,
+        drop_offset_s=None,
+    )
     if not music_path.is_file():
         return fallback
     try:
@@ -172,7 +183,11 @@ def analyze_music_track(
         rms.append(math.sqrt(sum(float(x) * float(x) for x in chunk) / _HOP_SAMPLES))
     flux = [0.0] + [max(0.0, rms[i] - rms[i - 1]) for i in range(1, len(rms))]
 
-    start_s, drop_offset_s = _find_best_start_and_drop(rms, flux, track_dur, target_duration_s)
+    if override_s is not None and track_dur > 2.0:
+        start_s = round(min(override_s, max(0.0, track_dur - 2.0)), 2)
+        drop_offset_s: float | None = None
+    else:
+        start_s, drop_offset_s = _find_best_start_and_drop(rms, flux, track_dur, target_duration_s)
     w_start = int(round(start_s * _HOPS_PER_SEC))
     w_end = min(len(flux), w_start + int(round(target_duration_s * _HOPS_PER_SEC)))
     bpm = _estimate_bpm(flux[w_start:w_end])
