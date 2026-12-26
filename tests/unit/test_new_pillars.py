@@ -360,3 +360,77 @@ async def test_search_announcements_prioritizes_upcoming_and_callback_sizes() ->
     cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
     assert "s:a30search" in cbs
     assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
+
+
+def test_list_background_music_and_music_picker_callbacks(tmp_path: Path) -> None:
+    from bot.handlers.studio_formats import _build_actu30_music_markup
+    from bot.services.narrated_video import list_background_music
+
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    (songs / "musique_2.mp3").write_bytes(b"mp3")
+    (songs / "musique_1.mp3").write_bytes(b"mp3")
+    (songs / "ignore.txt").write_text("nope", encoding="utf-8")
+
+    tracks = list_background_music(songs_dir=songs, fallback_dir=tmp_path / "none")
+    assert [t.name for t in tracks] == ["musique_1.mp3", "musique_2.mp3"]
+
+    markup = _build_actu30_music_markup(19, tracks)
+    cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
+    assert cbs == ["s:a30m:19:0", "s:a30m:19:1", "s:a30m:19:r", "s:actu30"]
+    assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
+
+
+def test_actu30_trailer_excerpt_overlay_timeline_and_bgm_swell(tmp_path: Path) -> None:
+    from bot.services.actu_30s import render_excerpt_overlay
+
+    ov_ex_raw = render_excerpt_overlay()
+    with Image.open(io.BytesIO(ov_ex_raw)) as im:
+        assert im.size == (1080, 1920)
+        assert im.mode == "RGBA"
+
+    cover = tmp_path / "cover.png"
+    ovs = (tmp_path / "o1.png", tmp_path / "o2.png", tmp_path / "o3.png", tmp_path / "o4.png")
+    ov_ex = tmp_path / "ov_excerpt.png"
+    trailer = tmp_path / "full_muted.mp4"
+    trailer.write_bytes(b"mp4")
+
+    segments, body_count = build_4beat_segments(
+        total_duration_s=34.0,
+        image_paths=[cover],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+        opening_s=3.0,
+        part1_duration_s=23.0,
+        excerpt_duration_s=5.5,
+        excerpt_overlay_path=ov_ex,
+    )
+    assert body_count == 1
+    assert len(segments) == 3
+    assert segments[0].duration_s == 3.0
+    assert abs(segments[1].duration_s - 25.5) < 1e-6  # 20.0s part1 trailer + 5.5s pure excerpt
+    assert segments[1].third_overlay_path == ov_ex
+    assert abs(segments[1].third_overlay_at_s - 20.0) < 1e-6
+    assert abs(segments[2].duration_s - 5.5) < 1e-6  # closing CTA voice2 duration
+
+    music = tmp_path / "musique_2.mp3"
+    music.write_bytes(b"mp3")
+    cmd = _build_actu30_ffmpeg_cmd(
+        "ffmpeg",
+        segments,
+        tmp_path / "voice1.mp3",
+        tmp_path / "cap.ass",
+        tmp_path / "out.mp4",
+        duration_s=34.0,
+        music_path=music,
+        music_start_s=3.98,
+        voice2_path=tmp_path / "voice2.mp3",
+        voice2_start_s=28.5,
+        excerpt_window_s=(23.0, 28.5),
+    )
+    joined = " ".join(cmd)
+    assert "enable='gte(t,20.000)'" in joined
+    assert "adelay=28500|28500" in joined
+    assert "eval=frame" in joined
+    assert "-ss 3.98" in joined
+    assert "[2:a]" not in joined

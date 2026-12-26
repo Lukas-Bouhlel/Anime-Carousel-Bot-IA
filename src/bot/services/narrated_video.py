@@ -76,18 +76,27 @@ class NarratedVideoResult:
     music_name: str | None = None
 
 
-def pick_background_music(
+def list_background_music(
     songs_dir: str | Path = _DEFAULT_SONGS_DIR,
     fallback_dir: str | Path = "assets/music",
-) -> Path | None:
-    """Pick a background track from `data/songs/` (or fallback `assets/music/`)."""
+) -> list[Path]:
+    """List available background audio tracks in `data/songs/` (or fallback `assets/music/`)."""
     for folder in (Path(songs_dir), Path(fallback_dir)):
         if not folder.is_dir():
             continue
         tracks = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in _AUDIO_EXTS)
         if tracks:
-            return random.choice(tracks)
-    return None
+            return tracks
+    return []
+
+
+def pick_background_music(
+    songs_dir: str | Path = _DEFAULT_SONGS_DIR,
+    fallback_dir: str | Path = "assets/music",
+) -> Path | None:
+    """Pick a background track from `data/songs/` (or fallback `assets/music/`)."""
+    tracks = list_background_music(songs_dir=songs_dir, fallback_dir=fallback_dir)
+    return random.choice(tracks) if tracks else None
 
 
 def _slugify(name: str) -> str:

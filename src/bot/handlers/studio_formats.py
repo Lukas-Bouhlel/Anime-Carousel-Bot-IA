@@ -26,19 +26,20 @@ from bot.services.ai_generator import GeminiCarouselGenerator
 from bot.services.carousel_service import CarouselService
 from bot.services.elevenlabs_client import ElevenLabsClient, ElevenLabsError
 from bot.services.expected_2027 import Expected2027Renderer, fetch_expected_2027
-from bot.services.narrated_video import generate_carousel_narrated_video
+from bot.services.narrated_video import generate_carousel_narrated_video, list_background_music
 from bot.services.tiktok_client import TikTokAPIError, TikTokClient
 from bot.services.video_builder import CarouselVideoBuilder, VideoBuildError
 
 logger = logging.getLogger(__name__)
 ELEVENLABS_CLIENT_KEY: Final[str] = "elevenlabs_client"
 _PENDING_ACTU30_KEY: Final[str] = "pending_actu30_candidates"
+_PENDING_ACTU30_SONGS_KEY: Final[str] = "pending_actu30_songs"
 AWAITING_ACTU30_SEARCH_KEY: Final[str] = "awaiting_actu30_search"
 
 
 def _build_actu30_list_markup(items: list[Actu30Candidate]) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    for idx, cand in enumerate(items[:18]):
+    for idx, cand in enumerate(items[:25]):
         tag = "OFF" if cand.is_official else "ANN"
         icon = "🎬" if cand.trailer_id else "⚡"
         rows.append(
@@ -52,6 +53,128 @@ def _build_actu30_list_markup(items: list[Actu30Candidate]) -> InlineKeyboardMar
     rows.append([InlineKeyboardButton("🔍 Rechercher un anime", callback_data="s:a30search")])
     rows.append([InlineKeyboardButton("◀️ Retour", callback_data="s:menu")])
     return InlineKeyboardMarkup(rows)
+
+
+def _build_actu30_music_markup(cand_idx: int, tracks: list[Path]) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for m_idx, track in enumerate(tracks[:10]):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🎵 {track.name[:34]}",
+                    callback_data=f"s:a30m:{cand_idx}:{m_idx}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton("🎲 Musique aléatoire", callback_data=f"s:a30m:{cand_idx}:r")])
+    rows.append([InlineKeyboardButton("◀️ Retour aux annonces", callback_data="s:actu30")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _run_actu30_generation(
+    cand: Actu30Candidate,
+    chosen_music: Path | None,
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    safe_edit: Callable[..., object],
+    menu_keyboard: Callable[[], InlineKeyboardMarkup],
+    ai_gen: GeminiCarouselGenerator | None,
+) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
+    if not isinstance(eleven, ElevenLabsClient):
+        await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
+        return
+    music_lbl = html.escape(chosen_music.name) if chosen_music is not None else "aléatoire"
+    await query.answer("Montage 1 Actu en 30s lancé...")
+    await safe_edit(  # type: ignore[misc]
+        query.edit_message_text,
+        f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
+        f"♪ Musique : <code>{music_lbl}</code>\n"
+        "1/3 Script + extrait trailer • 2/3 Couverture + Trailer continu (muet) + Fermeture • 3/3 Voix & Karaoké",
+        None,
+    )
+    try:
+        result = await build_actu_30s_video(
+            cand,
+            elevenlabs=eleven,
+            generator=ai_gen,
+            music_path=chosen_music,
+            include_trailer_excerpt=True,
+        )
+    except (ElevenLabsError, VideoBuildError) as exc:
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"❌ Vidéo 30s impossible : {html.escape(str(exc)[:260])}",
+            menu_keyboard(),
+        )
+        return
+    except Exception as exc:
+        logger.exception("Actu 30s generation failed")
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"❌ Erreur inattendue : {html.escape(str(exc)[:220])}",
+            menu_keyboard(),
+        )
+        return
+
+    fb_note = (
+        "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>"
+        if result.voice_fallback_used
+        else ""
+    )
+    if result.used_trailer_clips:
+        src_note = "Trailer officiel en continu (muet)"
+    elif result.used_local_clips:
+        src_note = "Clips locaux coupés du son + visuels HD"
+    else:
+        src_note = "Visuels officiels HD (zoom lent)"
+    if result.music_name and result.music_bpm:
+        music_note = (
+            f" • ♪ {html.escape(result.music_name)} "
+            f"({result.music_bpm:.0f} BPM • drop @{result.music_start_s:.0f}s)"
+        )
+    elif result.music_name:
+        music_note = f" • ♪ {html.escape(result.music_name)}"
+    else:
+        music_note = ""
+    struct_line = (
+        f"<i>Structure : Couverture • Trailer + infos • Extrait trailer pur ({result.excerpt_duration_s:.1f}s) • « Ton avis ? »</i>"
+        if result.excerpt_duration_s > 0.0
+        else "<i>Structure : 0–3s Couverture • Trailer continu (muet) • 26–30s « Ton avis ? »</i>"
+    )
+    msg = update.effective_message
+    details_part = "" if result.used_trailer_clips else f"{result.body_shot_count} plans détails • "
+    if msg is not None:
+        await msg.reply_video(
+            video=result.mp4_path.read_bytes(),
+            caption=(
+                f"⚡ <b>1 Actu en 30s — {html.escape(result.title)}</b>\n"
+                f"⏱ {result.duration_s:.1f}s • {details_part}"
+                f"{src_note}{music_note}\n"
+                f"{struct_line}"
+                f"{fb_note}"
+            ),
+            parse_mode=ParseMode.HTML,
+            supports_streaming=True,
+        )
+
+    tiktok = context.bot_data.get("tiktok_client")
+    draft_note = ""
+    if isinstance(tiktok, TikTokClient):
+        try:
+            draft = await tiktok.upload_draft(result.mp4_path)
+            draft_note = f"\n✅ Envoyée aussi en <b>brouillon TikTok</b> : <code>{html.escape(draft.publish_id)}</code>"
+        except TikTokAPIError as exc:
+            draft_note = f"\n⚠️ Brouillon TikTok ignoré : {html.escape(str(exc)[:140])}"
+    await safe_edit(  # type: ignore[misc]
+        query.edit_message_text,
+        f"✅ <b>Vidéo 1 Actu en 30s prête !</b>{draft_note}{fb_note}",
+        menu_keyboard(),
+    )
 
 
 async def handle_actu30_search_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -198,7 +321,7 @@ async def handle_extra_studio_callback(
             "⚡ Recherche des <b>annonces anime chaudes</b> sur AniList...",
             None,
         )
-        hot_items = await fetch_hot_announcements(limit=18)
+        hot_items = await fetch_hot_announcements(limit=25)
         if not hot_items:
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
@@ -211,8 +334,8 @@ async def handle_extra_studio_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             "⚡ <b>1 Actu en 30s (Vidéo TikTok)</b>\n"
-            "Choisis l'annonce à monter (🎬 = trailer vidéo auto) :\n"
-            "<i>0–3s Couverture • 3–26s Trailer continu (muet) • 26–30s « Ton avis ? »</i>",
+            "Choisis l'annonce à monter (🎬 = trailer vidéo + extrait pur en fin) :\n"
+            "<i>Couverture • Trailer + infos • Extrait trailer (~5.5s) • « Ton avis ? »</i>",
             _build_actu30_list_markup(hot_items),
         )
         return True
@@ -241,84 +364,61 @@ async def handle_extra_studio_callback(
             await query.answer("Annonce introuvable.", show_alert=True)
             return True
         cand = cands_obj[idx]
-        eleven = context.bot_data.get(ELEVENLABS_CLIENT_KEY)
-        if not isinstance(eleven, ElevenLabsClient):
-            await query.answer("ELEVEN_LABS_API_KEY manquante dans .env.", show_alert=True)
-            return True
-
-        await query.answer("Montage 1 Actu en 30s lancé...")
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"⚡ <b>1 Actu en 30s : {html.escape(cand.title)}</b>\n"
-            "1/3 Script 4 temps • 2/3 Couverture + Trailer continu (muet) + Fermeture • 3/3 Voix & Karaoké",
-            None,
-        )
-        try:
-            result = await build_actu_30s_video(cand, elevenlabs=eleven, generator=ai_gen)
-        except (ElevenLabsError, VideoBuildError) as exc:
+        tracks = list_background_music()
+        if len(tracks) >= 2:
+            context.bot_data[_PENDING_ACTU30_SONGS_KEY] = tracks
+            await query.answer()
+            studio_txt = f" • {html.escape(cand.studio)}" if cand.studio else ""
+            tr_txt = " • 🎬 Trailer + extrait pur (~5.5s)" if cand.trailer_id else " • Visuels HD"
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,
-                f"❌ Vidéo 30s impossible : {html.escape(str(exc)[:260])}",
-                menu_keyboard(),
+                f"⚡ <b>{html.escape(cand.title)}</b>\n"
+                f"<i>{html.escape(cand.date_label)}{studio_txt}{tr_txt}</i>\n\n"
+                "Choisis la musique de fond :",
+                _build_actu30_music_markup(idx, tracks),
             )
             return True
-        except Exception as exc:
-            logger.exception("Actu 30s generation failed")
-            await safe_edit(  # type: ignore[misc]
-                query.edit_message_text,
-                f"❌ Erreur inattendue : {html.escape(str(exc)[:220])}",
-                menu_keyboard(),
-            )
-            return True
-
-        fb_note = (
-            "\n<i>(Voix de secours Liam utilisée car la voix choisie nécessite un plan payant API.)</i>"
-            if result.voice_fallback_used
-            else ""
+        await _run_actu30_generation(
+            cand,
+            tracks[0] if tracks else None,
+            update,
+            context,
+            safe_edit=safe_edit,
+            menu_keyboard=menu_keyboard,
+            ai_gen=ai_gen,
         )
-        if result.used_trailer_clips:
-            src_note = "Trailer officiel en continu (muet)"
-        elif result.used_local_clips:
-            src_note = "Clips locaux coupés du son + visuels HD"
-        else:
-            src_note = "Visuels officiels HD (zoom lent)"
-        if result.music_name and result.music_bpm:
-            music_note = (
-                f" • ♪ {html.escape(result.music_name)} "
-                f"({result.music_bpm:.0f} BPM • drop @{result.music_start_s:.0f}s)"
-            )
-        elif result.music_name:
-            music_note = f" • ♪ {html.escape(result.music_name)}"
-        else:
-            music_note = ""
-        msg = update.effective_message
-        details_part = "" if result.used_trailer_clips else f"{result.body_shot_count} plans détails • "
-        if msg is not None:
-            await msg.reply_video(
-                video=result.mp4_path.read_bytes(),
-                caption=(
-                    f"⚡ <b>1 Actu en 30s — {html.escape(result.title)}</b>\n"
-                    f"⏱ {result.duration_s:.1f}s • {details_part}"
-                    f"{src_note}{music_note}\n"
-                    "<i>Structure : 0–3s Couverture • Trailer continu (muet) • 26–30s « Ton avis ? »</i>"
-                    f"{fb_note}"
-                ),
-                parse_mode=ParseMode.HTML,
-                supports_streaming=True,
-            )
+        return True
 
-        tiktok = context.bot_data.get("tiktok_client")
-        draft_note = ""
-        if isinstance(tiktok, TikTokClient):
-            try:
-                draft = await tiktok.upload_draft(result.mp4_path)
-                draft_note = f"\n✅ Envoyée aussi en <b>brouillon TikTok</b> : <code>{html.escape(draft.publish_id)}</code>"
-            except TikTokAPIError as exc:
-                draft_note = f"\n⚠️ Brouillon TikTok ignoré : {html.escape(str(exc)[:140])}"
-        await safe_edit(  # type: ignore[misc]
-            query.edit_message_text,
-            f"✅ <b>Vidéo 1 Actu en 30s prête !</b>{draft_note}{fb_note}",
-            menu_keyboard(),
+    if data.startswith("s:a30m:"):
+        m_parts = data.split(":")
+        cands_obj = context.bot_data.get(_PENDING_ACTU30_KEY)
+        songs_obj = context.bot_data.get(_PENDING_ACTU30_SONGS_KEY)
+        if len(m_parts) != 4 or not m_parts[2].isdigit() or not isinstance(cands_obj, list):
+            await query.answer("Session expirée, relance ⚡ 1 Actu en 30s.", show_alert=True)
+            return True
+        idx = int(m_parts[2])
+        if idx >= len(cands_obj) or not isinstance(cands_obj[idx], Actu30Candidate):
+            await query.answer("Annonce introuvable.", show_alert=True)
+            return True
+        cand = cands_obj[idx]
+        chosen_music: Path | None = None
+        if m_parts[3] != "r":
+            if not m_parts[3].isdigit() or not isinstance(songs_obj, list):
+                await query.answer("Liste musiques expirée.", show_alert=True)
+                return True
+            m_idx = int(m_parts[3])
+            if m_idx >= len(songs_obj) or not isinstance(songs_obj[m_idx], Path):
+                await query.answer("Musique introuvable.", show_alert=True)
+                return True
+            chosen_music = songs_obj[m_idx]
+        await _run_actu30_generation(
+            cand,
+            chosen_music,
+            update,
+            context,
+            safe_edit=safe_edit,
+            menu_keyboard=menu_keyboard,
+            ai_gen=ai_gen,
         )
         return True
 
