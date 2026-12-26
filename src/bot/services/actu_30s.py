@@ -444,12 +444,33 @@ async def write_actu30_script(
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
     status_txt = "officiellement confirmé" if item.is_official else "annoncé"
+    part_match = re.search(
+        r"\b(?:cour|part)\s*([2-9])\b|\b([2-9])(?:nd|rd|th)\s+(?:cour|part)\b",
+        item.title,
+        re.IGNORECASE,
+    )
+    part_num = (part_match.group(1) or part_match.group(2)) if part_match else None
+    base_title = (
+        " ".join(re.sub(r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b", "", item.title, flags=re.IGNORECASE).split()).strip()
+        if part_num
+        else item.title
+    )
+    if part_num:
+        part_note = (
+            f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num} / Cour {part_num}) — la saison a déjà débuté ! "
+            f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
+            "(ne dis jamais que la saison entière débute maintenant).\n"
+        )
+        lead_fallback = f"C'est officiel ! La suite de {base_title} (partie {part_num}) est {status_txt}e pour le {spoken_date}. "
+    else:
+        part_note = ""
+        lead_fallback = f"C'est officiel ! {item.title} revient : sa sortie est {status_txt} pour le {spoken_date}. "
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
-        f"C'est officiel ! {item.title} revient : sa sortie est {status_txt} pour le {spoken_date}. "
+        f"{lead_fallback}"
         "On va pouvoir se replonger dans cet univers et découvrir la suite de l'histoire, "
         "avec une ambiance et une animation qui promettent de faire vibrer tous les fans dès le retour de la série. "
         f"{outro_line}"
@@ -462,10 +483,11 @@ async def write_actu30_script(
         "Écris un script VOIX OFF fluide et humain d'environ 28 SECONDES "
         "(OBLIGATOIREMENT entre 62 et 74 mots, avec des virgules et des points naturels pour bien respirer).\n"
         f"Annonce : {item.title}\n"
+        f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
         "EXEMPLE EXACT DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier cet anime) :\n"
-        "« C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n\n"
+        "« C'est officiel ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
         "1. Début (0–5s) : Accroche naturelle et humaine avec le retour / la date (nomme un personnage principal connu si certain).\n"
         "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, ambiance, enjeux, ce qu'on a hâte de revoir). "

@@ -416,10 +416,15 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     assert "Maomao revient" in out
     assert "elle vous donne envie ?" in out
     assert "abonnez-vous pour ne pas rater la suite !" in out
-    # Fallback also avoids studio filler
+    # Fallback also avoids studio filler and marks Cour 2 explicitly as continuation
     fb = await write_actu30_script(item, None)
     assert "OLM" not in fb
+    assert "La suite de " in fb
     assert "elle vous donne envie ?" in fb
+    # Verify Cour 2 continuation precision was passed in the Gemini prompt
+    sent_payload = fake_gen._post_json.call_args_list[0].args[1]
+    sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
+    assert "LA SUITE (partie 2 / Cour 2)" in sent_prompt
 
 
 def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> None:
