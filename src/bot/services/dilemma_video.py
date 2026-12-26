@@ -87,25 +87,15 @@ class AnimeDilemma:
     downside_highlight: str
     downside_gif_query: str
     percentage: int
-    difficulty: str  # facile | equilibre | impossible | oui_non | partage | abonne
+    difficulty: str  # facile | equilibre | impossible | oui_non | partage | abonne | enregistre
     benefit_character: str = ""
     downside_character: str = ""
 
 
-# Rotating mid-video viral engagement hooks (same split-screen rhythm, zero break in pacing).
+# Rotating mid-video viral engagement hooks — strictly alternates every 2 videos:
+# even index = `abonne` (positive urgency), odd index = `enregistre` (like/save) or `partage` (share).
 _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
-    AnimeDilemma(
-        benefit_text="Tu as l'Infini de Gojo",
-        benefit_highlight="Gojo",
-        benefit_gif_query="Satoru Gojo Hollow Purple Jujutsu Kaisen gif",
-        downside_text="Mais tu épouses la 1re personne sur Partager",
-        downside_highlight="Partager",
-        downside_gif_query="Satoru Gojo shocked Jujutsu Kaisen anime gif",
-        percentage=74,
-        difficulty="partage",
-        benefit_character="Satoru Gojo",
-        downside_character="Satoru Gojo",
-    ),
+    # 0 — ABONNÉ (Goku)
     AnimeDilemma(
         benefit_text="Tu as la puissance de Goku si tu t'abonnes",
         benefit_highlight="Goku",
@@ -118,18 +108,20 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Goku",
         downside_character="Goku",
     ),
+    # 1 — LIKE + ENREGISTRER + PARTAGER (Ichigo)
     AnimeDilemma(
-        benefit_text="Tu as le chakra infini de Naruto",
-        benefit_highlight="Naruto",
-        benefit_gif_query="Naruto Rasengan anime gif",
-        downside_text="Mais le 1er sur Partager te paie des ramens",
-        downside_highlight="Partager",
-        downside_gif_query="Naruto eating ramen happy anime gif",
-        percentage=94,
-        difficulty="partage",
-        benefit_character="Naruto",
-        downside_character="Naruto",
+        benefit_text="Tu maîtrises le Bankai d'Ichigo",
+        benefit_highlight="Ichigo",
+        benefit_gif_query="Ichigo Kurosaki Bankai Bleach anime gif",
+        downside_text="Mais tu likes, enregistres et partages",
+        downside_highlight="enregistres",
+        downside_gif_query="Ichigo Getsuga Tensho Bleach anime gif",
+        percentage=87,
+        difficulty="enregistre",
+        benefit_character="Ichigo",
+        downside_character="Ichigo",
     ),
+    # 2 — ABONNÉ (Luffy)
     AnimeDilemma(
         benefit_text="Tu as le Gear 5 de Luffy si tu t'abonnes",
         benefit_highlight="Luffy",
@@ -142,18 +134,20 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Luffy",
         downside_character="Luffy",
     ),
+    # 3 — PARTAGER (Gojo)
     AnimeDilemma(
-        benefit_text="Tu as le niveau de combat de Levi",
-        benefit_highlight="Levi",
-        benefit_gif_query="Levi Ackerman Attack on Titan action gif",
-        downside_text="Mais tu fais le ménage du 1er sur Partager",
+        benefit_text="Tu as l'Infini de Gojo",
+        benefit_highlight="Gojo",
+        benefit_gif_query="Satoru Gojo Hollow Purple Jujutsu Kaisen gif",
+        downside_text="Mais tu épouses la 1re personne sur Partager",
         downside_highlight="Partager",
-        downside_gif_query="Levi Ackerman cleaning Attack on Titan gif",
-        percentage=61,
+        downside_gif_query="Satoru Gojo shocked Jujutsu Kaisen anime gif",
+        percentage=74,
         difficulty="partage",
-        benefit_character="Levi Ackerman",
-        downside_character="Levi Ackerman",
+        benefit_character="Satoru Gojo",
+        downside_character="Satoru Gojo",
     ),
+    # 4 — ABONNÉ (Tanjiro)
     AnimeDilemma(
         benefit_text="Tu as le sabre de Tanjiro si tu t'abonnes",
         benefit_highlight="Tanjiro",
@@ -166,29 +160,70 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Tanjiro",
         downside_character="Tanjiro",
     ),
+    # 5 — LIKE + ENREGISTRER (Saitama)
     AnimeDilemma(
-        benefit_text="Tu obtiens la vitesse de Killua",
-        benefit_highlight="Killua",
-        benefit_gif_query="Killua Godspeed Hunter x Hunter anime gif",
-        downside_text="Mais le 1er sur Partager devient ton rival",
-        downside_highlight="Partager",
-        downside_gif_query="Killua funny face Hunter x Hunter gif",
-        percentage=67,
-        difficulty="partage",
-        benefit_character="Killua",
-        downside_character="Killua",
+        benefit_text="Tu obtiens le poing de Saitama",
+        benefit_highlight="Saitama",
+        benefit_gif_query="Saitama One Punch Man serious punch gif",
+        downside_text="Mais tu likes et enregistres pour le garder",
+        downside_highlight="enregistres",
+        downside_gif_query="Saitama OK funny One Punch Man gif",
+        percentage=93,
+        difficulty="enregistre",
+        benefit_character="Saitama",
+        downside_character="Saitama",
     ),
+    # 6 — ABONNÉ (Naruto)
     AnimeDilemma(
-        benefit_text="Tu maîtrises les trois sabres de Zoro",
+        benefit_text="Tu as le chakra de Naruto si tu t'abonnes",
+        benefit_highlight="Naruto",
+        benefit_gif_query="Naruto Rasengan anime gif",
+        downside_text="Mais plus tu attends, moins ton rang monte",
+        downside_highlight="attends",
+        downside_gif_query="Naruto Sage Mode anime gif",
+        percentage=90,
+        difficulty="abonne",
+        benefit_character="Naruto",
+        downside_character="Naruto",
+    ),
+    # 7 — PARTAGER (Levi)
+    AnimeDilemma(
+        benefit_text="Tu as le niveau de combat de Levi",
+        benefit_highlight="Levi",
+        benefit_gif_query="Levi Ackerman Attack on Titan action gif",
+        downside_text="Mais tu fais le ménage du 1er sur Partager",
+        downside_highlight="Partager",
+        downside_gif_query="Levi Ackerman cleaning Attack on Titan gif",
+        percentage=61,
+        difficulty="partage",
+        benefit_character="Levi Ackerman",
+        downside_character="Levi Ackerman",
+    ),
+    # 8 — ABONNÉ (Zoro)
+    AnimeDilemma(
+        benefit_text="Tu as les sabres de Zoro si tu t'abonnes",
         benefit_highlight="Zoro",
         benefit_gif_query="Roronoa Zoro One Piece swords anime gif",
-        downside_text="Mais tu te perds avec le 1er sur Partager",
-        downside_highlight="Partager",
-        downside_gif_query="Zoro lost funny One Piece anime gif",
-        percentage=79,
-        difficulty="partage",
+        downside_text="Mais les premiers abonnés gagnent le Haki",
+        downside_highlight="premiers",
+        downside_gif_query="Zoro King of Hell One Piece anime gif",
+        percentage=88,
+        difficulty="abonne",
         benefit_character="Zoro",
         downside_character="Zoro",
+    ),
+    # 9 — ENREGISTRER + PARTAGER (Sukuna)
+    AnimeDilemma(
+        benefit_text="Tu deviens aussi fort que Sukuna",
+        benefit_highlight="Sukuna",
+        benefit_gif_query="Sukuna Malevolent Shrine Jujutsu Kaisen gif",
+        downside_text="Mais tu enregistres et partages à un pote",
+        downside_highlight="partages",
+        downside_gif_query="Sukuna laughing Jujutsu Kaisen anime gif",
+        percentage=83,
+        difficulty="enregistre",
+        benefit_character="Sukuna",
+        downside_character="Sukuna",
     ),
 )
 
@@ -1476,6 +1511,9 @@ _FRENCH_ANIME_TTS_PHONETICS_CI: Final[dict[str, str]] = {
     "gintoki": "Guintoki",
     "kenshin": "Kènchine",
     "mash": "Mach",
+    "like": "laïk",
+    "likes": "laïke",
+    "liker": "laïké",
 }
 
 # Case-sensitive entries that could collide with lowercase French words (`pain`, `light`, etc.)

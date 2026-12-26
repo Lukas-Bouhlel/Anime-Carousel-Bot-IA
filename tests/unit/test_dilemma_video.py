@@ -60,8 +60,8 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
     with patch("bot.services.dilemma_video._DILEMMA_HOOK_STATE_PATH", state_p):
         items = await generate_dilemmas(None, count=6)
         assert len(items) == 7
-        # Mid-video viral Share/Subscribe hook sits cleanly in the middle (index 3 of 7)
-        assert items[3].difficulty in {"partage", "abonne"}
+        # Mid-video viral hook sits cleanly in the middle (index 3 of 7)
+        assert items[3].difficulty in {"partage", "abonne", "enregistre"}
         diffs = {d.difficulty for d in items}
         assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
         joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
@@ -191,12 +191,17 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     assert is_landscape_16_9(498, 498, strict=False) is False
     assert is_landscape_16_9(360, 640, strict=False) is False
 
-    # Every subscribe hook motivates subscribing positively ("si tu t'abonnes", never penalizing growth)
-    abonne_hooks = [h for h in _ENGAGEMENT_HOOK_DILEMMAS if h.difficulty == "abonne"]
-    assert len(abonne_hooks) >= 3
-    for h in abonne_hooks:
-        assert "si tu t'abonnes" in h.benefit_text.lower()
-        assert "plus il y a d'abonnés" not in h.downside_text.lower()
+    # Every subscribe hook motivates positively and alternates strictly every 2 videos with like/save/share!
+    assert len(_ENGAGEMENT_HOOK_DILEMMAS) == 10
+    for i, h in enumerate(_ENGAGEMENT_HOOK_DILEMMAS):
+        if i % 2 == 0:
+            assert h.difficulty == "abonne"
+            assert "si tu t'abonnes" in h.benefit_text.lower()
+            assert "plus il y a d'abonnés" not in h.downside_text.lower()
+        else:
+            assert h.difficulty in {"enregistre", "partage"}
+    assert any(h.difficulty == "enregistre" and "likes" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
+    assert any(h.difficulty == "partage" and "partager" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
 
     qs = _build_gif_queries("Madara", "Madara Uchiha Naruto gif", funny_mode=True)
     assert "Madara dancing funny anime gif" in qs[0]

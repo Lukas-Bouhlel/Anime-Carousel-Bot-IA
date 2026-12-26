@@ -71,6 +71,8 @@ def _format_dilemma_preview(dilemmas: list[AnimeDilemma], music_label: str) -> s
             hook_tag = " 🔁 <b>[HOOK PARTAGE]</b>"
         elif d.difficulty == "abonne":
             hook_tag = " 🔔 <b>[HOOK ABONNÉ]</b>"
+        elif d.difficulty == "enregistre":
+            hook_tag = " 💾 <b>[HOOK LIKE/ENREG.]</b>"
         lines.append(
             f"<b>{i}.</b> {html.escape(d.benefit_text)} / {html.escape(d.downside_text)} "
             f"→ <b>{d.percentage}%</b> <i>({html.escape(d.difficulty)}){chars}</i>{hook_tag}"
@@ -173,7 +175,7 @@ async def handle_dilemma_callback(
         await query.answer("Création de 6 dilemmes + 1 hook viral...")
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "🧠 Génération de <b>6 dilemmes anime équilibrés + 1 hook Partage/Abonné</b> au milieu...",
+            "🧠 Génération de <b>6 dilemmes anime équilibrés + 1 hook Abonné / Like-Enreg.-Partage</b> au milieu...",
             None,
         )
         dilemmas = await generate_dilemmas(ai_gen, count=6)
