@@ -381,11 +381,12 @@ def test_list_background_music_and_music_picker_callbacks(tmp_path: Path) -> Non
     assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
 
 
-async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> None:
+async def test_write_actu30_script_retries_short_output_and_keeps_outro(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock
 
     from bot.services.actu_30s import write_actu30_script
 
+    openers_file = tmp_path / "openers.json"
     item = Actu30Candidate(
         title="The Apothecary Diaries Season 3 Cour 2",
         format_label="ANIME",
@@ -399,11 +400,11 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
     )
     short_draft = "C'est officiel ! Maomao revient le 2 avril 2027 pour la suite des mystères du palais."
     full_draft = (
-        "C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être "
-        "confirmée pour le 2 avril 2027. On va pouvoir se replonger dans les intrigues politiques, "
-        "les complots et les enquêtes redoutables au cœur du palais impérial, avec une tension "
-        "qui monte encore d'un cran. Si vous avez aimé les premières saisons, ce retour s'annonce "
-        "tout simplement immanquable."
+        "Maomao n'en a pas fini avec les secrets du palais : la suite de la saison 3 des Carnets "
+        "de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. On va pouvoir se replonger "
+        "dans les intrigues politiques, les complots et les enquêtes redoutables au cœur de la cour "
+        "impériale, avec une tension qui monte encore d'un cran. Si vous avez aimé les premières saisons, "
+        "ce retour s'annonce tout simplement immanquable."
     )
     fake_gen = AsyncMock()
     fake_gen._text_model = "gemini-test"
@@ -411,22 +412,19 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
         {"candidates": [{"content": {"parts": [{"text": short_draft}]}}]},
         {"candidates": [{"content": {"parts": [{"text": full_draft}]}}]},
     ]
-    out = await write_actu30_script(item, fake_gen)
+    out = await write_actu30_script(item, fake_gen, openers_path=openers_file)
     assert fake_gen._post_json.await_count == 2
-    assert "Maomao revient" in out
+    assert "Maomao n'en a pas fini" in out
     assert "elle vous donne envie ?" in out
     assert "abonnez-vous pour ne pas rater la suite !" in out
-    # Fallback also avoids studio filler and marks Cour 2 explicitly as continuation
-    fb = await write_actu30_script(item, None)
+    fb = await write_actu30_script(item, None, openers_path=openers_file)
     assert "OLM" not in fb
-    assert "La suite de " in fb
+    assert "suite de " in fb.lower()
     assert "elle vous donne envie ?" in fb
-    # Verify Cour 2 continuation precision was passed in the Gemini prompt
     sent_payload = fake_gen._post_json.call_args_list[0].args[1]
     sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
     assert "LA SUITE (partie 2)" in sent_prompt
 
-    # Sekiro: drop awkward English subtitle "No Defeat" and say "arrive enfin en anime"
     sekiro = Actu30Candidate(
         title="Sekiro: No Defeat",
         format_label="ANIME",
@@ -438,23 +436,33 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> Non
         source_url="https://anilist.co/anime/197620",
         cover_url="https://example.com/s.jpg",
     )
-    sekiro_fb = await write_actu30_script(sekiro, None)
+    sekiro_fb = await write_actu30_script(sekiro, None, openers_path=openers_file)
     assert "no defeat" not in sekiro_fb.lower()
-    assert "Sekiro arrive enfin en anime" in sekiro_fb
-    assert sekiro_fb.startswith(("Incroyable !", "Eh oui !"))
+    assert "sekiro" in sekiro_fb.lower() and "anime" in sekiro_fb.lower()
     assert "[" not in sekiro_fb and "]" not in sekiro_fb
     assert "elle vous donne envie ?" in sekiro_fb
-    assert out.startswith(("Incroyable !", "Eh oui !", "C'est officiel !"))
+    assert sekiro_fb != fb
     assert "[" not in out and "]" not in out
 
+    # Next Gemini call receives recent openers blacklist so videos never sound like duplicates
+    fake_gen._post_json.reset_mock()
+    fake_gen._post_json.side_effect = None
+    fake_gen._post_json.return_value = {"candidates": [{"content": {"parts": [{"text": full_draft}]}}]}
+    await write_actu30_script(sekiro, fake_gen, openers_path=openers_file)
+    next_prompt = fake_gen._post_json.call_args.args[1]["contents"][0]["parts"][0]["text"]
+    assert "OUVERTURES DÉJÀ UTILISÉES" in next_prompt
+    assert "Maomao n'en a pas fini" in next_prompt
 
-async def test_film_and_no_english_words_in_spoken_script() -> None:
+
+async def test_film_and_no_english_words_in_spoken_script(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock
 
     from bot.services.actu_30s import _scrub_english_for_french_tts, _spoken_anime_title, write_actu30_script
 
+    openers_file = tmp_path / "openers.json"
     assert _spoken_anime_title("THE ONE PIECE") == "ONE PIECE"
     assert _spoken_anime_title("ONE PIECE FILM: GOD VALLEY") == "ONE PIECE GOD VALLEY"
+    assert _spoken_anime_title("Chainsaw Man: Shikaku-hen") == "Chainsaw Man"
     assert _spoken_anime_title("Dandadan Movie") == "Dandadan"
     scrubbed = _scrub_english_for_french_tts("Un remake movie de The One Piece avec un trailer de hype !")
     assert "movie" not in scrubbed.lower()
@@ -462,7 +470,7 @@ async def test_film_and_no_english_words_in_spoken_script() -> None:
     assert "trailer" not in scrubbed.lower()
     assert "hype" not in scrubbed.lower()
     assert "the one piece" not in scrubbed.lower()
-    assert "nouvelle version" in scrubbed.lower()
+    assert "une nouvelle version" in scrubbed.lower()
     assert "une bande-annonce" in scrubbed.lower()
 
     op_film = Actu30Candidate(
@@ -476,8 +484,8 @@ async def test_film_and_no_english_words_in_spoken_script() -> None:
         source_url="https://anilist.co/anime/215855",
         cover_url="https://example.com/op.jpg",
     )
-    fb_film = await write_actu30_script(op_film, None)
-    assert fb_film.lower().startswith("eh oui ! enfin un nouveau film one piece")
+    fb_film = await write_actu30_script(op_film, None, openers_path=openers_file)
+    assert "film" in fb_film.lower() and "one piece" in fb_film.lower()
 
     fake_gen = AsyncMock()
     fake_gen._text_model = "gemini-test"
@@ -488,7 +496,7 @@ async def test_film_and_no_english_words_in_spoken_script() -> None:
                     "parts": [
                         {
                             "text": (
-                                "Eh oui ! Enfin un nouveau movie de The One Piece avec un trailer énorme "
+                                "Cap sur le grand écran ! Enfin un nouveau movie de The One Piece avec un trailer énorme "
                                 "confirmé pour le 6 août 2027 : Luffy reprend la mer pour nous faire revivre "
                                 "l'épopée mythique depuis East Blue avec une intensité folle, des combats "
                                 "mémorables et une aventure qui promet de retourner tous les fans dès la sortie "
@@ -501,14 +509,15 @@ async def test_film_and_no_english_words_in_spoken_script() -> None:
             }
         ]
     }
-    cleaned = await write_actu30_script(op_film, fake_gen)
+    cleaned = await write_actu30_script(op_film, fake_gen, openers_path=openers_file)
+    assert cleaned.startswith("Cap sur le grand écran !")
     assert "movie" not in cleaned.lower()
     assert "trailer" not in cleaned.lower()
     assert "the one piece" not in cleaned.lower()
     assert "film" in cleaned.lower() and "bande-annonce" in cleaned.lower()
 
 
-async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
+async def test_dragon_ball_kakumei_curated_in_search_and_hot_list(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock
 
     import httpx
@@ -528,10 +537,9 @@ async def test_dragon_ball_kakumei_curated_in_search_and_hot_list() -> None:
     hot = await fetch_hot_announcements(limit=5, http_client=mock_http)
     assert any(c.title == "Dragon Ball Kakumei: Sang Azur" for c in hot)
 
-    fb = await write_actu30_script(found[0], None)
+    fb = await write_actu30_script(found[0], None, openers_path=tmp_path / "openers.json")
     assert "fan-anime" in fb.lower()
     assert "sang azur" not in fb.lower()
-    assert fb.startswith("Incroyable !")
     assert "[" not in fb and "]" not in fb
 
 

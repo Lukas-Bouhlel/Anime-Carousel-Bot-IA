@@ -39,7 +39,7 @@ AWAITING_ACTU30_SEARCH_KEY: Final[str] = "awaiting_actu30_search"
 
 def _build_actu30_list_markup(items: list[Actu30Candidate]) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    for idx, cand in enumerate(items[:25]):
+    for idx, cand in enumerate(items[:40]):
         tag = "OFF" if cand.is_official else "ANN"
         icon = "🎬" if cand.trailer_id else "⚡"
         rows.append(
@@ -316,7 +316,7 @@ async def handle_extra_studio_callback(
             "⚡ Recherche des <b>annonces anime chaudes</b> sur AniList...",
             None,
         )
-        hot_items = await fetch_hot_announcements(limit=25)
+        hot_items = await fetch_hot_announcements(limit=40)
         if not hot_items:
             await safe_edit(  # type: ignore[misc]
                 query.edit_message_text,

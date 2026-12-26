@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import json
 import logging
 import re
 import subprocess
@@ -428,13 +429,48 @@ async def search_announcements(
     return items
 
 
+_RECENT_OPENERS_PATH: Final[Path] = Path("data/actu30_openers.json")
+_MAX_RECENT_OPENERS: Final[int] = 8
+_SENTENCE_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _extract_opener(script: str) -> str:
+    parts = _SENTENCE_SPLIT_RE.split(script.strip(), maxsplit=1)
+    return parts[0].strip()[:140] if parts else script.strip()[:140]
+
+
+def _load_recent_openers(path: Path = _RECENT_OPENERS_PATH) -> list[str]:
+    try:
+        if not path.is_file():
+            return []
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [str(x).strip() for x in raw if str(x).strip()][-_MAX_RECENT_OPENERS:]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _record_recent_opener(opener: str, path: Path = _RECENT_OPENERS_PATH) -> None:
+    cleaned = opener.strip()[:140]
+    if not cleaned:
+        return
+    history = [o for o in _load_recent_openers(path) if o.lower() != cleaned.lower()]
+    history.append(cleaned)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(history[-_MAX_RECENT_OPENERS:], ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 async def fetch_hot_announcements(
     *,
-    limit: int = 25,
+    limit: int = 40,
     http_client: httpx.AsyncClient | None = None,
 ) -> list[Actu30Candidate]:
     """Fetch top deduplicated trending upcoming anime announcements from AniList."""
-    body = {"query": _HOT_ANNOUNCEMENTS_QUERY, "variables": {"perPage": max(30, limit + 10)}}
+    body = {"query": _HOT_ANNOUNCEMENTS_QUERY, "variables": {"perPage": max(50, limit + 10)}}
     try:
         if http_client is not None:
             resp = await http_client.post(ANILIST_GRAPHQL_URL, json=body, timeout=20.0)
@@ -491,7 +527,7 @@ def _spoken_anime_title(title: str) -> str:
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(r"\b(?:the\s+)?movie\b|\bfilm\s*:", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r":\s*(?:no defeat|sang azur)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r":\s*(?:no defeat|sang azur|[a-z]+-hen)\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^the\s+(?=one piece\b)", "", cleaned, flags=re.IGNORECASE)
     return " ".join(cleaned.split()).strip(" :-") or title
 
@@ -506,8 +542,10 @@ def _scrub_english_for_french_tts(text: str) -> str:
 async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
+    *,
+    openers_path: Path = _RECENT_OPENERS_PATH,
 ) -> str:
-    """Write a lively, natural ~28s French script (~62-74 words, NO English filler, NO tags)."""
+    """Write a unique, lively, natural ~28s French script (~62-74 words, NO repeats, NO English filler)."""
     from bot.services.elevenlabs_client import normalize_french_tts_punctuation, strip_audio_tags
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
@@ -522,34 +560,58 @@ async def write_actu30_script(
     is_fan_anime = item.format_label.upper() == "FAN-ANIME"
     is_film = item.format_label.upper() == "FILM"
     is_sequel = bool(part_num or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
+    recent_openers = _load_recent_openers(openers_path)
+
     if is_film:
         part_note = (
-            "FORMAT : c'est un FILM d'animation ! Commence obligatoirement par « Eh oui ! Enfin un nouveau film ... » "
-            "(ex : « Eh oui ! Enfin un nouveau film One Piece, confirmé pour le ... »).\n"
+            "FORMAT : c'est un FILM d'animation pour le grand écran ! "
+            "Adapte une accroche originale spécial cinéma (sans répéter une formule déjà vue).\n"
         )
-        lead_fallback = f"Eh oui ! Enfin un nouveau film {spoken_title}, confirmé pour le {spoken_date} ! "
+        lead_options = (
+            f"Cap sur le grand écran : un nouveau film {spoken_title} arrive le {spoken_date} ! ",
+            f"Eh oui ! Enfin un nouveau film {spoken_title}, confirmé pour le {spoken_date} ! ",
+            f"Notez bien le {spoken_date} : {spoken_title} débarque au cinéma avec un tout nouveau film ! ",
+        )
     elif is_fan_anime:
         part_note = (
             "PRÉCISION CRITIQUE : c'est un PROJET FAN-ANIME INDÉPENDANT (PAS un anime officiel Toei Animation !). "
             "Précise-le honnêtement en une tournure naturelle (« un projet fan-anime incroyable »).\n"
         )
-        lead_fallback = f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! "
+        lead_options = (
+            f"Ce que les fans rêvaient de voir devient réalité : {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
+            f"Vous n'êtes pas prêts : un projet fan-anime autour de {spoken_title} débarque dès {spoken_date} ! ",
+            f"Incroyable ! {spoken_title} arrive en fan-anime dès {spoken_date} ! ",
+        )
     elif part_num:
         part_note = (
             f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num}) — la saison a déjà débuté ! "
             f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
             "(ne dis jamais que la saison entière débute maintenant).\n"
         )
-        lead_fallback = (
-            f"Incroyable ! La suite de {spoken_title} (partie {part_num}) "
-            f"est {status_txt}e pour le {spoken_date} ! "
+        lead_options = (
+            f"L'attente touche enfin à sa fin : la suite de {spoken_title} (partie {part_num}) est {status_txt}e pour le {spoken_date} ! ",
+            f"Vous pensiez devoir patienter encore longtemps ? La suite de {spoken_title} (partie {part_num}) arrive le {spoken_date} ! ",
+            f"Notez la date du {spoken_date} : la suite de {spoken_title} (partie {part_num}) est bel et bien {status_txt}e ! ",
         )
     elif is_sequel:
         part_note = ""
-        lead_fallback = f"Incroyable ! {spoken_title} revient : sa sortie est {status_txt}e pour le {spoken_date} ! "
+        lead_options = (
+            f"On l'attendait depuis des mois : {spoken_title} revient, et c'est prévu pour le {spoken_date} ! ",
+            f"Préparez-vous à plonger de nouveau dans l'action : {spoken_title} est {status_txt} pour le {spoken_date} ! ",
+            f"Marquez bien le {spoken_date} : {spoken_title} fait son grand retour ! ",
+        )
     else:
         part_note = ""
-        lead_fallback = f"Eh oui ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! "
+        lead_options = (
+            f"Préparez-vous : {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! ",
+            f"Les fans en rêvaient depuis longtemps, et c'est enfin réel : {spoken_title} débarque le {spoken_date} ! ",
+            f"Eh oui ! {spoken_title} arrive enfin en anime, confirmé pour le {spoken_date} ! ",
+        )
+
+    lead_fallback = next(
+        (opt for opt in lead_options if all(opt[:18].lower() not in r.lower() for r in recent_openers)),
+        lead_options[len(recent_openers) % len(lead_options)],
+    )
     outro_line = (
         "Alors, cette annonce, elle vous donne envie ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
@@ -561,36 +623,45 @@ async def write_actu30_script(
         f"{outro_line}"
     )
     if generator is None:
+        _record_recent_opener(_extract_opener(fallback), openers_path)
         return fallback
 
-    opener_rule = (
-        "OUVERTURE OBLIGATOIRE : commence TOUJOURS par exactement « Eh oui ! Enfin un nouveau film » puis le nom français naturel.\n"
-        if is_film
-        else "OUVERTURE OBLIGATOIRE : commence par « Eh oui ! » ou « Incroyable ! » selon le ton naturel de l'annonce.\n"
-    )
+    avoid_block = ""
+    if recent_openers:
+        bullets = "\n".join(f"- « {o} »" for o in recent_openers[-6:])
+        avoid_block = (
+            "OUVERTURES DÉJÀ UTILISÉES (INTERDIT ABSOLU de réutiliser la même première phrase, "
+            "les mêmes premiers mots « Incroyable ! », « Eh oui ! », « C'est officiel ! » s'ils y figurent, "
+            "ou une tournure similaire — invente un angle TOUT NEUF pour que chaque vidéo soit unique) :\n"
+            f"{bullets}\n\n"
+        )
+
     prompt = (
-        "Tu es un créateur TikTok anime francophone vivant, dynamique et naturel (jamais mou, jamais robotique).\n"
-        "Écris un script VOIX OFF fluide et énergique d'environ 28 SECONDES "
+        "Tu es un créateur TikTok anime francophone brillant, inventif et humain (jamais mou, jamais répétitif).\n"
+        "Écris un script VOIX OFF unique et fluide d'environ 28 SECONDES "
         "(OBLIGATOIREMENT entre 62 et 74 mots, rythmé avec des points d'exclamation, des virgules et des phrases courtes).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
-        f"Titre complet (ne lis PAS les sous-titres/mots anglais inutiles) : {item.title}\n"
+        f"Titre complet (ne lis PAS les sous-titres/mots anglais ou japonais de fin inutiles) : {item.title}\n"
         f"{part_note}"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
-        f"{opener_rule}"
+        f"{avoid_block}"
+        "CHOISIS UN ANGLE D'OUVERTURE ORIGINAL ET INTELLIGENT ADAPTÉ À CET ANIME :\n"
+        "- Personnage iconique (« Maomao n'en a pas fini avec les secrets du palais… », « Denji est loin d'avoir tout vu… »)\n"
+        "- Question complice (« Vous pensiez avoir tout vu cette année ? »)\n"
+        "- Date / compte à rebours (« Notez bien le 6 août 2027 dans votre agenda… »)\n"
+        "- Ambiance / frisson (« Affûtez vos lames, l'un des mondes les plus impitoyables débarque enfin… »)\n"
+        "- Grand écran pour un film (« Cap sur le cinéma ! … »)\n"
+        "- Événement inattendu (« Personne n'était vraiment prêt pour ce retour… »)\n"
+        "Ne recycle PAS systématiquement « Incroyable ! », « Eh oui ! » ou « C'est officiel ! ».\n\n"
         "RÈGLE ZÉRO MOT ANGLAIS À L'ORAL : traduis TOUT en français naturel ! "
         "INTERDIT de dire « movie », « remake », « trailer », « teaser », « season », « cour », « part », « hype », « sequel » ou « The » devant un titre connu. "
         "Utilise uniquement : « film », « nouvelle version », « bande-annonce », « aperçu », « saison », « partie », « suite ».\n"
         "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.). "
         "Crée le rythme et l'émotion UNIQUEMENT avec de la vraie ponctuation française (`!`, `...`, `—`, `?`, `,`).\n\n"
-        "EXEMPLES DU TON HUMAIN ET VIVANT ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier l'autre anime) :\n"
-        "- Film : « Eh oui ! Enfin un nouveau film One Piece, confirmé pour le 6 août 2027 : Luffy reprend la mer pour nous faire revivre l'épopée mythique avec une intensité folle ! »\n"
-        "- Suite : « Incroyable ! Maomao revient : la suite de la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027 ! »\n"
-        "- Série / nouvelle adaptation : « Eh oui ! One Piece revient dans une nouvelle version confirmée pour le 4 février 2027 : Luffy reprend la mer depuis East Blue ! »\n\n"
         "Respecte EXACTEMENT cette structure :\n"
-        "1. Début (0–5s) : accroche vivante avec le héros/retour et la date (nomme un personnage principal connu si certain).\n"
+        "1. Début (0–5s) : une accroche UNIQUE, intelligente et liée à l'univers de l'anime + la date.\n"
         "2. Milieu : VA DROIT à ce qui donne envie dans l'histoire (intrigues, aventures, ambiance, enjeux, ce qu'on a hâte de revivre). "
-        "Ex de tournure : « Luffy reprend la mer pour nous faire revivre l'épopée mythique depuis East Blue avec une intensité folle... ».\n"
         "INTERDIT ABSOLU : NE PARLE PAS du nom du studio (jamais « le studio X reprend les commandes ») "
         "ni du format TV/ONA : ces infos sont déjà affichées en haut de l'écran !\n"
         f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
@@ -617,7 +688,7 @@ async def write_actu30_script(
         try:
             data = await generator._post_json(
                 url,
-                {"contents": [{"parts": [{"text": ask}]}], "generationConfig": {"temperature": 0.45}},
+                {"contents": [{"parts": [{"text": ask}]}], "generationConfig": {"temperature": 0.72}},
                 timeout=25.0,
             )
             raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
@@ -638,11 +709,6 @@ async def write_actu30_script(
         if "sang azur" in item.title.lower():
             best_cleaned = " ".join(re.sub(r":?\s*\bsang azur\b", "", best_cleaned, flags=re.IGNORECASE).split())
         best_cleaned = _scrub_english_for_french_tts(best_cleaned)
-        lead_low = best_cleaned.lstrip().lower()
-        if is_film and not lead_low.startswith(("eh oui", "incroyable")):
-            best_cleaned = f"Eh oui ! Enfin un nouveau film {spoken_title} : {best_cleaned}"
-        elif not lead_low.startswith(("eh oui", "incroyable", "c'est officiel")):
-            best_cleaned = f"Eh oui ! {best_cleaned}"
         if "donne envie" not in best_cleaned.lower():
             best_cleaned = re.sub(
                 r"Alors,?\s*cette annonce.*$",
@@ -652,7 +718,9 @@ async def write_actu30_script(
             )
             if "donne envie" not in best_cleaned.lower():
                 best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
+        _record_recent_opener(_extract_opener(best_cleaned), openers_path)
         return best_cleaned[:820]
+    _record_recent_opener(_extract_opener(fallback), openers_path)
     return fallback
 
 
