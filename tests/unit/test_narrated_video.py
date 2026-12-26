@@ -157,3 +157,33 @@ def test_build_tiktok_ass_enforces_single_line_cues_with_q2() -> None:
         if line.startswith("Dialogue:"):
             assert r"\q2" in line
             assert r"\N" not in line
+
+
+def test_build_tiktok_ass_never_overlaps_across_fast_chunks() -> None:
+    """Regression guard: fast 'pour ce' before 'deuxième cour' MUST NOT stack 2 lines in libass."""
+
+    def _to_cs(ts: str) -> int:
+        h, m, rest = ts.split(":")
+        s, cs = rest.split(".")
+        return ((int(h) * 3600) + (int(m) * 60) + int(s)) * 100 + int(cs)
+
+    words = [
+        WordTimestamp("pour", 9.72, 9.86),
+        WordTimestamp("ce", 9.86, 9.93),  # short 70ms word that previously extended +180ms into chunk 2!
+        WordTimestamp("deuxième", 9.93, 10.30),
+        WordTimestamp("cour", 10.30, 10.55),
+        WordTimestamp("tant", 10.55, 10.70),
+        WordTimestamp("attendu.", 10.70, 11.10),
+    ]
+    ass = build_tiktok_ass(words)
+    dialogues = [ln for ln in ass.splitlines() if ln.startswith("Dialogue:")]
+    assert len(dialogues) >= 5
+    prev_end = -1
+    for ln in dialogues:
+        fields = ln.split(",", 9)
+        start_cs = _to_cs(fields[1])
+        end_cs = _to_cs(fields[2])
+        assert end_cs > start_cs
+        assert start_cs >= prev_end, f"Overlap detected in ASS: {ln} (start={start_cs} < prev_end={prev_end})"
+        assert r"\q2" in ln and r"\N" not in ln
+        prev_end = end_cs
