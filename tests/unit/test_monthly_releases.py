@@ -98,3 +98,74 @@ def test_studio_menu_has_monthly_button_under_64_bytes() -> None:
     ]
     assert "s:month" in callbacks
     assert all(len(c.encode("utf-8")) <= CALLBACK_MAX_BYTES for c in callbacks)
+
+
+def test_merge_deduplicates_english_romaji_and_japanese_native_titles() -> None:
+    today = date(2026, 12, 26)
+    entries = [
+        # AniList English title + romaji + native Japanese
+        ReleaseEntry(
+            "Spice and Wolf: MERCHANT MEETS THE WISE WOLF Season 2",
+            date(2027, 1, 14),
+            "SAISON 2",
+            True,
+            "anilist",
+            "https://img/anilist_sw.jpg",
+            alt_titles=("Ookami to Koushinryou: MERCHANT MEETS THE WISE WOLF 2nd Season", "狼と香辛料"),
+        ),
+        # Kitsu romaji title + ja_jp (different display title & off-by-1 date!)
+        ReleaseEntry(
+            "Ookami to Koushinryou: MERCHANT MEETS THE WISE WOLF 2nd Season",
+            date(2027, 1, 13),
+            "SAISON 2",
+            True,
+            "kitsu",
+            "https://img/kitsu_sw.jpg",
+            alt_titles=("狼と香辛料 第2期",),
+        ),
+        # Native-only match (completely different English vs Romaji strings!)
+        ReleaseEntry(
+            "Now That We Draw",
+            date(2027, 1, 8),
+            "NOUVEAU",
+            True,
+            "anilist",
+            "https://img/al_ntwd.jpg",
+            alt_titles=("描くなるうえは",),
+        ),
+        ReleaseEntry(
+            "Kakunaru Ue wa",
+            date(2027, 1, 8),
+            "NOUVEAU",
+            True,
+            "kitsu",
+            "https://img/kt_ntwd.jpg",
+            alt_titles=("描くなるうえは",),
+        ),
+        # Season/part wording mismatch (`Season 3 Part 2` vs `3 Part 2`)
+        ReleaseEntry(
+            "One Punch Man Season 3 Part 2",
+            date(2027, 1, 9),
+            "SAISON 3",
+            True,
+            "anilist",
+            "https://img/al_opm.jpg",
+        ),
+        ReleaseEntry(
+            "One Punch Man 3 Part 2",
+            date(2027, 1, 31),
+            "PARTIE 2",
+            True,
+            "kitsu",
+            "https://img/kt_opm.jpg",
+        ),
+    ]
+    merged = merge_and_filter_releases(entries, today=today)
+    assert len(merged) == 3
+    titles = [e.title for e in merged]
+    assert titles == [
+        "Now That We Draw",
+        "One Punch Man Season 3 Part 2",
+        "Spice and Wolf: MERCHANT MEETS THE WISE WOLF Season 2",
+    ]
+    assert all(e.source == "anilist" for e in merged)

@@ -44,7 +44,9 @@ query ($page: Int, $perPage: Int, $startGreater: FuzzyDateInt, $startLesser: Fuz
       title {
         english
         romaji
+        native
       }
+      synonyms
       format
       status
       startDate {
@@ -92,6 +94,7 @@ class ReleaseEntry:
     image_bytes: bytes | None = None
     studio: str | None = None
     has_trailer: bool = False
+    alt_titles: tuple[str, ...] = ()
 
 
 def infer_season_label(title: str, fmt: str | None = None) -> str:
@@ -182,6 +185,17 @@ async def fetch_month_releases_anilist(
             title = str(titles.get("english") or titles.get("romaji") or "").strip()
             if not title:
                 continue
+            raw_alts: list[str] = []
+            for key_name in ("english", "romaji", "native"):
+                val = titles.get(key_name)
+                if isinstance(val, str) and val.strip():
+                    raw_alts.append(val.strip())
+            syns = item.get("synonyms")
+            if isinstance(syns, list):
+                for s_val in syns:
+                    if isinstance(s_val, str) and s_val.strip():
+                        raw_alts.append(s_val.strip())
+            alt_titles = tuple(dict.fromkeys(raw_alts))
             sd = item.get("startDate") or {}
             rel_date = _safe_date(sd.get("year"), sd.get("month"), sd.get("day"))
             # Exact day confirmed on AniList => official; missing day => unconfirmed/leak
@@ -208,6 +222,7 @@ async def fetch_month_releases_anilist(
                     source_url=str(item.get("siteUrl")).strip() if item.get("siteUrl") else None,
                     studio=studio_name,
                     has_trailer=has_trailer,
+                    alt_titles=alt_titles,
                 )
             )
 
@@ -271,6 +286,21 @@ async def fetch_month_releases_kitsu(
         ).strip()
         if not title:
             continue
+        k_alts: list[str] = []
+        for raw_t in (
+            attrs.get("canonicalTitle"),
+            titles.get("en"),
+            titles.get("en_us"),
+            titles.get("en_jp"),
+            titles.get("ja_jp"),
+        ):
+            if isinstance(raw_t, str) and raw_t.strip():
+                k_alts.append(raw_t.strip())
+        abbrevs = attrs.get("abbreviatedTitles")
+        if isinstance(abbrevs, list):
+            for ab in abbrevs:
+                if isinstance(ab, str) and ab.strip():
+                    k_alts.append(ab.strip())
 
         poster = attrs.get("posterImage") or {}
         img_url = str(poster.get("large") or poster.get("original") or "").strip() or None
@@ -285,17 +315,56 @@ async def fetch_month_releases_kitsu(
                 source="kitsu",
                 image_url=img_url,
                 source_url=source_url,
+                alt_titles=tuple(dict.fromkeys(k_alts)),
             )
         )
     return entries
 
 
-def _entry_rank(entry: ReleaseEntry) -> tuple[int, int, int]:
+_CJK_RE: Final[re.Pattern[str]] = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+_JP_SEASON_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:第\s*\d+\s*期|season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|cour\s*\d+|パート\s*\d+|その\d+)",
+    re.IGNORECASE,
+)
+
+
+def _entry_rank(entry: ReleaseEntry) -> tuple[int, int, int, int]:
     return (
         1 if entry.is_official else 0,
         1 if entry.release_date is not None else 0,
+        1 if entry.source == "anilist" else 0,
         1 if entry.image_url else 0,
     )
+
+
+def _dedup_keys(entry: ReleaseEntry) -> set[str]:
+    """Build cross-language dedup keys across English, romaji, Japanese native & synonym titles."""
+    keys: set[str] = set()
+    for raw in (entry.title, *entry.alt_titles):
+        txt = raw.strip()
+        if not txt:
+            continue
+        fk = _franchise_key(txt)
+        if fk and len(fk) >= 3:
+            keys.add(f"fk:{fk}")
+        # Normalized CJK native title (matches AniList `native` ↔ Kitsu `ja_jp` across EN/JP names)
+        if _CJK_RE.search(txt):
+            jp_base = _JP_SEASON_RE.sub("", txt.lower())
+            jp_norm = re.sub(r"[\s:：・!！?？「」『』()（）\-–—〜~、。×x]+", "", jp_base)
+            if len(jp_norm) >= 3:
+                keys.add(f"jp:{jp_norm}")
+        else:
+            # Strip season/part/cour tokens and trailing digits (e.g. `One Punch Man 3 Part 2` == `Season 3 Part 2`)
+            lat_base = _JP_SEASON_RE.sub(" ", txt.lower())
+            lat_base = re.sub(r"\b\d+\b", " ", lat_base)
+            lat_norm = re.sub(r"[^a-z0-9]+", "", lat_base)
+            if len(lat_norm) >= 6:
+                keys.add(f"lt:{lat_norm}")
+    if not keys:
+        fallback = entry.title.lower().strip()
+        if fallback:
+            keys.add(f"fb:{fallback}")
+    return keys
 
 
 def merge_and_filter_releases(
@@ -303,25 +372,44 @@ def merge_and_filter_releases(
     *,
     today: date,
 ) -> list[ReleaseEntry]:
-    """Deduplicate by franchise and enforce strict official-vs-leak date rules.
+    """Deduplicate across EN/JP/romaji/native/synonyms and enforce official-vs-leak date rules.
 
     Rule:
     - Official entries (`is_official=True`) are always kept.
     - Unconfirmed/leak entries (`is_official=False`) are kept ONLY if
       `release_date is None` or `release_date > today`. Past leaks are dropped.
     """
-    best_by_key: dict[str, ReleaseEntry] = {}
+    groups: dict[int, ReleaseEntry] = {}
+    key_to_group: dict[str, int] = {}
+    next_gid = 0
+
     for entry in entries:
         if not entry.is_official and entry.release_date is not None and entry.release_date <= today:
             continue
-        key = _franchise_key(entry.title) or entry.title.lower().strip()
-        existing = best_by_key.get(key)
-        if existing is None:
-            best_by_key[key] = entry
-        elif _entry_rank(entry) > _entry_rank(existing):
-            best_by_key[key] = entry
+        keys = _dedup_keys(entry)
+        matched_gids = {key_to_group[k] for k in keys if k in key_to_group}
+        if not matched_gids:
+            gid = next_gid
+            next_gid += 1
+            groups[gid] = entry
+        else:
+            gid = min(matched_gids)
+            winner = groups[gid]
+            for other_gid in matched_gids:
+                other = groups.pop(other_gid) if other_gid != gid else winner
+                if _entry_rank(other) > _entry_rank(winner):
+                    winner = other
+            if _entry_rank(entry) > _entry_rank(winner):
+                winner = entry
+            groups[gid] = winner
+            # Repoint all keys belonging to merged groups to canonical `gid`
+            for k_old, g_old in list(key_to_group.items()):
+                if g_old in matched_gids:
+                    key_to_group[k_old] = gid
+        for k in keys:
+            key_to_group[k] = gid
 
-    result = list(best_by_key.values())
+    result = list(groups.values())
     result.sort(
         key=lambda e: (
             e.release_date is None,
