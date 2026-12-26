@@ -57,6 +57,30 @@ _REJECT_TITLE_WORDS: Final[tuple[str, ...]] = (
     "ani-one",
     "india",
     "global",
+    "- eng",
+    "official - eng",
+    "trailerworlds",
+    "hanabi",
+    "자막",
+)
+_SUBTITLED_MARKERS: Final[tuple[str, ...]] = (
+    "eng sub",
+    "en sub",
+    "english sub",
+    "subtitled",
+    "vostfr",
+    "multi sub",
+    "sub indo",
+    "crunchyroll",
+    "netflix",
+    "muse asia",
+    "ani-one",
+    "india",
+    "global",
+    "- eng",
+    "official - eng",
+    "trailerworlds",
+    "자막",
 )
 _OFFICIAL_JP_CHANNELS: Final[tuple[str, ...]] = (
     "toho",
@@ -71,6 +95,7 @@ _OFFICIAL_JP_CHANNELS: Final[tuple[str, ...]] = (
     "松竹",
     "shopro",
     "toei",
+    "one piece official youtube",
     "nbcuniversal",
     "twin engine",
     "king amusement",
@@ -120,12 +145,12 @@ class CleanFrameScore:
 
     @property
     def is_clean(self) -> bool:
-        """True only for well-exposed, colorful, detailed anime frames without crisp title cards."""
+        """True for well-exposed (including moody action), detailed anime frames without title cards."""
         return (
-            34.0 <= self.luma <= 215.0
-            and self.detail >= 30.0
-            and self.saturation >= 36.0
-            and self.text_edge_ratio <= 0.022
+            24.0 <= self.luma <= 218.0
+            and self.detail >= 24.0
+            and self.saturation >= 24.0
+            and self.text_edge_ratio <= 0.025
         )
 
 
@@ -536,6 +561,63 @@ async def fetch_full_muted_trailer(
     )
 
 
+def is_subtitled_upload(channel: str, title: str) -> bool:
+    """Return True if metadata indicates a Global/Crunchyroll/fan-subtitled upload."""
+    combined = f"{channel} {title}".lower()
+    if any(m in combined for m in _SUBTITLED_MARKERS):
+        return True
+    return bool(re.search(r"\b(?:eng|fr|vf|es|pt)\s*sub\b|\bmuse\b", combined))
+
+
+def _probe_youtube_meta_sync(trailer_id: str) -> tuple[float, str, str] | None:
+    """Quickly fetch `(duration_s, channel, title)` for one YouTube ID without downloading video."""
+    url = f"https://www.youtube.com/watch?v={trailer_id}"
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "yt_dlp",
+                "--no-warnings",
+                "--skip-download",
+                "--socket-timeout",
+                "10",
+                "--print",
+                "%(duration)s\t%(channel)s\t%(title)s",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=18.0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    line = proc.stdout.strip().splitlines()[0]
+    parts = line.split("\t", 2)
+    if len(parts) != 3:
+        return None
+    try:
+        dur = float(parts[0].strip())
+    except ValueError:
+        return None
+    return (dur, parts[1].strip(), parts[2].strip())
+
+
+async def probe_youtube_metadata(
+    trailer_id: str | None,
+    *,
+    trailer_site: str | None = "youtube",
+) -> tuple[float, str, str] | None:
+    """Return `(duration_s, channel, title)` for an official YouTube trailer ID."""
+    if (trailer_site or "").lower() != "youtube" or not is_valid_youtube_id(trailer_id):
+        return None
+    assert trailer_id is not None
+    return await asyncio.to_thread(_probe_youtube_meta_sync, trailer_id.strip())
+
+
 def pick_longer_trailer_candidate(
     rows: Sequence[tuple[str, float, str] | tuple[str, float, str, str]],
     anime_title: str,
@@ -599,7 +681,10 @@ def pick_longer_trailer_candidate(
             if sn and (re.search(rf"\b(?:season|s)\s*{sn}\b", tl) or re.search(rf"第\s*{sn}\s*期", title)):
                 score += 16
         if any(ch in cl for ch in _OFFICIAL_JP_CHANNELS):
-            score += 18
+            score += 32
+        elif channel:
+            # Strongly deprioritize third-party repost channels (e.g. TrailerWorlds TV)
+            score -= 22
         if "本pv" in tl:
             score += 14
         elif "pv" in tl or "予告" in title:
@@ -676,8 +761,8 @@ def _search_longer_trailer_id_sync(
     if native_title:
         clean_native = re.sub(r"第\s*\d+\s*クール", "", native_title).strip()
         if clean_native:
+            queries.append(f"ytsearch8:{clean_native} PV")
             queries.append(f"ytsearch8:{clean_native} 本PV")
-            queries.append(f"ytsearch8:{clean_native} アニメ PV")
     queries.append(f"ytsearch6:{base_title} official PV")
     queries.append(f"ytsearch6:{base_title} official trailer")
 

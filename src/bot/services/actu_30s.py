@@ -60,7 +60,9 @@ from bot.services.trailer_extractor import (
     ensure_clean_trailer_reel,
     fetch_full_muted_trailer,
     fetch_longer_official_trailer,
+    is_subtitled_upload,
     probe_clip_duration,
+    probe_youtube_metadata,
 )
 from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
 
@@ -1303,13 +1305,25 @@ async def build_actu_30s_video(
     if len(anime_clips) == 1:
         full_trailer = anime_clips[0]
     elif not anime_clips:
-        # Always prefer a clean raw Japanese official PV (no burnt-in English/Global subtitles)
-        # before falling back to AniList's linked trailer_id (which is often a Global subbed upload).
-        if item.native_title and item.format_label.upper() != "FAN-ANIME":
+        anilist_is_good_jp = False
+        if item.trailer_id and (item.trailer_site or "").lower() == "youtube":
+            if item.format_label.upper() == "FAN-ANIME":
+                anilist_is_good_jp = True
+            else:
+                meta = await probe_youtube_metadata(item.trailer_id, trailer_site=item.trailer_site)
+                if meta is not None:
+                    meta_dur, meta_ch, meta_title = meta
+                    anilist_is_good_jp = meta_dur >= 28.0 and not is_subtitled_upload(meta_ch, meta_title)
+        if anilist_is_good_jp and item.trailer_id:
+            # Keep AniList's official Japanese main PV directly (e.g. MAPPA, KADOKAWA, One Piece Official!)
+            full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
+            used_yt_trailer = full_trailer is not None
+        elif item.format_label.upper() != "FAN-ANIME":
+            # Short teaser (16s) or Global/subtitled upload -> search official raw Japanese PV
             jp_pv = await fetch_longer_official_trailer(
                 item.title,
                 native_title=item.native_title,
-                exclude_id=None,
+                exclude_id=item.trailer_id,
                 min_duration_s=28.0,
             )
             if jp_pv is not None:
@@ -1318,21 +1332,7 @@ async def build_actu_30s_video(
         if full_trailer is None and item.trailer_id and (item.trailer_site or "").lower() == "youtube":
             full_trailer = await fetch_full_muted_trailer(item.trailer_id, trailer_site=item.trailer_site)
             used_yt_trailer = full_trailer is not None
-    # Avoid repeating short teasers (e.g. 15s CM): search for a longer official PV if still short
     trailer_dur: float | None = probe_clip_duration(full_trailer) if full_trailer is not None else None
-    if not anime_clips and item.format_label.upper() != "FAN-ANIME" and (
-        full_trailer is None or (trailer_dur is not None and trailer_dur < 24.0)
-    ):
-        longer = await fetch_longer_official_trailer(
-            item.title,
-            native_title=item.native_title,
-            exclude_id=item.trailer_id,
-            min_duration_s=28.0,
-        )
-        if longer is not None:
-            full_trailer = longer
-            trailer_dur = probe_clip_duration(longer)
-            used_yt_trailer = True
     # Filter out black screens, white flashes, and flat text cards into a clean unique reel
     if full_trailer is not None and trailer_dur is not None and trailer_dur >= 34.0:
         full_trailer = await ensure_clean_trailer_reel(full_trailer, target_duration_s=28.0)

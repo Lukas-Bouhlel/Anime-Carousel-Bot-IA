@@ -582,6 +582,15 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         pick_longer_trailer_candidate(kg_rows, "Kagurabachi", native_title="カグラバチ")
         == "MF_lIdbXEMc"
     )
+    # Third-party repost (TrailerWorlds TV) must lose to official TOHO animation channel
+    ap_rows = [
+        ("OlTw7f-nTQg", 104.0, "TrailerWorlds TV", "The Apothecary Diaries | Official Trailer | TVアニメ『薬屋のひとりごと』第3期 本PV"),
+        ("9rProUQlD-I", 105.0, "TOHO animation チャンネル", "TVアニメ『薬屋のひとりごと』第3期 本PV"),
+    ]
+    assert (
+        pick_longer_trailer_candidate(ap_rows, "The Apothecary Diaries Season 3", native_title="薬屋のひとりごと 第3期")
+        == "9rProUQlD-I"
+    )
 
 
 def test_cleanup_old_videos_respects_retention_and_keeps_recent(tmp_path: Path) -> None:
