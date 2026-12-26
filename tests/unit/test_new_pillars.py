@@ -379,3 +379,45 @@ def test_list_background_music_and_music_picker_callbacks(tmp_path: Path) -> Non
     cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
     assert cbs == ["s:a30m:19:0", "s:a30m:19:1", "s:a30m:19:r", "s:actu30"]
     assert all(len(cb.encode("utf-8")) <= CALLBACK_MAX_BYTES for cb in cbs)
+
+
+async def test_write_actu30_script_retries_short_output_and_keeps_outro() -> None:
+    from unittest.mock import AsyncMock
+
+    from bot.services.actu_30s import write_actu30_script
+
+    item = Actu30Candidate(
+        title="The Apothecary Diaries Season 3 Cour 2",
+        format_label="ANIME",
+        date_label="02 AVR. 2027",
+        is_official=True,
+        studio="OLM",
+        has_trailer=True,
+        description="Suite des enquêtes de Maomao au palais impérial.",
+        source_url="https://anilist.co/anime/1",
+        cover_url="https://example.com/c.jpg",
+    )
+    short_draft = (
+        "C'est officiel ! Maomao revient le 2 avril 2027 avec le studio OLM. "
+        "Une suite déjà très attendue par tous les fans d'intrigues impériales "
+        "qui espèrent une animation encore plus soignée pour cette nouvelle partie. "
+        "Ça promet du très lourd dès le printemps prochain."
+    )
+    full_draft = (
+        "C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être "
+        "confirmée pour le 2 avril 2027. Toujours animée par le studio OLM, cette deuxième partie "
+        "reprend les enquêtes et les mystères au cœur du palais impérial, là où l'histoire devenait "
+        "encore plus intense. Un trailer officiel est déjà en ligne et les premières images annoncent "
+        "une direction artistique magnifique. C'est clairement l'un des rendez-vous majeurs du printemps "
+        "2027 pour les fans de récits malins et captivants."
+    )
+    fake_gen = AsyncMock()
+    fake_gen._text_model = "gemini-test"
+    fake_gen._post_json.side_effect = [
+        {"candidates": [{"content": {"parts": [{"text": short_draft}]}}]},
+        {"candidates": [{"content": {"parts": [{"text": full_draft}]}}]},
+    ]
+    out = await write_actu30_script(item, fake_gen)
+    assert fake_gen._post_json.await_count == 2
+    assert "Maomao revient" in out
+    assert "abonnez-vous pour ne pas rater la suite !" in out

@@ -190,10 +190,10 @@ class ElevenLabsClient:
             "text": text,
             "model_id": self._model_id,
             "voice_settings": {
-                "stability": 0.52,
+                "stability": 0.56,
                 "similarity_boost": 0.78,
-                "style": 0.25,
-                "speed": 0.92,
+                "style": 0.22,
+                "speed": 0.89,
                 "use_speaker_boost": True,
             },
         }

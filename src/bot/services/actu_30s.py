@@ -431,41 +431,44 @@ async def write_actu30_script(
     item: Actu30Candidate,
     generator: GeminiCarouselGenerator | None,
 ) -> str:
-    """Write a tight 4-beat French spoken breaking-news script (~68-82 words, ~28-30s)."""
+    """Write a natural, human 4-beat French breaking-news script (~75-92 words, ~30-35s)."""
     from bot.services.elevenlabs_client import normalize_french_tts_punctuation
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
     studio_txt = f"animé par {item.studio}" if item.studio else "qui fait déjà beaucoup parler"
-    status_txt = "officiellement daté" if item.is_official else "annoncé"
+    status_txt = "officiellement confirmé" if item.is_official else "annoncé"
     trailer_txt = "Et un trailer officiel est déjà disponible ! " if item.has_trailer else ""
     outro_line = (
         "Alors, cette annonce, elle vous hype ou pas ? "
         "Dites-le en commentaire, et abonnez-vous pour ne pas rater la suite !"
     )
     fallback = (
-        f"Grosse annonce anime ! {item.title} revient et ça risque de tout casser. "
+        f"C'est officiel ! {item.title} revient et ça risque de faire énormément de bruit. "
         f"Ce nouveau projet {item.format_label.lower()} est {status_txt} pour le {spoken_date}, {studio_txt}. "
         f"{trailer_txt}"
-        "C'est clairement l'une des sorties les plus attendues par la communauté cette saison, avec des attentes énormes sur l'animation. "
+        "C'est clairement l'une des sorties les plus attendues par la communauté anime, "
+        "avec des attentes immenses sur la qualité de l'animation et la suite de l'histoire. "
         f"{outro_line}"
     )
     if generator is None:
         return fallback
 
     prompt = (
-        "Tu es un créateur TikTok anime francophone expert en actu rapide.\n"
-        "Écris un script VOIX OFF naturel et fluide d'environ 30 à 35 SECONDES "
-        "(65 à 80 mots en français naturel parlé, avec des pauses claires via virgules et points pour éviter de débiter trop vite).\n"
+        "Tu es un créateur TikTok anime francophone naturel, chaleureux et captivant (jamais robotique ni survolté).\n"
+        "Écris un script VOIX OFF fluide et humain d'environ 30 à 35 SECONDES "
+        "(OBLIGATOIREMENT entre 75 et 92 mots, avec des virgules et des points naturels pour bien respirer).\n"
         f"Annonce : {item.title}\n"
         f"Format : {item.format_label}\n"
         f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
         f"Studio : {item.studio or 'Non précisé'}\n"
         f"Trailer officiel dispo : {'Oui' if item.has_trailer else 'Non'}\n"
-        f"Contexte réel (interdit d'inventer) : {item.description[:450]}\n\n"
+        f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
+        "EXEMPLE EXACT DU TON HUMAIN ATTENDU AU DÉBUT (adapte à l'anime demandé, sans copier cet anime) :\n"
+        "« C'est officiel ! Maomao revient : la saison 3 des Carnets de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. »\n\n"
         "Respecte EXACTEMENT cette structure en 4 temps :\n"
-        "1. 0–3s : L'annonce choc immédiate (phrase ultra courte).\n"
-        "2. 3–20s : Les détails concrets (date, studio, format, ce qu'on sait vraiment).\n"
-        "3. 20–26s : Pourquoi c'est énorme / important pour les fans.\n"
+        "1. 0–3s : Accroche naturelle et humaine (si tu connais un personnage principal célèbre et certain, tu peux le nommer).\n"
+        "2. 3–20s : Les détails concrets (date exacte, studio, format, ambiance / ce qu'on sait vraiment du synopsis).\n"
+        "3. 20–26s : Pourquoi c'est une sortie majeure / ce que les fans attendent le plus.\n"
         f"4. 26–30s : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown, aucun minutage. "
         "Écris TOUTES les dates en chiffres avec le mois complet (ex : « 2 avril 2027 », JAMAIS « deux mille vingt-sept » ni « AVR. »). "
@@ -475,18 +478,37 @@ async def write_actu30_script(
         "pour une lecture vocale naturelle (ne sépare jamais les apostrophes en « c est » ou « l anime »)."
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
-    try:
-        data = await generator._post_json(
-            url,
-            {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.6}},
-            timeout=25.0,
+    best_cleaned = ""
+    for attempt in range(2):
+        ask = (
+            prompt
+            if attempt == 0
+            else (
+                f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
+                f"({len(best_cleaned.split())} mots). Développe les détails concrets et l'enjeu pour atteindre "
+                "STRICTEMENT 75 à 92 mots naturels."
+            )
         )
-        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-        cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
-        if len(cleaned.split()) >= 35:
-            return cleaned[:760]
-    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
-        logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
+        try:
+            data = await generator._post_json(
+                url,
+                {"contents": [{"parts": [{"text": ask}]}], "generationConfig": {"temperature": 0.45}},
+                timeout=25.0,
+            )
+            raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+            cleaned = " ".join(re.sub(r"[*_#\[\]]", "", raw).split())
+            if len(cleaned.split()) > len(best_cleaned.split()):
+                best_cleaned = cleaned
+            if len(cleaned.split()) >= 62:
+                break
+        except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
+            logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
+            break
+
+    if len(best_cleaned.split()) >= 35:
+        if "abonnez-vous pour ne pas rater la suite" not in best_cleaned.lower():
+            best_cleaned = f"{best_cleaned.rstrip('.!?')} ! {outro_line}"
+        return best_cleaned[:820]
     return fallback
 
 
