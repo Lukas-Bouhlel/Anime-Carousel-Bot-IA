@@ -422,6 +422,63 @@ def get_dilemma_voice_id() -> str:
     return DEFAULT_DILEMMA_VOICE_ID
 
 
+_ANIME_ALIASES_MAP: Final[dict[str, tuple[str, ...]]] = {
+    "One Piece": ("one piece",),
+    "Naruto": ("naruto", "shippuden"),
+    "Dragon Ball": ("dragon ball", "dbz", "dbs"),
+    "Jujutsu Kaisen": ("jujutsu kaisen", "jjk"),
+    "Demon Slayer": ("demon slayer", "kimetsu"),
+    "Attack on Titan": ("attack on titan", "shingeki", "aot", "snk"),
+    "Bleach": ("bleach",),
+    "Hunter x Hunter": ("hunter x hunter", "hxh"),
+    "Death Note": ("death note",),
+    "Solo Leveling": ("solo leveling",),
+    "Chainsaw Man": ("chainsaw man",),
+    "My Hero Academia": ("my hero academia", "mha", "boku no hero"),
+    "One Punch Man": ("one punch man", "opm"),
+    "Blue Lock": ("blue lock",),
+    "JoJo's Bizarre Adventure": ("jojo",),
+    "Fullmetal Alchemist": ("fullmetal alchemist", "fma", "fmab"),
+    "Fairy Tail": ("fairy tail",),
+    "Black Clover": ("black clover",),
+    "Tokyo Ghoul": ("tokyo ghoul",),
+    "Mob Psycho 100": ("mob psycho",),
+    "Vinland Saga": ("vinland saga",),
+    "Berserk": ("berserk",),
+    "Dandadan": ("dandadan",),
+    "Kaiju No. 8": ("kaiju no",),
+    "Frieren": ("frieren",),
+    "Spy x Family": ("spy x family",),
+    "Haikyuu": ("haikyuu",),
+    "Dr. Stone": ("dr. stone", "dr stone"),
+    "Baki": ("baki",),
+    "Seven Deadly Sins": ("seven deadly sins", "nanatsu"),
+    "Tokyo Revengers": ("tokyo revengers",),
+    "Fire Force": ("fire force",),
+    "Gintama": ("gintama",),
+    "Sword Art Online": ("sword art online", "sao"),
+    "Re:Zero": ("re:zero", "re zero"),
+    "Code Geass": ("code geass",),
+    "Yu-Gi-Oh!": ("yu-gi-oh", "yugioh"),
+    "Mashle": ("mashle",),
+}
+
+
+def _clean_character_name(raw: str) -> str:
+    """Strip parenthetical anime labels like `'Seto Kaiba (Yu-Gi-Oh)'` → `'Seto Kaiba'`."""
+    cleaned = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", raw)
+    return " ".join(cleaned.split()).strip()
+
+
+def _infer_animes_from_dilemma(d: AnimeDilemma) -> list[str]:
+    hay = f"{d.benefit_character} {d.downside_character} {d.benefit_gif_query} {d.downside_gif_query}".lower()
+    found: list[str] = []
+    for franchise, aliases in _ANIME_ALIASES_MAP.items():
+        if any(a in hay for a in aliases):
+            found.append(franchise)
+    return found
+
+
 def load_dilemma_history(path: Path | None = None) -> tuple[list[str], list[str]]:
     """Return `(recent_characters, recent_texts)` persisted across videos to prevent repeats."""
     p = path or _DILEMMA_HISTORY_PATH
@@ -431,33 +488,60 @@ def load_dilemma_history(path: Path | None = None) -> tuple[list[str], list[str]
             if isinstance(raw, dict):
                 chars = [str(c) for c in raw.get("recent_characters", []) if str(c).strip()]
                 texts = [str(t) for t in raw.get("recent_texts", []) if str(t).strip()]
-                return chars[-24:], texts[-36:]
+                return chars[-30:], texts[-36:]
     except (OSError, ValueError):
         pass
     return [], []
 
 
+def load_recent_animes(path: Path | None = None) -> list[str]:
+    """Return recently used anime franchises (last 14) so each video explores new series."""
+    p = path or _DILEMMA_HISTORY_PATH
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return [str(a) for a in raw.get("recent_animes", []) if str(a).strip()][-14:]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
 def record_dilemma_history(items: Sequence[AnimeDilemma], path: Path | None = None) -> None:
-    """Persist freshly generated dilemma premises & characters (excludes rotating CTA hooks)."""
+    """Persist freshly generated dilemma premises, characters & anime franchises."""
     p = path or _DILEMMA_HISTORY_PATH
     chars, texts = load_dilemma_history(p)
+    animes = load_recent_animes(p)
     for d in items:
         if d.difficulty in {"partage", "abonne", "enregistre"}:
             continue
         for c in (d.benefit_character, d.downside_character):
-            c_clean = c.strip()
+            c_clean = _clean_character_name(c)
             if c_clean and c_clean.lower() not in {x.lower() for x in chars}:
                 chars.append(c_clean)
+        for franchise in _infer_animes_from_dilemma(d):
+            if franchise.lower() in {a.lower() for a in animes}:
+                animes = [a for a in animes if a.lower() != franchise.lower()]
+            animes.append(franchise)
         line = f"{d.benefit_text} / {d.downside_text}".strip()
         if line and line not in texts:
             texts.append(line)
-    # Keep rolling window so characters eventually come back after several videos
-    chars = chars[-24:]
+    # Rolling windows keep content fresh across consecutive videos while allowing later rotation
+    chars = chars[-30:]
     texts = texts[-36:]
+    animes = animes[-14:]
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(
-            json.dumps({"recent_characters": chars, "recent_texts": texts}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {
+                    "recent_characters": chars,
+                    "recent_texts": texts,
+                    "recent_animes": animes,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
     except OSError:
@@ -470,8 +554,10 @@ def _build_dilemma_prompt(
     recent_characters: Sequence[str],
     recent_texts: Sequence[str],
     spotlight_animes: Sequence[str],
+    recent_animes: Sequence[str] = (),
 ) -> str:
-    ban_chars = ", ".join(recent_characters[-20:]) or "aucun"
+    ban_chars = ", ".join(recent_characters[-24:]) or "aucun"
+    ban_animes = ", ".join(recent_animes[-14:]) or "aucun"
     ban_ideas = "\n".join(f"- {t}" for t in recent_texts[-18:]) or "- aucune"
     spotlights = ", ".join(spotlight_animes)
     return (
@@ -482,6 +568,7 @@ def _build_dilemma_prompt(
         "- One For All une fois par mois / Kaméhaméha sur Partager / Aura de Goku lampe\n"
         "- Beerus sans capacités humaines / All For One vs All Might / Bakugo sur meilleur pote\n"
         "- Deku vs Bakugo / Sasuke sans potes\n\n"
+        f"ANIMES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS — CHANGE DE LICENCES POPULAIRES !) :\n{ban_animes}\n\n"
         f"PERSONNAGES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS DANS CETTE VIDÉO) :\n{ban_chars}\n\n"
         f"IDÉES DÉJÀ UTILISÉES RÉCEMMENT (INTERDITES) :\n{ban_ideas}\n\n"
         f"PIOCE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
@@ -499,6 +586,8 @@ def _build_dilemma_prompt(
         "- NOMMER EXPLICITEMENT le personnage anime dans `benefit_text` et dans `benefit_character` "
         "(et dans `downside_character` pour le GIF ; si le défaut est absurde/vie réelle, mets quand même "
         "un personnage anime connu qui illustre la blague dans `downside_character`).\n"
+        "- `benefit_character` et `downside_character` : NOM PUR DU PERSONNAGE SANS PARENTHÈSES NI ANIME "
+        "(ex : `Killua Zoldyck`, JAMAIS `Killua (Hunter x Hunter)`).\n"
         "- VRAI DILEMME DU POINT DE VUE DU SPECTATEUR (CRITIQUE) : la contrepartie doit VRAIMENT coûter cher "
         "ou être ultra drôle/gênante dans la vraie vie du spectateur (INTERDIT les fausses contreparties "
         "du type « tu perds tes souvenirs de Sasuke » ou « un personnage secondaire t'en veut »).\n"
@@ -530,12 +619,17 @@ async def generate_dilemmas(
         return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
     recent_chars, recent_texts = load_dilemma_history()
-    spotlights = random.sample(_ANIME_UNIVERSE_POOL, k=min(8, len(_ANIME_UNIVERSE_POOL)))
+    recent_animes = load_recent_animes()
+    banned_low = {a.lower() for a in recent_animes}
+    fresh_pool = [u for u in _ANIME_UNIVERSE_POOL if u.lower() not in banned_low]
+    pick_source = fresh_pool if len(fresh_pool) >= 8 else list(_ANIME_UNIVERSE_POOL)
+    spotlights = random.sample(pick_source, k=min(8, len(pick_source)))
     prompt = _build_dilemma_prompt(
         count,
         recent_characters=recent_chars,
         recent_texts=recent_texts,
         spotlight_animes=spotlights,
+        recent_animes=recent_animes,
     )
 
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
@@ -567,14 +661,14 @@ async def generate_dilemmas(
             pct = max(1, min(99, int(pct_raw)))
             b_hl = str(entry.get("benefit_highlight") or "").strip()
             d_hl = str(entry.get("downside_highlight") or "").strip()
-            b_char = str(entry.get("benefit_character") or b_hl).strip()
-            d_char = str(entry.get("downside_character") or d_hl).strip()
+            b_char = _clean_character_name(str(entry.get("benefit_character") or b_hl))
+            d_char = _clean_character_name(str(entry.get("downside_character") or d_hl))
             if not b_hl:
                 b_hl = b_char
             if not d_hl:
                 d_hl = d_char
-            b_gq = str(entry.get("benefit_gif_query") or f"{b_char} anime gif").strip()
-            d_gq = str(entry.get("downside_gif_query") or f"{d_char} anime gif").strip()
+            b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
+            d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
             diff = str(entry.get("difficulty") or "equilibre").strip().lower()
             if diff not in {"facile", "equilibre", "impossible", "oui_non"}:
                 diff = "equilibre"
@@ -712,31 +806,36 @@ async def download_youtube_audio(
 
 
 def _search_gif_candidates_sync(query: str, *, max_results: int = 12) -> list[tuple[str, str]]:
-    """Return `(url, title)` pairs for genuine animated GIF search results."""
+    """Return `(url, title)` pairs for genuine animated GIF search results (1 transient retry)."""
     clean_q = query.strip()
     if "gif" not in clean_q.lower():
         clean_q = f"{clean_q} gif"
-    try:
-        with DDGS() as ddgs:
-            results = ddgs.images(
-                clean_q,
-                type_image="gif",
-                max_results=max_results,
-                safesearch="moderate",
-            )
-            return [
-                (str(r.get("image") or "").strip(), str(r.get("title") or "").strip())
-                for r in results
-                if str(r.get("image") or "").startswith("https://")
-            ]
-    except Exception as exc:
-        logger.warning("DDGS GIF search failed for %r: %s", clean_q, exc)
-        return []
+    for attempt in range(2):
+        try:
+            with DDGS() as ddgs:
+                results = ddgs.images(
+                    clean_q,
+                    type_image="gif",
+                    max_results=max_results,
+                    safesearch="moderate",
+                )
+                return [
+                    (str(r.get("image") or "").strip(), str(r.get("title") or "").strip())
+                    for r in results
+                    if str(r.get("image") or "").startswith("https://")
+                ]
+        except Exception as exc:
+            if attempt == 0:
+                time.sleep(0.55)
+                continue
+            logger.warning("DDGS GIF search failed for %r: %s", clean_q, exc)
+    return []
 
 
 def _character_matches_candidate(character_name: str, url: str, title: str) -> bool:
     """Strictly ensure a GIF result belongs to the named character (never e.g. Spider-Man for Muzan)."""
-    raw_tokens = re.findall(r"[a-z0-9]+", character_name.lower())
+    cleaned_name = _clean_character_name(character_name)
+    raw_tokens = re.findall(r"[a-z0-9]+", cleaned_name.lower())
     tokens = [t for t in raw_tokens if len(t) >= 2]
     if not raw_tokens:
         return True
@@ -807,7 +906,8 @@ def choose_funny_gif_slots(
 
 
 def _build_gif_queries(character_name: str, query: str, *, funny_mode: bool) -> list[str]:
-    char = character_name.strip()
+    char = _clean_character_name(character_name)
+    clean_q = _clean_character_name(query)
     queries: list[str] = []
     if funny_mode and char:
         queries.extend(
@@ -817,11 +917,15 @@ def _build_gif_queries(character_name: str, query: str, *, funny_mode: bool) -> 
                 f"{char} funny meme anime gif",
             ]
         )
-    if query.strip():
-        queries.append(query.strip())
+    if clean_q:
+        queries.append(clean_q)
     if char:
         queries.append(f"{char} anime gif")
         queries.append(f"{char} gif")
+        parts = [p for p in char.split() if len(p) >= 3]
+        if len(parts) >= 2:
+            queries.append(f"{parts[-1]} anime gif")
+            queries.append(f"{parts[0]} anime gif")
     return list(dict.fromkeys(queries))
 
 

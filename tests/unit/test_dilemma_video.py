@@ -259,6 +259,47 @@ def test_run_ffmpeg_retries_on_windows_illegal_instruction() -> None:
     assert "-x264-params" in calls[2] and "asm=0" in calls[2]
 
 
+def test_clean_character_name_and_recent_anime_rotation(tmp_path: Path) -> None:
+    from bot.services.dilemma_video import (
+        _build_dilemma_prompt,
+        _build_gif_queries,
+        _clean_character_name,
+        load_recent_animes,
+        record_dilemma_history,
+    )
+
+    assert _clean_character_name("Seto Kaiba (Yu-Gi-Oh)") == "Seto Kaiba"
+    assert _clean_character_name("Satoru Gojo [JJK]") == "Satoru Gojo"
+    qs = _build_gif_queries("Seto Kaiba (Yu-Gi-Oh)", "Seto Kaiba (Yu-Gi-Oh) gif", funny_mode=False)
+    assert all("(" not in q and ")" not in q for q in qs)
+    assert "Kaiba anime gif" in qs
+
+    hp = tmp_path / "dilemma_history.json"
+    d = AnimeDilemma(
+        benefit_text="Invoquer un monstre de Seto Kaiba",
+        benefit_highlight="Kaiba",
+        benefit_gif_query="Seto Kaiba Yu-Gi-Oh gif",
+        downside_text="Mais tu affrontes Escanor chaque mois",
+        downside_highlight="Escanor",
+        downside_gif_query="Escanor Seven Deadly Sins gif",
+        percentage=45,
+        difficulty="equilibre",
+        benefit_character="Seto Kaiba (Yu-Gi-Oh)",
+        downside_character="Escanor",
+    )
+    record_dilemma_history([d], path=hp)
+    recent_animes = load_recent_animes(path=hp)
+    assert "Yu-Gi-Oh!" in recent_animes and "Seven Deadly Sins" in recent_animes
+    prompt = _build_dilemma_prompt(
+        6,
+        recent_characters=["Seto Kaiba"],
+        recent_texts=[],
+        spotlight_animes=["Mob Psycho 100", "Chainsaw Man"],
+        recent_animes=recent_animes,
+    )
+    assert "Yu-Gi-Oh!" in prompt and "Seven Deadly Sins" in prompt
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
