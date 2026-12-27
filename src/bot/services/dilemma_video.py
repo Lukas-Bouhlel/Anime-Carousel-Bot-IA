@@ -95,6 +95,85 @@ _ANIME_UNIVERSE_POOL: Final[tuple[str, ...]] = (
     "Code Geass",
     "Yu-Gi-Oh!",
     "Mashle",
+    "Soul Eater",
+    "Assassination Classroom",
+    "Akame ga Kill",
+    "Parasyte",
+    "Fate/Stay Night",
+    "Overlord",
+    "That Time I Got Reincarnated as a Slime",
+    "The Eminence in Shadow",
+    "Hell's Paradise",
+    "Sakamoto Days",
+    "Kagurabachi",
+    "Bungo Stray Dogs",
+    "Classroom of the Elite",
+    "Noragami",
+    "Kuroko no Basket",
+    "Hajime no Ippo",
+    "Hellsing",
+    "Cowboy Bebop",
+    "Gurren Lagann",
+    "Evangelion",
+    "Steins;Gate",
+    "Black Butler",
+    "Magi",
+    "Inazuma Eleven",
+)
+
+# Ultra-popular `(character, anime)` pool for rotating mid-video viral engagement hooks
+_HOOK_CHARACTER_POOL: Final[tuple[tuple[str, str], ...]] = (
+    ("Naruto Uzumaki", "Naruto"),
+    ("Itachi Uchiha", "Naruto"),
+    ("Kakashi Hatake", "Naruto"),
+    ("Madara Uchiha", "Naruto"),
+    ("Monkey D. Luffy", "One Piece"),
+    ("Roronoa Zoro", "One Piece"),
+    ("Sanji", "One Piece"),
+    ("Goku", "Dragon Ball"),
+    ("Vegeta", "Dragon Ball"),
+    ("Ichigo Kurosaki", "Bleach"),
+    ("Sosuke Aizen", "Bleach"),
+    ("Kenpachi Zaraki", "Bleach"),
+    ("Tanjiro Kamado", "Demon Slayer"),
+    ("Rengoku Kyojuro", "Demon Slayer"),
+    ("Zenitsu Agatsuma", "Demon Slayer"),
+    ("Levi Ackerman", "Attack on Titan"),
+    ("Eren Yeager", "Attack on Titan"),
+    ("Satoru Gojo", "Jujutsu Kaisen"),
+    ("Ryomen Sukuna", "Jujutsu Kaisen"),
+    ("Killua Zoldyck", "Hunter x Hunter"),
+    ("Hisoka Morow", "Hunter x Hunter"),
+    ("Saitama", "One Punch Man"),
+    ("Tatsumaki", "One Punch Man"),
+    ("Sung Jin-Woo", "Solo Leveling"),
+    ("Denji", "Chainsaw Man"),
+    ("Shoto Todoroki", "My Hero Academia"),
+    ("Katsuki Bakugo", "My Hero Academia"),
+    ("Edward Elric", "Fullmetal Alchemist"),
+    ("Roy Mustang", "Fullmetal Alchemist"),
+    ("Asta", "Black Clover"),
+    ("Yami Sukehiro", "Black Clover"),
+    ("Natsu Dragneel", "Fairy Tail"),
+    ("Light Yagami", "Death Note"),
+    ("Lelouch vi Britannia", "Code Geass"),
+    ("Escanor", "Seven Deadly Sins"),
+    ("Jotaro Kujo", "JoJo's Bizarre Adventure"),
+    ("Ken Kaneki", "Tokyo Ghoul"),
+    ("Frieren", "Frieren"),
+    ("Yoichi Isagi", "Blue Lock"),
+    ("Seishiro Nagi", "Blue Lock"),
+    ("Rimuru Tempest", "That Time I Got Reincarnated as a Slime"),
+    ("Osamu Dazai", "Bungo Stray Dogs"),
+    ("Cid Kagenou", "The Eminence in Shadow"),
+    ("Gabimaru", "Hell's Paradise"),
+    ("Mash Burnedead", "Mashle"),
+    ("Shigeo Kageyama", "Mob Psycho 100"),
+    ("Manjiro Sano", "Tokyo Revengers"),
+    ("Guts", "Berserk"),
+    ("Yugi Muto", "Yu-Gi-Oh!"),
+    ("Shinra Kusakabe", "Fire Force"),
+    ("Yato", "Noragami"),
 )
 
 _TOP_BLUE: Final[tuple[int, int, int]] = (11, 124, 255)
@@ -294,27 +373,273 @@ _ENGAGEMENT_HOOK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         benefit_character="Levi Ackerman",
         downside_character="Levi Ackerman",
     ),
+    # 12 — ABONNÉ (Sung Jin-Woo)
+    AnimeDilemma(
+        benefit_text="Tu as l'armée d'ombres de Jinwoo si tu t'abonnes",
+        benefit_highlight="Jinwoo",
+        benefit_gif_query="Sung Jinwoo shadow monarch Solo Leveling gif",
+        downside_text="Mais plus tu tardes, moins ton rang de chasseur monte",
+        downside_highlight="chasseur",
+        downside_gif_query="Sung Jinwoo Solo Leveling aura anime gif",
+        percentage=92,
+        difficulty="abonne",
+        benefit_character="Sung Jin-Woo",
+        downside_character="Sung Jin-Woo",
+    ),
+    # 13 — PARTAGER (Denji — restau)
+    AnimeDilemma(
+        benefit_text="Tu as les pouvoirs de Denji",
+        benefit_highlight="Denji",
+        benefit_gif_query="Denji Chainsaw Man transformation anime gif",
+        downside_text="Mais la 1re personne quand tu cliques sur Partager t'invite au restau",
+        downside_highlight="Partager",
+        downside_gif_query="Denji eating Chainsaw Man anime gif",
+        percentage=90,
+        difficulty="partage",
+        benefit_character="Denji",
+        downside_character="Denji",
+    ),
+    # 14 — ABONNÉ (Eren Yeager)
+    AnimeDilemma(
+        benefit_text="Tu as le Titan Assaillant d'Eren si tu t'abonnes",
+        benefit_highlight="Eren",
+        benefit_gif_query="Eren Yeager Titan Attack on Titan gif",
+        downside_text="Mais plus tu attends, moins ton contrôle est total",
+        downside_highlight="contrôle",
+        downside_gif_query="Eren Yeager Season 4 Attack on Titan gif",
+        percentage=84,
+        difficulty="abonne",
+        benefit_character="Eren Yeager",
+        downside_character="Eren Yeager",
+    ),
+    # 15 — LIKE + ENREGISTRER (Vegeta)
+    AnimeDilemma(
+        benefit_text="Tu obtiens la puissance de Vegeta",
+        benefit_highlight="Vegeta",
+        benefit_gif_query="Vegeta Super Saiyan Blue Dragon Ball gif",
+        downside_text="Mais tu dois liker et enregistrer pour prouver ta fierté",
+        downside_highlight="enregistrer",
+        downside_gif_query="Vegeta smirk Dragon Ball anime gif",
+        percentage=91,
+        difficulty="enregistre",
+        benefit_character="Vegeta",
+        downside_character="Vegeta",
+    ),
+    # 16 — ABONNÉ (Asta)
+    AnimeDilemma(
+        benefit_text="Tu as l'anti-magie d'Asta si tu t'abonnes",
+        benefit_highlight="Asta",
+        benefit_gif_query="Asta Black Clover Demon Slayer sword gif",
+        downside_text="Mais plus tu tardes, moins tes ailes noires tiennent",
+        downside_highlight="tardes",
+        downside_gif_query="Asta shouting excited Black Clover gif",
+        percentage=85,
+        difficulty="abonne",
+        benefit_character="Asta",
+        downside_character="Asta",
+    ),
+    # 17 — PARTAGER (Natsu — guilde)
+    AnimeDilemma(
+        benefit_text="Tu as les flammes de Natsu",
+        benefit_highlight="Natsu",
+        benefit_gif_query="Natsu Dragneel fire dragon Fairy Tail gif",
+        downside_text="Mais la 1re personne quand tu cliques sur Partager rejoint ta guilde",
+        downside_highlight="Partager",
+        downside_gif_query="Natsu grinning thumbs up Fairy Tail gif",
+        percentage=93,
+        difficulty="partage",
+        benefit_character="Natsu Dragneel",
+        downside_character="Natsu Dragneel",
+    ),
+    # 18 — ABONNÉ (Shoto Todoroki)
+    AnimeDilemma(
+        benefit_text="Tu as la glace et le feu de Shoto si tu t'abonnes",
+        benefit_highlight="Shoto",
+        benefit_gif_query="Shoto Todoroki ice fire My Hero Academia gif",
+        downside_text="Mais seuls les premiers maîtrisent les deux côtés",
+        downside_highlight="premiers",
+        downside_gif_query="Shoto Todoroki My Hero Academia anime gif",
+        percentage=87,
+        difficulty="abonne",
+        benefit_character="Shoto Todoroki",
+        downside_character="Shoto Todoroki",
+    ),
+    # 19 — LIKE + ENREGISTRER (Edward Elric)
+    AnimeDilemma(
+        benefit_text="Tu obtiens l'alchimie d'Edward Elric",
+        benefit_highlight="Edward",
+        benefit_gif_query="Edward Elric alchemy Fullmetal Alchemist gif",
+        downside_text="Mais tu dois liker et enregistrer pour éviter la loi d'échange",
+        downside_highlight="enregistrer",
+        downside_gif_query="Edward Elric Fullmetal Alchemist anime gif",
+        percentage=89,
+        difficulty="enregistre",
+        benefit_character="Edward Elric",
+        downside_character="Edward Elric",
+    ),
+    # 20 — ABONNÉ (Escanor)
+    AnimeDilemma(
+        benefit_text="Tu as la force d'Escanor si tu t'abonnes",
+        benefit_highlight="Escanor",
+        benefit_gif_query="Escanor Seven Deadly Sins sunlight anime gif",
+        downside_text="Mais plus tu tardes, moins le soleil est haut",
+        downside_highlight="soleil",
+        downside_gif_query="Escanor smiling proud Seven Deadly Sins gif",
+        percentage=90,
+        difficulty="abonne",
+        benefit_character="Escanor",
+        downside_character="Escanor",
+    ),
+    # 21 — PARTAGER (Jotaro — duo)
+    AnimeDilemma(
+        benefit_text="Tu as Star Platinum de Jotaro",
+        benefit_highlight="Jotaro",
+        benefit_gif_query="Jotaro Kujo Star Platinum JoJo anime gif",
+        downside_text="Mais la 1re personne quand tu cliques sur Partager t'accompagne en duel",
+        downside_highlight="Partager",
+        downside_gif_query="Jotaro Kujo JoJo menacing anime gif",
+        percentage=88,
+        difficulty="partage",
+        benefit_character="Jotaro Kujo",
+        downside_character="Jotaro Kujo",
+    ),
+    # 22 — ABONNÉ (Frieren)
+    AnimeDilemma(
+        benefit_text="Tu as le mana immense de Frieren si tu t'abonnes",
+        benefit_highlight="Frieren",
+        benefit_gif_query="Frieren magic spell anime gif",
+        downside_text="Mais plus tu tardes, moins tu maîtrises ses sorts anciens",
+        downside_highlight="sorts",
+        downside_gif_query="Frieren smug happy anime gif",
+        percentage=86,
+        difficulty="abonne",
+        benefit_character="Frieren",
+        downside_character="Frieren",
+    ),
+    # 23 — LIKE + ENREGISTRER (Yoichi Isagi)
+    AnimeDilemma(
+        benefit_text="Tu obtiens la vision de jeu d'Isagi",
+        benefit_highlight="Isagi",
+        benefit_gif_query="Isagi Yoichi Blue Lock meta vision gif",
+        downside_text="Mais tu dois liker et enregistrer pour rester dans le projet",
+        downside_highlight="enregistrer",
+        downside_gif_query="Isagi Yoichi Blue Lock goal anime gif",
+        percentage=84,
+        difficulty="enregistre",
+        benefit_character="Yoichi Isagi",
+        downside_character="Yoichi Isagi",
+    ),
 )
 
 
-def pick_engagement_hook(*, state_path: Path | None = None) -> AnimeDilemma:
-    """Return the next rotating Share/Subscribe anime dilemma hook (persisted across runs)."""
-    path = state_path or _DILEMMA_HOOK_STATE_PATH
-    last_idx = -1
+def _load_hook_state(path: Path | None = None) -> tuple[int, list[str], list[str], list[str]]:
+    """Load `(last_idx, recent_chars, recent_animes, recent_texts)` for mid-video hooks."""
+    p = path or _DILEMMA_HOOK_STATE_PATH
     try:
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and isinstance(raw.get("last_idx"), int):
-                last_idx = raw["last_idx"]
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                last_idx = raw.get("last_idx", -1)
+                idx = last_idx if isinstance(last_idx, int) else -1
+                chars = [str(c) for c in raw.get("recent_hook_characters", []) if str(c).strip()][-18:]
+                animes = [str(a) for a in raw.get("recent_hook_animes", []) if str(a).strip()][-12:]
+                texts = [str(t) for t in raw.get("recent_hook_texts", []) if str(t).strip()][-24:]
+                return idx, chars, animes, texts
     except (OSError, ValueError):
-        last_idx = -1
-    next_idx = (last_idx + 1) % len(_ENGAGEMENT_HOOK_DILEMMAS)
+        pass
+    return -1, [], [], []
+
+
+def _save_hook_state(
+    path: Path,
+    *,
+    last_idx: int,
+    recent_chars: list[str],
+    recent_animes: list[str],
+    recent_texts: list[str],
+) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"last_idx": next_idx}), encoding="utf-8")
+        path.write_text(
+            json.dumps(
+                {
+                    "last_idx": last_idx,
+                    "recent_hook_characters": recent_chars[-18:],
+                    "recent_hook_animes": recent_animes[-12:],
+                    "recent_hook_texts": recent_texts[-24:],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
     except OSError:
-        logger.debug("Could not persist dilemma hook index at %s", path)
-    return _ENGAGEMENT_HOOK_DILEMMAS[next_idx]
+        logger.debug("Could not persist dilemma hook state at %s", path)
+
+
+def record_engagement_hook(hook: AnimeDilemma, *, state_path: Path | None = None) -> None:
+    """Persist the chosen hook's character, anime franchise, and premise so it never repeats soon."""
+    p = state_path or _DILEMMA_HOOK_STATE_PATH
+    last_idx, chars, animes, texts = _load_hook_state(p)
+    for c in (hook.benefit_character, hook.downside_character):
+        c_clean = _clean_character_name(c)
+        if c_clean:
+            chars = [x for x in chars if x.lower() != c_clean.lower()]
+            chars.append(c_clean)
+    for franchise in _infer_animes_from_dilemma(hook):
+        animes = [a for a in animes if a.lower() != franchise.lower()]
+        animes.append(franchise)
+    line = f"{hook.benefit_text} / {hook.downside_text}".strip()
+    if line:
+        texts = [t for t in texts if t != line]
+        texts.append(line)
+    _save_hook_state(p, last_idx=last_idx, recent_chars=chars, recent_animes=animes, recent_texts=texts)
+
+
+def pick_engagement_hook(
+    *,
+    state_path: Path | None = None,
+    avoid_characters: Sequence[str] = (),
+    avoid_animes: Sequence[str] = (),
+) -> AnimeDilemma:
+    """Return the next rotating Share/Subscribe/Like-Save hook, skipping recently used characters."""
+    path = state_path or _DILEMMA_HOOK_STATE_PATH
+    last_idx, recent_chars, recent_animes, recent_texts = _load_hook_state(path)
+    n = len(_ENGAGEMENT_HOOK_DILEMMAS)
+    next_idx = (last_idx + 1) % n
+    want_even = next_idx % 2 == 0
+    banned_chars = {c.lower() for c in recent_chars[-14:]} | {c.lower() for c in avoid_characters if c.strip()}
+    banned_animes = {a.lower() for a in recent_animes[-8:]} | {a.lower() for a in avoid_animes if a.strip()}
+
+    chosen_idx = next_idx
+    if banned_chars or banned_animes:
+        # Prefer a hook of the same alternation parity (`abonne` vs `enregistre`/`partage`) with fresh char & anime
+        for offset in range(0, n, 2):
+            cand_idx = (next_idx + offset) % n
+            if (cand_idx % 2 == 0) != want_even:
+                continue
+            cand = _ENGAGEMENT_HOOK_DILEMMAS[cand_idx]
+            c_char = _clean_character_name(cand.benefit_character).lower()
+            c_animes = {a.lower() for a in _infer_animes_from_dilemma(cand)}
+            if c_char not in banned_chars and not (c_animes & banned_animes):
+                chosen_idx = cand_idx
+                break
+        else:
+            for offset in range(0, n, 2):
+                cand_idx = (next_idx + offset) % n
+                cand = _ENGAGEMENT_HOOK_DILEMMAS[cand_idx]
+                if _clean_character_name(cand.benefit_character).lower() not in banned_chars:
+                    chosen_idx = cand_idx
+                    break
+
+    _save_hook_state(
+        path,
+        last_idx=chosen_idx,
+        recent_chars=recent_chars,
+        recent_animes=recent_animes,
+        recent_texts=recent_texts,
+    )
+    return _ENGAGEMENT_HOOK_DILEMMAS[chosen_idx]
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,44 +749,68 @@ def get_dilemma_voice_id() -> str:
 
 
 _ANIME_ALIASES_MAP: Final[dict[str, tuple[str, ...]]] = {
-    "One Piece": ("one piece",),
-    "Naruto": ("naruto", "shippuden"),
-    "Dragon Ball": ("dragon ball", "dbz", "dbs"),
-    "Jujutsu Kaisen": ("jujutsu kaisen", "jjk"),
-    "Demon Slayer": ("demon slayer", "kimetsu"),
-    "Attack on Titan": ("attack on titan", "shingeki", "aot", "snk"),
-    "Bleach": ("bleach",),
-    "Hunter x Hunter": ("hunter x hunter", "hxh"),
-    "Death Note": ("death note",),
-    "Solo Leveling": ("solo leveling",),
-    "Chainsaw Man": ("chainsaw man",),
-    "My Hero Academia": ("my hero academia", "mha", "boku no hero"),
-    "One Punch Man": ("one punch man", "opm"),
-    "Blue Lock": ("blue lock",),
-    "JoJo's Bizarre Adventure": ("jojo",),
-    "Fullmetal Alchemist": ("fullmetal alchemist", "fma", "fmab"),
-    "Fairy Tail": ("fairy tail",),
-    "Black Clover": ("black clover",),
-    "Tokyo Ghoul": ("tokyo ghoul",),
-    "Mob Psycho 100": ("mob psycho",),
-    "Vinland Saga": ("vinland saga",),
-    "Berserk": ("berserk",),
-    "Dandadan": ("dandadan",),
-    "Kaiju No. 8": ("kaiju no",),
-    "Frieren": ("frieren",),
-    "Spy x Family": ("spy x family",),
-    "Haikyuu": ("haikyuu",),
-    "Dr. Stone": ("dr. stone", "dr stone"),
-    "Baki": ("baki",),
-    "Seven Deadly Sins": ("seven deadly sins", "nanatsu"),
-    "Tokyo Revengers": ("tokyo revengers",),
-    "Fire Force": ("fire force",),
-    "Gintama": ("gintama",),
-    "Sword Art Online": ("sword art online", "sao"),
-    "Re:Zero": ("re:zero", "re zero"),
-    "Code Geass": ("code geass",),
-    "Yu-Gi-Oh!": ("yu-gi-oh", "yugioh"),
-    "Mashle": ("mashle",),
+    "One Piece": ("one piece", "luffy", "zoro", "sanji", "shanks", "trafalgar"),
+    "Naruto": ("naruto", "shippuden", "itachi", "madara", "kakashi", "sasuke", "minato", "obito", "jiraiya"),
+    "Dragon Ball": ("dragon ball", "dbz", "dbs", "goku", "vegeta", "broly", "gohan", "frieza", "freezer", "beerus"),
+    "Jujutsu Kaisen": ("jujutsu kaisen", "jjk", "gojo", "sukuna", "itadori", "megumi", "toji", "yuji"),
+    "Demon Slayer": ("demon slayer", "kimetsu", "tanjiro", "nezuko", "zenitsu", "inosuke", "rengoku", "muzan", "akaza", "tengen", "giyu"),
+    "Attack on Titan": ("attack on titan", "shingeki", "aot", "snk", "eren", "levi", "mikasa", "armin", "erwin"),
+    "Bleach": ("bleach", "ichigo", "aizen", "rukia", "byakuya", "ulquiorra", "kenpachi"),
+    "Hunter x Hunter": ("hunter x hunter", "hxh", "killua", "hisoka", "kurapika", "meruem", "chrollo"),
+    "Death Note": ("death note", "light yagami", "lawliet", "ryuk"),
+    "Solo Leveling": ("solo leveling", "jinwoo", "jin-woo"),
+    "Chainsaw Man": ("chainsaw man", "denji", "makima", "aki hayakawa"),
+    "My Hero Academia": ("my hero academia", "mha", "boku no hero", "deku", "midoriya", "bakugo", "todoroki", "shigaraki", "all might", "dabi"),
+    "One Punch Man": ("one punch man", "opm", "saitama", "genos", "garou", "tatsumaki"),
+    "Blue Lock": ("blue lock", "isagi", "nagi", "rin itoshi", "bachira", "barou"),
+    "JoJo's Bizarre Adventure": ("jojo", "jotaro", "dio brando", "giorno", "josuke", "joseph joestar"),
+    "Fullmetal Alchemist": ("fullmetal alchemist", "fma", "fmab", "edward elric", "roy mustang", "alphonse"),
+    "Fairy Tail": ("fairy tail", "natsu", "gray fullbuster", "erza", "zeref"),
+    "Black Clover": ("black clover", "asta", "yami sukehiro", "yuno"),
+    "Tokyo Ghoul": ("tokyo ghoul", "kaneki"),
+    "Mob Psycho 100": ("mob psycho", "shigeo", "reigen"),
+    "Vinland Saga": ("vinland saga", "thorfinn"),
+    "Berserk": ("berserk", "guts", "griffith"),
+    "Dandadan": ("dandadan", "okarun", "momo ayase"),
+    "Kaiju No. 8": ("kaiju no", "kafka hibino"),
+    "Frieren": ("frieren", "fern"),
+    "Spy x Family": ("spy x family", "loid forger", "yor forger"),
+    "Haikyuu": ("haikyuu", "hinata shoyo", "kageyama"),
+    "Dr. Stone": ("dr. stone", "dr stone", "senku"),
+    "Baki": ("baki", "yujiro"),
+    "Seven Deadly Sins": ("seven deadly sins", "nanatsu", "escanor", "meliodas"),
+    "Tokyo Revengers": ("tokyo revengers", "mikey", "manjiro sano", "draken"),
+    "Fire Force": ("fire force", "shinra kusakabe", "benimaru"),
+    "Gintama": ("gintama", "gintoki"),
+    "Sword Art Online": ("sword art online", "sao", "kirito", "asuna"),
+    "Re:Zero": ("re:zero", "re zero", "subaru natsuki"),
+    "Code Geass": ("code geass", "lelouch"),
+    "Yu-Gi-Oh!": ("yu-gi-oh", "yugioh", "yugi", "kaiba"),
+    "Mashle": ("mashle", "mash burnedead"),
+    "Soul Eater": ("soul eater",),
+    "Assassination Classroom": ("assassination classroom", "koro sensei", "korosensei"),
+    "Akame ga Kill": ("akame ga kill",),
+    "Parasyte": ("parasyte", "kiseijuu", "migi"),
+    "Fate/Stay Night": ("fate/", "fate stay", "gilgamesh"),
+    "Overlord": ("overlord", "ainz"),
+    "That Time I Got Reincarnated as a Slime": ("tensura", "rimuru"),
+    "The Eminence in Shadow": ("eminence in shadow", "cid kagenou"),
+    "Hell's Paradise": ("hell's paradise", "hells paradise", "jigokuraku", "gabimaru"),
+    "Sakamoto Days": ("sakamoto days", "taro sakamoto"),
+    "Kagurabachi": ("kagurabachi", "chihiro rokuhira"),
+    "Bungo Stray Dogs": ("bungo stray dogs", "dazai", "chuuya"),
+    "Classroom of the Elite": ("classroom of the elite", "ayanokoji"),
+    "Noragami": ("noragami", "yato"),
+    "Kuroko no Basket": ("kuroko", "aomine", "akashi"),
+    "Hajime no Ippo": ("hajime no ippo", "ippo makunouchi", "takamura"),
+    "Hellsing": ("hellsing", "alucard"),
+    "Cowboy Bebop": ("cowboy bebop", "spike spiegel"),
+    "Gurren Lagann": ("gurren lagann", "kamina"),
+    "Evangelion": ("evangelion", "shinji ikari"),
+    "Steins;Gate": ("steins;gate", "steins gate", "okabe"),
+    "Black Butler": ("black butler", "kuroshitsuji", "sebastian michaelis"),
+    "Magi": ("magi", "sinbad"),
+    "Inazuma Eleven": ("inazuma eleven", "endou mamoru", "mark evans"),
 }
 
 
@@ -475,7 +824,7 @@ def _infer_animes_from_dilemma(d: AnimeDilemma) -> list[str]:
     hay = f"{d.benefit_character} {d.downside_character} {d.benefit_gif_query} {d.downside_gif_query}".lower()
     found: list[str] = []
     for franchise, aliases in _ANIME_ALIASES_MAP.items():
-        if any(a in hay for a in aliases):
+        if any(re.search(rf"\b{re.escape(a)}\b", hay) for a in aliases):
             found.append(franchise)
     return found
 
@@ -489,20 +838,20 @@ def load_dilemma_history(path: Path | None = None) -> tuple[list[str], list[str]
             if isinstance(raw, dict):
                 chars = [str(c) for c in raw.get("recent_characters", []) if str(c).strip()]
                 texts = [str(t) for t in raw.get("recent_texts", []) if str(t).strip()]
-                return chars[-30:], texts[-36:]
+                return chars[-60:], texts[-90:]
     except (OSError, ValueError):
         pass
     return [], []
 
 
 def load_recent_animes(path: Path | None = None) -> list[str]:
-    """Return recently used anime franchises (last 14) so each video explores new series."""
+    """Return recently used anime franchises (last 24) so each video explores new series."""
     p = path or _DILEMMA_HISTORY_PATH
     try:
         if p.is_file():
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                return [str(a) for a in raw.get("recent_animes", []) if str(a).strip()][-14:]
+                return [str(a) for a in raw.get("recent_animes", []) if str(a).strip()][-24:]
     except (OSError, ValueError):
         pass
     return []
@@ -518,19 +867,19 @@ def record_dilemma_history(items: Sequence[AnimeDilemma], path: Path | None = No
             continue
         for c in (d.benefit_character, d.downside_character):
             c_clean = _clean_character_name(c)
-            if c_clean and c_clean.lower() not in {x.lower() for x in chars}:
+            if c_clean:
+                chars = [x for x in chars if x.lower() != c_clean.lower()]
                 chars.append(c_clean)
         for franchise in _infer_animes_from_dilemma(d):
-            if franchise.lower() in {a.lower() for a in animes}:
-                animes = [a for a in animes if a.lower() != franchise.lower()]
+            animes = [a for a in animes if a.lower() != franchise.lower()]
             animes.append(franchise)
         line = f"{d.benefit_text} / {d.downside_text}".strip()
         if line and line not in texts:
             texts.append(line)
-    # Rolling windows keep content fresh across consecutive videos while allowing later rotation
-    chars = chars[-30:]
-    texts = texts[-36:]
-    animes = animes[-14:]
+    # Rolling windows keep content fresh across many consecutive videos while allowing later rotation
+    chars = chars[-60:]
+    texts = texts[-90:]
+    animes = animes[-24:]
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(
@@ -593,11 +942,14 @@ async def generate_engagement_hook(
     existing_dilemmas: Sequence[AnimeDilemma],
     *,
     fallback: AnimeDilemma,
+    state_path: Path | None = None,
 ) -> AnimeDilemma:
-    """Generate a fresh, context-aware Share/Subscribe/Like-Save hook matching `fallback.difficulty`."""
+    """Generate a fresh, context-aware Share/Subscribe/Like-Save hook rotating away from recent hooks."""
     if generator is None:
+        record_engagement_hook(fallback, state_path=state_path)
         return fallback
     kind = fallback.difficulty
+    _, recent_hook_chars, recent_hook_animes, recent_hook_texts = _load_hook_state(state_path)
     used_chars = sorted(
         {
             _clean_character_name(c)
@@ -606,7 +958,23 @@ async def generate_engagement_hook(
             if c.strip()
         }
     )
-    used_ban = ", ".join(used_chars) or "aucun"
+    banned_chars_low = {c.lower() for c in used_chars} | {c.lower() for c in recent_hook_chars[-14:]}
+    banned_animes_low = {a.lower() for a in recent_hook_animes[-8:]}
+    recent_texts_low = {t.lower() for t in recent_hook_texts[-24:]}
+
+    fresh_hook_pool = [
+        (char, anime)
+        for char, anime in _HOOK_CHARACTER_POOL
+        if char.lower() not in banned_chars_low and anime.lower() not in banned_animes_low
+    ]
+    if len(fresh_hook_pool) < 6:
+        fresh_hook_pool = [(c, a) for c, a in _HOOK_CHARACTER_POOL if c.lower() not in {x.lower() for x in used_chars}]
+    suggestions = random.sample(fresh_hook_pool, k=min(8, len(fresh_hook_pool)))
+    suggestions_str = ", ".join(f"{c} ({a})" for c, a in suggestions)
+    banned_chars_str = ", ".join([*used_chars, *recent_hook_chars[-14:]]) or "aucun"
+    banned_animes_str = ", ".join(recent_hook_animes[-8:]) or "aucun"
+    banned_ideas_str = "\n".join(f"- {t}" for t in recent_hook_texts[-10:]) or "- aucune"
+
     req_words: tuple[str, ...]
     if kind == "abonne":
         rule = (
@@ -635,15 +1003,16 @@ async def generate_engagement_hook(
         )
         req_words = ("liker", "enregistrer")
 
-    prompt = (
+    base_prompt = (
         "Crée EXACTEMENT 1 dilemme hook viral TikTok (en français naturel, ultra accrocheur et TRÈS COURT) "
         "qui s'intègre au milieu d'une vidéo de dilemmes anime sans casser le rythme.\n"
         f"{rule}\n"
         "LONGUEUR STRICTE (texte affiché sur 1 SEULE LIGNE) : `benefit_text` <= 9 mots (max 48 car.), "
         "`downside_text` <= 13 mots (max 70 car.), sans point final.\n"
-        f"INTERDIT de réutiliser les personnages déjà présents dans cette vidéo : {used_ban}.\n"
-        "Utilise un personnage ULTRA connu (Naruto, Luffy, Zoro, Gojo, Sukuna, Goku, Vegeta, Levi, Tanjiro, "
-        "Killua, Ichigo, Saitama, Itachi, Eren, Jinwoo, etc.).\n"
+        f"PERSONNAGES STRICTEMENT INTERDITS (déjà dans la vidéo ou dans les derniers hooks) : {banned_chars_str}.\n"
+        f"ANIMES STRICTEMENT INTERDITS POUR CE HOOK (change de licence populaire !) : {banned_animes_str}.\n"
+        f"HOOKS DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS) :\n{banned_ideas_str}\n"
+        f"CHOISIS OBLIGATOIREMENT UN PERSONNAGE PARMI CES SUGGESTIONS POPULAIRES : {suggestions_str}.\n"
         "`benefit_character` et `downside_character` : NOM PUR sans parenthèses (mets souvent le même perso ou un duo cohérent).\n"
         "`benefit_gif_query` et `downside_gif_query` : requêtes anglaises différentes (ex : action épique en haut, réaction cool/drôle en bas).\n"
         "Réponds UNIQUEMENT en JSON valide (1 objet) :\n"
@@ -652,61 +1021,73 @@ async def generate_engagement_hook(
         '"downside_highlight": "...", "downside_gif_query": "...", "percentage": 88}'
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
-    try:
-        data = await generator._post_json(
-            url,
-            {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.95, "responseMimeType": "application/json"},
-            },
-            timeout=20.0,
+    for attempt in range(2):
+        prompt = base_prompt if attempt == 0 else (
+            f"{base_prompt}\n"
+            f"ATTENTION : ta tentative précédente réutilisait un personnage ou anime interdit. "
+            f"Choisis IMPÉRATIVEMENT {suggestions[0][0]} ({suggestions[0][1]}) !"
         )
-        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
-        entry = json.loads(raw)
-        if not isinstance(entry, dict):
-            return fallback
-        b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". ")
-        d_txt = str(entry.get("downside_text") or "").strip().rstrip(". ")
-        if not b_txt or not d_txt or len(b_txt) > 54 or len(d_txt) > 78:
-            return fallback
-        if not d_txt.lower().startswith("mais"):
-            d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
-        joined_low = f"{b_txt} {d_txt}".lower()
-        if not any(w in joined_low for w in req_words):
-            return fallback
-        if kind == "abonne" and "plus il y a d'abonnés" in joined_low:
-            return fallback
-        # Reject vague bare "le rang" without specifying which rank (e.g. "rang de Pilier")
-        if re.search(r"\ble rang\s*$", d_txt.lower().strip(".!? ")):
-            return fallback
-        b_char = _clean_character_name(str(entry.get("benefit_character") or ""))
-        d_char = _clean_character_name(str(entry.get("downside_character") or b_char))
-        if not b_char:
-            return fallback
-        used_low = {c.lower() for c in used_chars}
-        if b_char.lower() in used_low:
-            return fallback
-        b_hl = str(entry.get("benefit_highlight") or b_char.split()[0]).strip()
-        d_hl = str(entry.get("downside_highlight") or ("Partager" if kind == "partage" else "enregistrer")).strip()
-        pct = max(60, min(96, int(entry.get("percentage", fallback.percentage))))
-        b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
-        d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
-        return AnimeDilemma(
-            benefit_text=b_txt,
-            benefit_highlight=b_hl,
-            benefit_gif_query=b_gq,
-            downside_text=d_txt,
-            downside_highlight=d_hl,
-            downside_gif_query=d_gq,
-            percentage=pct,
-            difficulty=kind,
-            benefit_character=b_char,
-            downside_character=d_char,
-        )
-    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        logger.warning("Smart engagement hook fallback used (%s): %s", kind, exc)
-        return fallback
+        try:
+            data = await generator._post_json(
+                url,
+                {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
+                },
+                timeout=20.0,
+            )
+            raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+            entry = json.loads(raw)
+            if not isinstance(entry, dict):
+                continue
+            b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". ")
+            d_txt = str(entry.get("downside_text") or "").strip().rstrip(". ")
+            if not b_txt or not d_txt or len(b_txt) > 54 or len(d_txt) > 78:
+                continue
+            if not d_txt.lower().startswith("mais"):
+                d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
+            joined_low = f"{b_txt} {d_txt}".lower()
+            if not any(w in joined_low for w in req_words):
+                continue
+            if kind == "abonne" and "plus il y a d'abonnés" in joined_low:
+                continue
+            # Reject vague bare "le rang" without specifying which rank (e.g. "rang de Pilier")
+            if re.search(r"\ble rang\s*$", d_txt.lower().strip(".!? ")):
+                continue
+            b_char = _clean_character_name(str(entry.get("benefit_character") or ""))
+            d_char = _clean_character_name(str(entry.get("downside_character") or b_char))
+            if not b_char or b_char.lower() in banned_chars_low:
+                continue
+            b_hl = str(entry.get("benefit_highlight") or b_char.split()[0]).strip()
+            d_hl = str(entry.get("downside_highlight") or ("Partager" if kind == "partage" else "enregistrer")).strip()
+            pct = max(60, min(96, int(entry.get("percentage", fallback.percentage))))
+            b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
+            d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
+            candidate = AnimeDilemma(
+                benefit_text=b_txt,
+                benefit_highlight=b_hl,
+                benefit_gif_query=b_gq,
+                downside_text=d_txt,
+                downside_highlight=d_hl,
+                downside_gif_query=d_gq,
+                percentage=pct,
+                difficulty=kind,
+                benefit_character=b_char,
+                downside_character=d_char,
+            )
+            cand_animes = {a.lower() for a in _infer_animes_from_dilemma(candidate)}
+            if cand_animes & banned_animes_low:
+                continue
+            if f"{b_txt} / {d_txt}".lower() in recent_texts_low:
+                continue
+            record_engagement_hook(candidate, state_path=state_path)
+            return candidate
+        except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("Smart engagement hook attempt %d failed (%s): %s", attempt + 1, kind, exc)
+            break
+    record_engagement_hook(fallback, state_path=state_path)
+    return fallback
 
 
 def _build_dilemma_prompt(
@@ -717,9 +1098,9 @@ def _build_dilemma_prompt(
     spotlight_animes: Sequence[str],
     recent_animes: Sequence[str] = (),
 ) -> str:
-    ban_chars = ", ".join(recent_characters[-24:]) or "aucun"
-    ban_animes = ", ".join(recent_animes[-14:]) or "aucun"
-    ban_ideas = "\n".join(f"- {t}" for t in recent_texts[-18:]) or "- aucune"
+    ban_chars = ", ".join(recent_characters[-40:]) or "aucun"
+    ban_animes = ", ".join(recent_animes[-24:]) or "aucun"
+    ban_ideas = "\n".join(f"- {t}" for t in recent_texts[-36:]) or "- aucune"
     spotlights = ", ".join(spotlight_animes)
     return (
         f"Crée exactement {count} dilemmes anime 100% NOUVEAUX et viraux pour TikTok "
@@ -775,7 +1156,9 @@ async def generate_dilemmas(
     async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         if not include_engagement_hook or not items:
             return items
-        fallback_hook = pick_engagement_hook()
+        item_chars = [c for d in items for c in (d.benefit_character, d.downside_character) if c.strip()]
+        item_animes = [a for d in items for a in _infer_animes_from_dilemma(d)]
+        fallback_hook = pick_engagement_hook(avoid_characters=item_chars, avoid_animes=item_animes)
         hook = await generate_engagement_hook(generator, items, fallback=fallback_hook)
         mid = len(items) // 2
         return [*items[:mid], hook, *items[mid:]]
@@ -787,8 +1170,8 @@ async def generate_dilemmas(
     recent_animes = load_recent_animes()
     banned_low = {a.lower() for a in recent_animes}
     fresh_pool = [u for u in _ANIME_UNIVERSE_POOL if u.lower() not in banned_low]
-    pick_source = fresh_pool if len(fresh_pool) >= 8 else list(_ANIME_UNIVERSE_POOL)
-    spotlights = random.sample(pick_source, k=min(8, len(pick_source)))
+    pick_source = fresh_pool if len(fresh_pool) >= 10 else list(_ANIME_UNIVERSE_POOL)
+    spotlights = random.sample(pick_source, k=min(10, len(pick_source)))
     prompt = _build_dilemma_prompt(
         count,
         recent_characters=recent_chars,

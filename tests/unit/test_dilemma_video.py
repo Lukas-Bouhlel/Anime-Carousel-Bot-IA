@@ -71,9 +71,11 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
         assert "all might" not in joined
 
         # Rotation never repeats the previous hook back-to-back
-        seen = [pick_engagement_hook(state_path=state_p) for _ in range(len(_ENGAGEMENT_HOOK_DILEMMAS))]
+        next_hook = pick_engagement_hook(state_path=state_p)
+        assert (next_hook.benefit_text, next_hook.downside_text) != (items[3].benefit_text, items[3].downside_text)
+        rot_p = tmp_path / "rot_hooks.json"
+        seen = [pick_engagement_hook(state_path=rot_p) for _ in range(len(_ENGAGEMENT_HOOK_DILEMMAS))]
         assert len({(h.benefit_text, h.downside_text) for h in seen}) == len(_ENGAGEMENT_HOOK_DILEMMAS)
-        assert (seen[0].benefit_text, seen[0].downside_text) != (items[3].benefit_text, items[3].downside_text)
 
 
 def test_render_dilemma_layers_and_callbacks(tmp_path: Path) -> None:
@@ -470,12 +472,14 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     assert is_landscape_16_9(360, 640, strict=False) is False
 
     # Every subscribe hook motivates positively and alternates strictly every 2 videos with like/save/share!
-    assert len(_ENGAGEMENT_HOOK_DILEMMAS) == 12
+    assert len(_ENGAGEMENT_HOOK_DILEMMAS) == 24
+    assert len({_h.benefit_character.lower() for _h in _ENGAGEMENT_HOOK_DILEMMAS}) == 24
     for i, h in enumerate(_ENGAGEMENT_HOOK_DILEMMAS):
         if i % 2 == 0:
             assert h.difficulty == "abonne"
             assert "si tu t'abonnes" in h.benefit_text.lower()
             assert "plus il y a d'abonnés" not in h.downside_text.lower()
+            assert "one for all" not in h.benefit_text.lower()
         else:
             assert h.difficulty in {"enregistre", "partage"}
     assert any(h.difficulty == "enregistre" and "liker" in h.downside_text.lower() for h in _ENGAGEMENT_HOOK_DILEMMAS)
@@ -498,3 +502,106 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     assert _rank_gif_candidate(serious_pair, funny_mode=False, serious_only=True) > _rank_gif_candidate(
         hd_funny, funny_mode=False, serious_only=True
     )
+
+
+async def test_engagement_hook_blocks_repeated_gojo_and_rotates_popular_animes(tmp_path: Path) -> None:
+    import json
+    from unittest.mock import AsyncMock
+
+    from bot.services.dilemma_video import (
+        _ANIME_UNIVERSE_POOL,
+        _ENGAGEMENT_HOOK_DILEMMAS,
+        _HOOK_CHARACTER_POOL,
+        _load_hook_state,
+        generate_engagement_hook,
+        pick_engagement_hook,
+    )
+
+    assert len(_ANIME_UNIVERSE_POOL) >= 60
+    assert len(_HOOK_CHARACTER_POOL) >= 45
+
+    state_p = tmp_path / "hooks.json"
+    # Simulate Gojo / Jujutsu Kaisen having just been used in the previous hook!
+    state_p.write_text(
+        json.dumps(
+            {
+                "last_idx": 6,
+                "recent_hook_characters": ["Satoru Gojo"],
+                "recent_hook_animes": ["Jujutsu Kaisen"],
+                "recent_hook_texts": ["Tu as l'Infini de Gojo / Mais tu épouses la 1re personne"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Fallback index 7 would normally be Gojo (partage); must skip Gojo/JJK and pick a fresh partage/enregistre hook!
+    fb = pick_engagement_hook(state_path=state_p)
+    assert "gojo" not in fb.benefit_character.lower()
+    assert "sukuna" not in fb.benefit_character.lower()
+    assert fb.difficulty in {"partage", "enregistre"}
+
+    # Even if Gemini stubbornly tries Gojo on attempt 1, it is rejected & retried with a fresh anime!
+    fake_gen = AsyncMock()
+    fake_gen._text_model = "gemini-test"
+    fake_gen._post_json.side_effect = [
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "benefit_text": "Tu as l'Infini de Gojo",
+                                        "benefit_character": "Satoru Gojo",
+                                        "benefit_highlight": "Gojo",
+                                        "benefit_gif_query": "Satoru Gojo Jujutsu Kaisen gif",
+                                        "downside_text": "Mais la 1re personne quand tu cliques sur Partager t'épouse",
+                                        "downside_character": "Satoru Gojo",
+                                        "downside_highlight": "Partager",
+                                        "downside_gif_query": "Gojo shocked gif",
+                                        "percentage": 78,
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "benefit_text": "Tu as les flammes d'Escanor",
+                                        "benefit_character": "Escanor",
+                                        "benefit_highlight": "Escanor",
+                                        "benefit_gif_query": "Escanor Seven Deadly Sins sunlight gif",
+                                        "downside_text": "Mais tu dois liker et enregistrer cette vidéo pour les garder",
+                                        "downside_character": "Escanor",
+                                        "downside_highlight": "enregistrer",
+                                        "downside_gif_query": "Escanor proud anime gif",
+                                        "percentage": 91,
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+    ]
+    chosen = await generate_engagement_hook(
+        fake_gen,
+        [],
+        fallback=_ENGAGEMENT_HOOK_DILEMMAS[5],  # enregistre
+        state_path=state_p,
+    )
+    assert chosen.benefit_character == "Escanor"
+    assert fake_gen._post_json.await_count == 2
+    _, r_chars, r_animes, _ = _load_hook_state(state_p)
+    assert "Escanor" in r_chars
+    assert "Seven Deadly Sins" in r_animes
