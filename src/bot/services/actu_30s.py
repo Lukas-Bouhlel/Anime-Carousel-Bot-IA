@@ -326,7 +326,7 @@ def _parse_entry_to_candidate(entry: dict[str, Any]) -> Actu30Candidate | None:
         is_official=is_official,
         studio=studio,
         has_trailer=bool(trailer_id),
-        description=_clean_short(entry.get("description"), max_len=420),
+        description=_clean_short(entry.get("description"), max_len=1100),
         source_url=str(entry.get("siteUrl")).strip() if entry.get("siteUrl") else None,
         cover_url=cover_url,
         banner_url=banner_url,
@@ -657,8 +657,10 @@ async def write_actu30_script(
     )
     fallback = (
         f"{lead_fallback}"
-        "On va pouvoir retrouver cet univers et voir ce que la suite nous réserve. "
-        "Franchement, vu l'ambiance et les premières images, ça donne vraiment envie de regarder dès le jour de la sortie. "
+        "On va enfin pouvoir retrouver cet univers avec des enjeux encore plus forts et des personnages marquants. "
+        "Entre le contexte de l'histoire, les nouvelles pistes annoncées et ce que les fans espèrent découvrir à l'écran, "
+        "ce projet a clairement de quoi faire parler longtemps. "
+        "Perso, vu l'ambiance et les premières informations déjà partagées, je suis vraiment impatiente de voir le résultat dès la sortie. "
         f"{outro_line}"
     )
     if generator is None:
@@ -680,13 +682,13 @@ async def write_actu30_script(
         "ACCORD FÉMININ OBLIGATOIRE : la voix off est UNE FEMME ! Accorde TOUS les adjectifs et participes "
         "au féminin quand elle parle d'elle-même (ex : « je suis impatiente », « ravie », « convaincue », "
         "« prête », « scotchée », « bluffée », JAMAIS « impatient », « ravi », « prêt », « convaincu »).\n"
-        "Écris un script VOIX OFF d'environ 28 SECONDES "
-        "(OBLIGATOIREMENT entre 60 et 72 mots, avec des phrases courtes et naturelles comme à l'oral).\n"
+        "Écris un script VOIX OFF d'environ 35 À 42 SECONDES (30 SECONDES MINIMUM ABSOLU — "
+        "OBLIGATOIREMENT entre 85 et 105 mots, avec des phrases fluides, riches et naturelles comme à l'oral).\n"
         f"Annonce (nom oral à utiliser) : {spoken_title}\n"
         f"Titre complet (ne lis PAS les sous-titres/mots anglais ou japonais de fin inutiles) : {item.title}\n"
         f"{part_note}"
-        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre'}) : {spoken_date}\n"
-        f"Contexte réel (interdit d'inventer) : {item.description[:500]}\n\n"
+        f"Date ({'OFFICIELLE' if item.is_official else 'ANNONCÉE / fenêtre / encore non fixée'}) : {spoken_date}\n"
+        f"Contexte réel (interdit d'inventer) : {item.description[:1100]}\n\n"
         f"{avoid_block}"
         "STYLE D'OUVERTURE ATTENDU (choisis-en UNE différente de la liste ci-dessus, courte et punchy en 100 % français) :\n"
         "- « Enfin ! On l'attendait tellement… »\n"
@@ -711,7 +713,9 @@ async def write_actu30_script(
         "IMPORTANT : N'UTILISE AUCUNE BALISE entre crochets (jamais `[excited]`, `[pause]`, `[warm]`, etc.).\n\n"
         "STRUCTURE SIMPLE ET NATURELLE :\n"
         "1. Début : dis simplement l'info avec la date et une tournure orale différente à chaque vidéo.\n"
-        "2. Milieu : raconte 2 ou 3 choses concrètes de l'histoire (personnages, conflit, ambiance) + un avis humain court (« perso, j'ai vraiment hâte de voir… »). "
+        "2. Milieu (plus riche et détaillé !) : explique vraiment ce qu'est ce film ou cette nouvelle série pour les spectateurs "
+        "(intrigue, personnages principaux, arc concerné, enjeu émotionnel ou ce qui change par rapport à l'œuvre de base, "
+        "et où on en est concrètement si la date n'est pas encore fixée) + un avis humain court (« perso, je suis vraiment impatiente de voir… »). "
         "INTERDIT de citer le nom du studio ou le format TV/ONA (déjà affichés en haut).\n"
         f"3. Fin : Termine OBLIGATOIREMENT par cette phrase EXACTE mot pour mot : « {outro_line} »\n"
         "RÈGLES : texte brut parlé uniquement. Aucun emoji, aucun hashtag, aucun Markdown (*, _, #), aucune balise [...], aucun minutage. "
@@ -721,14 +725,16 @@ async def write_actu30_script(
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     best_cleaned = ""
     best_spoken_count = 0
-    for attempt in range(2):
+    for attempt in range(3):
         ask = (
             prompt
             if attempt == 0
             else (
                 f"{prompt}\n\nATTENTION : ton brouillon précédent était trop court "
-                f"({best_spoken_count} mots). Ajoute un détail concret sur l'histoire pour atteindre "
-                "STRICTEMENT 60 à 72 mots naturels et simples (sans clichés IA, sans studio, sans mot anglais)."
+                f"({best_spoken_count} mots — ça fait moins de 30 secondes !). "
+                "Développe davantage les vrais détails clés sur le film/l'anime (histoire, personnages, enjeux, "
+                "ce que les fans peuvent attendre) pour atteindre STRICTEMENT 85 à 105 mots naturels et simples "
+                "(sans clichés IA, sans studio, sans mot anglais)."
             )
         )
         try:
@@ -743,7 +749,7 @@ async def write_actu30_script(
             if spoken_n > best_spoken_count:
                 best_cleaned = cleaned
                 best_spoken_count = spoken_n
-            if spoken_n >= 52:
+            if spoken_n >= 76:
                 break
         except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError) as exc:
             logger.warning("Actu 30s script fallback for %s: %s", item.title, exc)
@@ -1335,7 +1341,7 @@ async def build_actu_30s_video(
     trailer_dur: float | None = probe_clip_duration(full_trailer) if full_trailer is not None else None
     # Filter out black screens, white flashes, and flat text cards into a clean unique reel
     if full_trailer is not None and trailer_dur is not None and trailer_dur >= 34.0:
-        full_trailer = await ensure_clean_trailer_reel(full_trailer, target_duration_s=28.0)
+        full_trailer = await ensure_clean_trailer_reel(full_trailer, target_duration_s=44.0)
         trailer_dur = probe_clip_duration(full_trailer)
     speech = await elevenlabs.synthesize_with_timestamps(script_text)
 

@@ -402,9 +402,10 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro(tmp_path
     full_draft = (
         "Maomao n'en a pas fini avec les secrets du palais : la suite de la saison 3 des Carnets "
         "de l'Apothicaire vient d'être confirmée pour le 2 avril 2027. On va pouvoir se replonger "
-        "dans les intrigues politiques, les complots et les enquêtes redoutables au cœur de la cour "
-        "impériale, avec une tension qui monte encore d'un cran. Si vous avez aimé les premières saisons, "
-        "ce retour s'annonce tout simplement immanquable."
+        "dans les intrigues politiques, les complots silencieux et les enquêtes redoutables au cœur "
+        "de la cour impériale, avec une tension qui monte encore d'un cran entre les différents clans. "
+        "Jinshi et Maomao vont devoir démêler des affaires encore plus complexes où chaque détail compte "
+        "vraiment. Perso, je suis super impatiente de retrouver leur duo et cette ambiance unique à l'écran."
     )
     fake_gen = AsyncMock()
     fake_gen._text_model = "gemini-test"
