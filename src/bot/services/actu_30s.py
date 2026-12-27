@@ -1072,11 +1072,12 @@ def build_4beat_segments(
             if (trailer_duration_s is not None and trailer_duration_s > 0.0)
             else None
         )
-        # Never loop a short teaser over itself: play the trailer as long as possible,
-        # then show AT MOST ONE single visual before the outro (more trailer, fewer stills).
-        if usable_trailer_d is not None and usable_trailer_d + 0.25 < body_d:
-            tr_d = max(3.0, min(body_d - 1.0, usable_trailer_d))
-            rem_d = max(1.0, body_d - tr_d)
+        # Cap the single pre-outro still strictly at 3.0s max; dedicate all remaining body time to trailer footage.
+        if usable_trailer_d is not None and usable_trailer_d + 0.25 < body_d and body_d >= 4.0:
+            max_fill = min(3.0, max(0.0, body_d - 3.0))
+            rem_d = min(max_fill, max(0.8, body_d - usable_trailer_d))
+            tr_d = max(3.0, body_d - rem_d)
+            need_loop = tr_d > usable_trailer_d + 0.05
             single_fill = image_paths[1] if len(image_paths) > 1 else why_visual
             segs: list[BeatSegment] = [
                 BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
@@ -1087,7 +1088,7 @@ def build_4beat_segments(
                     asset_path=full_trailer_path,
                     overlay_path=ov2,
                     zoom_in=False,
-                    loop_clip=False,
+                    loop_clip=need_loop,
                 ),
                 BeatSegment(
                     beat=3,
@@ -1120,7 +1121,7 @@ def build_4beat_segments(
                     zoom_in=False,
                     second_overlay_path=ov3,
                     second_overlay_at_s=b2,
-                    loop_clip=(usable_trailer_d is None),
+                    loop_clip=(usable_trailer_d is None or body_d > usable_trailer_d + 0.05),
                 ),
                 BeatSegment(beat=4, start_s=b1 + body_d, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True),
             ],

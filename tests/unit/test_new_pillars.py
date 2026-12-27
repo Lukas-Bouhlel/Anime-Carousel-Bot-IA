@@ -619,7 +619,8 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         == "9rProUQlD-I"
     )
 
-    # Short 15s trailer must NOT loop when body window is 21s; fills remainder with distinct HD visuals
+    # Short 15s trailer on 28s video (body=21s): pre-outro still is strictly <= 3.0s
+    # and the trailer fills all remaining body time (looping seamlessly only when needed).
     cover = tmp_path / "cover.png"
     vis1 = tmp_path / "banner.png"
     vis2 = tmp_path / "char.png"
@@ -636,13 +637,49 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
         closing_s=4.0,
     )
     tr_seg = next(s for s in segs if s.asset_path == trailer)
-    assert tr_seg.loop_clip is False
-    assert tr_seg.duration_s <= 14.4
-    fill_assets = [s.asset_path for s in segs if s.beat == 3]
-    # Strictly at most 1 static image before the outro so viewers get more trailer time!
-    assert len(fill_assets) == 1
+    fill_segs = [s for s in segs if s.beat == 3]
+    assert len(fill_segs) == 1
+    assert fill_segs[0].duration_s == 3.0
+    assert tr_seg.duration_s == 18.0
+    assert tr_seg.loop_clip is True
+    assert abs(sum(s.duration_s for s in segs) - 28.0) < 1e-6
     cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
-    assert "-stream_loop" not in cmd
+    assert "-stream_loop" in cmd
+
+    # Real Naruto x Ninku case (33.3s video, 15.0s clean reel): still stays capped at 3.0s, NOT 11.9s!
+    naruto_segs, _ = build_4beat_segments(
+        total_duration_s=33.3,
+        image_paths=[cover, vis1],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+        trailer_duration_s=15.0,
+        opening_s=3.0,
+        closing_s=4.0,
+    )
+    n_tr = next(s for s in naruto_segs if s.asset_path == trailer)
+    n_fill = [s for s in naruto_segs if s.beat == 3]
+    assert len(n_fill) == 1 and n_fill[0].duration_s == 3.0
+    assert abs(n_tr.duration_s - 23.3) < 1e-6 and n_tr.loop_clip is True
+    assert abs(sum(s.duration_s for s in naruto_segs) - 33.3) < 1e-6
+
+    # When gap is <= 3.0s (20s trailer on 21s body), NO looping occurs and still fills exact 1.6s remainder.
+    segs_noloop, _ = build_4beat_segments(
+        total_duration_s=28.0,
+        image_paths=[cover, vis1],
+        overlay_paths=ovs,
+        full_trailer_path=trailer,
+        trailer_duration_s=20.0,
+        opening_s=3.0,
+        closing_s=4.0,
+    )
+    nl_tr = next(s for s in segs_noloop if s.asset_path == trailer)
+    nl_fill = [s for s in segs_noloop if s.beat == 3]
+    assert len(nl_fill) == 1 and abs(nl_fill[0].duration_s - 1.6) < 1e-6
+    assert abs(nl_tr.duration_s - 19.4) < 1e-6 and nl_tr.loop_clip is False
+    cmd_noloop = _build_actu30_ffmpeg_cmd(
+        "ffmpeg", segs_noloop, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0
+    )
+    assert "-stream_loop" not in cmd_noloop
 
 
 def test_cleanup_old_videos_respects_retention_and_keeps_recent(tmp_path: Path) -> None:
