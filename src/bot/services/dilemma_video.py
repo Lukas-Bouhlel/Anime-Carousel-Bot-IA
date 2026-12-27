@@ -11,6 +11,7 @@ Split-screen 1080×1920 layout matching the classic viral TikTok format:
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -33,7 +34,7 @@ from typing import Any, Final
 
 import httpx
 from ddgs import DDGS
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 from bot.services.ai_generator import AIGenerationError, GEMINI_API_BASE, GeminiCarouselGenerator
 from bot.services.cleanup import cleanup_old_videos
@@ -548,6 +549,166 @@ def record_dilemma_history(items: Sequence[AnimeDilemma], path: Path | None = No
         logger.debug("Could not persist dilemma history at %s", p)
 
 
+_INFINITIVE_OPENER_MAP: Final[tuple[tuple[str, str], ...]] = (
+    ("obtenir", "Tu obtiens"),
+    ("avoir", "Tu as"),
+    ("posséder", "Tu possèdes"),
+    ("posseder", "Tu possèdes"),
+    ("maîtriser", "Tu maîtrises"),
+    ("maitriser", "Tu maîtrises"),
+    ("devenir", "Tu deviens"),
+    ("gagner", "Tu gagnes"),
+    ("invoquer", "Tu invoques"),
+    ("pouvoir", "Tu peux"),
+    ("copier", "Tu copies"),
+    ("utiliser", "Tu utilises"),
+    ("contrôler", "Tu contrôles"),
+    ("controler", "Tu contrôles"),
+    ("manier", "Tu manies"),
+    ("recevoir", "Tu reçois"),
+    ("débloquer", "Tu débloques"),
+    ("debloquer", "Tu débloques"),
+)
+
+
+def normalize_benefit_opener(text: str) -> str:
+    """Turn stiff infinitive openers (`Obtenir...`, `Avoir...`) into natural `Tu as...` / `Tu obtiens...`."""
+    cleaned = " ".join(text.strip().split())
+    if not cleaned:
+        return cleaned
+    # Already natural spoken French 2nd-person phrasing
+    if re.match(r"^(?:tu\s+|et\s+si\s+tu\s+|si\s+tu\s+)", cleaned, flags=re.IGNORECASE):
+        return cleaned
+    parts = cleaned.split(maxsplit=1)
+    first_low = parts[0].lower().rstrip(",:;")
+    rest = parts[1] if len(parts) > 1 else ""
+    for inf, conj in _INFINITIVE_OPENER_MAP:
+        if first_low == inf:
+            return f"{conj} {rest}".strip()
+    return f"Tu as {cleaned[0].lower()}{cleaned[1:]}" if len(cleaned) > 1 else f"Tu as {cleaned}"
+
+
+async def generate_engagement_hook(
+    generator: GeminiCarouselGenerator | None,
+    existing_dilemmas: Sequence[AnimeDilemma],
+    *,
+    fallback: AnimeDilemma,
+) -> AnimeDilemma:
+    """Generate a fresh, context-aware Share/Subscribe/Like-Save hook matching `fallback.difficulty`."""
+    if generator is None:
+        return fallback
+    kind = fallback.difficulty
+    used_chars = sorted(
+        {
+            _clean_character_name(c)
+            for d in existing_dilemmas
+            for c in (d.benefit_character, d.downside_character)
+            if c.strip()
+        }
+    )
+    used_ban = ", ".join(used_chars) or "aucun"
+    req_words: tuple[str, ...]
+    if kind == "abonne":
+        rule = (
+            "TYPE = ABONNÉ (urgence POSITIVE qui donne VRAIMENT envie de s'abonner maintenant).\n"
+            "- `benefit_text` : « Tu as <pouvoir iconique> de <perso> si tu t'abonnes » (ou « Tu obtiens… » / « Tu pourrais avoir… »).\n"
+            "- `downside_text` : urgence claire liée au pouvoir/rang PRÉCIS (ex : « Mais plus tu tardes, moins ton Haki est fort », "
+            "« Mais seuls les premiers ont le rang de Pilier » — JAMAIS vague comme « le rang » tout seul, JAMAIS dire que plus il y a d'abonnés moins ça marche !).\n"
+            "- `downside_highlight` : mot fort précis (ex : `tardes`, `Pilier`, `Haki`, `Bankai`)."
+        )
+        req_words = ("abonne", "abonnes", "t'abonnes", "abonnés")
+    elif kind == "partage":
+        rule = (
+            "TYPE = PARTAGER (drôle, fun, donne envie d'envoyer à un ami).\n"
+            "- `benefit_text` : « Tu as… » / « Tu obtiens… » / « Tu pourrais avoir… » + pouvoir iconique d'un perso célèbre.\n"
+            "- `downside_text` : « Mais la 1re personne quand tu cliques sur Partager <action drôle ou sympa liée à l'anime> » "
+            "(ex : te paie des ramens, devient ton duo de combat, fait la vaisselle, part en mission avec toi…). Doit contenir le mot `Partager` !\n"
+            "- `downside_highlight` : `Partager`."
+        )
+        req_words = ("partager",)
+    else:
+        rule = (
+            "TYPE = LIKE + ENREGISTRER (+ PARTAGER optionnel).\n"
+            "- `benefit_text` : « Tu as… » / « Tu obtiens… » / « Tu pourrais avoir… » + pouvoir iconique d'un perso célèbre.\n"
+            "- `downside_text` : « Mais tu dois liker et enregistrer cette vidéo pour le garder » ou « Mais tu dois liker, enregistrer et partager ».\n"
+            "- `downside_highlight` : `enregistrer` ou `partager`."
+        )
+        req_words = ("liker", "enregistrer")
+
+    prompt = (
+        "Crée EXACTEMENT 1 dilemme hook viral TikTok (en français naturel, ultra accrocheur et TRÈS COURT) "
+        "qui s'intègre au milieu d'une vidéo de dilemmes anime sans casser le rythme.\n"
+        f"{rule}\n"
+        "LONGUEUR STRICTE (texte affiché sur 1 SEULE LIGNE) : `benefit_text` <= 9 mots (max 48 car.), "
+        "`downside_text` <= 13 mots (max 70 car.), sans point final.\n"
+        f"INTERDIT de réutiliser les personnages déjà présents dans cette vidéo : {used_ban}.\n"
+        "Utilise un personnage ULTRA connu (Naruto, Luffy, Zoro, Gojo, Sukuna, Goku, Vegeta, Levi, Tanjiro, "
+        "Killua, Ichigo, Saitama, Itachi, Eren, Jinwoo, etc.).\n"
+        "`benefit_character` et `downside_character` : NOM PUR sans parenthèses (mets souvent le même perso ou un duo cohérent).\n"
+        "`benefit_gif_query` et `downside_gif_query` : requêtes anglaises différentes (ex : action épique en haut, réaction cool/drôle en bas).\n"
+        "Réponds UNIQUEMENT en JSON valide (1 objet) :\n"
+        '{"benefit_text": "...", "benefit_character": "...", "benefit_highlight": "...", '
+        '"benefit_gif_query": "...", "downside_text": "...", "downside_character": "...", '
+        '"downside_highlight": "...", "downside_gif_query": "...", "percentage": 88}'
+    )
+    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+    try:
+        data = await generator._post_json(
+            url,
+            {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.95, "responseMimeType": "application/json"},
+            },
+            timeout=20.0,
+        )
+        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+        entry = json.loads(raw)
+        if not isinstance(entry, dict):
+            return fallback
+        b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". ")
+        d_txt = str(entry.get("downside_text") or "").strip().rstrip(". ")
+        if not b_txt or not d_txt or len(b_txt) > 54 or len(d_txt) > 78:
+            return fallback
+        if not d_txt.lower().startswith("mais"):
+            d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
+        joined_low = f"{b_txt} {d_txt}".lower()
+        if not any(w in joined_low for w in req_words):
+            return fallback
+        if kind == "abonne" and "plus il y a d'abonnés" in joined_low:
+            return fallback
+        # Reject vague bare "le rang" without specifying which rank (e.g. "rang de Pilier")
+        if re.search(r"\ble rang\s*$", d_txt.lower().strip(".!? ")):
+            return fallback
+        b_char = _clean_character_name(str(entry.get("benefit_character") or ""))
+        d_char = _clean_character_name(str(entry.get("downside_character") or b_char))
+        if not b_char:
+            return fallback
+        used_low = {c.lower() for c in used_chars}
+        if b_char.lower() in used_low:
+            return fallback
+        b_hl = str(entry.get("benefit_highlight") or b_char.split()[0]).strip()
+        d_hl = str(entry.get("downside_highlight") or ("Partager" if kind == "partage" else "enregistrer")).strip()
+        pct = max(60, min(96, int(entry.get("percentage", fallback.percentage))))
+        b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
+        d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
+        return AnimeDilemma(
+            benefit_text=b_txt,
+            benefit_highlight=b_hl,
+            benefit_gif_query=b_gq,
+            downside_text=d_txt,
+            downside_highlight=d_hl,
+            downside_gif_query=d_gq,
+            percentage=pct,
+            difficulty=kind,
+            benefit_character=b_char,
+            downside_character=d_char,
+        )
+    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.warning("Smart engagement hook fallback used (%s): %s", kind, exc)
+        return fallback
+
+
 def _build_dilemma_prompt(
     count: int,
     *,
@@ -582,7 +743,10 @@ def _build_dilemma_prompt(
         "pourcentage réaliste entre 25 et 78)\n"
         "- 1 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
         "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
-        "- Faire 4 à 9 mots maximum (lisible instantanément sur 1 seule ligne).\n"
+        "- Faire 5 à 10 mots maximum (lisible instantanément sur 1 seule ligne).\n"
+        "- COMMENCER `benefit_text` par une tournure parlée naturelle à la 2e personne : "
+        "« Tu as… », « Tu obtiens… », « Tu pourrais avoir… », « Tu maîtrises… », « Tu deviens… » ou « Tu possèdes… » "
+        "— JAMAIS à l'infinitif sec (« Avoir… », « Obtenir… », « Posséder… », « Maîtriser… ») !\n"
         "- NOMMER EXPLICITEMENT le personnage anime dans `benefit_text` et dans `benefit_character` "
         "(et dans `downside_character` pour le GIF ; si le défaut est absurde/vie réelle, mets quand même "
         "un personnage anime connu qui illustre la blague dans `downside_character`).\n"
@@ -607,16 +771,17 @@ async def generate_dilemmas(
     count: int = 6,
     include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` fresh non-repeating dilemmas (incl. 2 absurd/funny) + 1 mid-video hook."""
-    def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
+    """Generate `count` fresh non-repeating dilemmas (incl. 2 absurd/funny) + 1 smart mid-video hook."""
+    async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         if not include_engagement_hook or not items:
             return items
-        hook = pick_engagement_hook()
+        fallback_hook = pick_engagement_hook()
+        hook = await generate_engagement_hook(generator, items, fallback=fallback_hook)
         mid = len(items) // 2
         return [*items[:mid], hook, *items[mid:]]
 
     if generator is None:
-        return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
+        return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
     recent_chars, recent_texts = load_dilemma_history()
     recent_animes = load_recent_animes()
@@ -651,7 +816,7 @@ async def generate_dilemmas(
         for entry in parsed:
             if not isinstance(entry, dict):
                 continue
-            b_txt = str(entry.get("benefit_text") or "").strip()
+            b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or ""))
             d_txt = str(entry.get("downside_text") or "").strip()
             if not b_txt or not d_txt:
                 continue
@@ -689,10 +854,10 @@ async def generate_dilemmas(
         if len(out) >= min(4, count):
             chosen = out[:count]
             record_dilemma_history(chosen)
-            return _with_hook(chosen)
+            return await _with_hook(chosen)
     except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         logger.warning("Dilemma generation fallback used: %s", exc)
-    return _with_hook(list(_FALLBACK_DILEMMAS[:count]))
+    return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
 
 def synthesize_sfx_wavs(out_dir: Path) -> tuple[Path, Path]:
@@ -1381,6 +1546,112 @@ def score_gif_text_watermark(im: Image.Image) -> int:
     return score
 
 
+def _gif_beauty_score(im: Image.Image) -> float:
+    """Estimate visual beauty/quality of an animated GIF (HD size, smoothness, color richness)."""
+    n_frames = max(1, getattr(im, "n_frames", 1))
+    # Prefer crisp HD resolutions and smooth multi-frame loops
+    res_score = min(3.0, (im.width * im.height) / (480.0 * 270.0))
+    smooth_score = 1.5 if 12 <= n_frames <= 80 else (0.9 if n_frames >= 6 else 0.0)
+    try:
+        im.seek(min(n_frames // 2, n_frames - 1))
+        rgb = im.convert("RGB").resize((160, 90), Image.Resampling.BILINEAR)
+        stat = ImageStat.Stat(rgb)
+        mean_luma = sum(stat.mean) / 3.0
+        contrast = sum(stat.stddev) / 3.0
+        # Reward vivid, well-lit anime art; penalize pitch-black or blown-out washed frames
+        if mean_luma < 28 or mean_luma > 235:
+            luma_score = -1.5
+        elif 55 <= mean_luma <= 195:
+            luma_score = 1.0
+        else:
+            luma_score = 0.2
+        color_score = min(2.0, contrast / 32.0)
+    except Exception:
+        luma_score, color_score = 0.0, 0.0
+    return res_score + smooth_score + luma_score + color_score
+
+
+async def _pick_best_gif_with_gemini(
+    generator: GeminiCarouselGenerator | None,
+    candidates: Sequence[tuple[int, float, float, bytes, str]],
+    character_name: str,
+    *,
+    funny_mode: bool,
+    serious_only: bool,
+) -> int:
+    """Ask Gemini Vision to pick the cleanest, prettiest, most coherent GIF from up to 4 candidates.
+
+    Returns 0-based index into `candidates` (defaults to 0 on error or if Gemini is absent).
+    """
+    if generator is None or len(candidates) <= 1:
+        return 0
+    picks = candidates[:4]
+    tw, th = 420, 236
+    cols = 2
+    rows = (len(picks) + 1) // 2
+    sheet = Image.new("RGB", (tw * cols, th * rows), (12, 14, 20))
+    for idx, (_, _, _, raw_bytes, _) in enumerate(picks):
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                nf = max(1, getattr(im, "n_frames", 1))
+                im.seek(min(nf // 2, nf - 1))
+                fr = im.convert("RGB").resize((tw, th), Image.Resampling.LANCZOS)
+        except Exception:
+            fr = Image.new("RGB", (tw, th), (24, 24, 28))
+        draw = ImageDraw.Draw(fr)
+        draw.rectangle([6, 6, 48, 44], fill=(0, 0, 0))
+        num_font = _load_font(28, "impact", Path("assets/fonts"))
+        draw.text((27, 25), str(idx + 1), font=num_font, fill=(255, 224, 27), anchor="mm")
+        sheet.paste(fr, ((idx % cols) * tw, (idx // cols) * th))
+
+    buf = io.BytesIO()
+    sheet.save(buf, format="JPEG", quality=82)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    if funny_mode:
+        mood_hint = "Privilégie le GIF le plus DRÔLE / mème / expressif tout en restant 100% cohérent avec le personnage."
+    elif serious_only:
+        mood_hint = "Ouverture de vidéo : privilégie le plan le plus ÉPIQUE, classe et sérieux (pas de mème ridicule)."
+    else:
+        mood_hint = "Privilégie le plan anime/manga le plus BEAU, dynamique, net et bien cadré."
+
+    prompt = (
+        f"Voici {len(picks)} extraits numérotés (1 à {len(picks)}) pour le personnage anime/manga « {character_name} ».\n"
+        f"{mood_hint}\n"
+        "Critères STRICTS (éliminatoires) :\n"
+        "1. Doit représenter VRAIMENT ce personnage anime/manga (pas un autre perso, pas de jeu 3D, pas de photo réelle).\n"
+        "2. ZÉRO pseudo (`@xxx`), ZÉRO filigrane (`GIFDB.com`, `imgflip`, `freegifmaker`, `MASHED`, `YUGIEH`), ZÉRO texte/sous-titre.\n"
+        "3. Image belle, nette, lumineuse et bien cadrée.\n"
+        f"Réponds UNIQUEMENT par un seul chiffre entre 1 et {len(picks)}."
+    )
+    url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
+    try:
+        data = await generator._post_json(
+            url,
+            {
+                "contents": [
+                    {
+                        "parts": [
+                            {"text": prompt},
+                            {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                        ]
+                    }
+                ],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8},
+            },
+            timeout=22.0,
+        )
+        ans = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        m = re.search(r"[1-4]", ans)
+        if m:
+            chosen = int(m.group(0)) - 1
+            if 0 <= chosen < len(picks):
+                return chosen
+    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.debug("Gemini Vision GIF judge fallback used for %s: %s", character_name, exc)
+    return 0
+
+
 async def fetch_character_gif(
     character_name: str,
     query: str,
@@ -1390,8 +1661,9 @@ async def fetch_character_gif(
     exclude_sha256: set[str] | None = None,
     funny_mode: bool = False,
     serious_only: bool = False,
+    generator: GeminiCarouselGenerator | None = None,
 ) -> Path:
-    """Fetch a STRICT clean 16:9 HD animated `.gif` (rejects captions, `@handles`, watermarks)."""
+    """Take time to pick the prettiest, cleanest, coherent 16:9 HD anime/manga GIF."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -1399,50 +1671,42 @@ async def fetch_character_gif(
         )
     }
     clean_char = _clean_character_name(character_name)
-    # Track best clean candidate, best slightly noisy fallback, relaxed aspect, and dup fallback
-    best_clean_scored: tuple[int, float, bytes, str] | None = None  # (text_score, ratio_dist, bytes, digest)
-    best_relaxed: tuple[int, float, int, bytes, str] | None = None
+    # Pool entries: (txt_score, -beauty_score, ratio_dist, raw_bytes, digest)
+    strict_pool: list[tuple[int, float, float, bytes, str]] = []
+    best_relaxed: tuple[int, float, float, bytes, str] | None = None
     best_dup: tuple[bytes, float, str] | None = None
-    checked_hd = 0
     seen_urls: set[str] = set()
+    target_pool_size = 5 if generator is not None else 4
+    max_checked_hd = 16
 
-    def _consider_bytes(raw_bytes: bytes, *, skip_dups: bool = True) -> Path | None:
-        nonlocal best_clean_scored, best_relaxed, best_dup, checked_hd
+    def _consider_bytes(raw_bytes: bytes, *, skip_dups: bool = True) -> None:
+        nonlocal best_relaxed, best_dup
         digest = hashlib.sha256(raw_bytes).hexdigest()
         is_dup = exclude_sha256 is not None and digest in exclude_sha256
         with Image.open(io.BytesIO(raw_bytes)) as im:
             if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
-                return None
+                return
             if not is_landscape_16_9(im.width, im.height, strict=False):
-                return None
+                return
             is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
             ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
             if is_dup:
                 if skip_dups and is_strict_16_9 and im.width >= 320:
                     if best_dup is None or ratio_dist < best_dup[1]:
                         best_dup = (raw_bytes, ratio_dist, digest)
-                return None
+                return
             txt_score = score_gif_text_watermark(im)
+            beauty = _gif_beauty_score(im)
             if is_strict_16_9 and im.width >= 380 and im.height >= 200:
-                checked_hd += 1
-                if txt_score == 0:
-                    if exclude_sha256 is not None:
-                        exclude_sha256.add(digest)
-                    dest = out_dir / f"{stem}.gif"
-                    dest.write_bytes(raw_bytes)
-                    return dest
-                if best_clean_scored is None or (txt_score, ratio_dist) < (best_clean_scored[0], best_clean_scored[1]):
-                    best_clean_scored = (txt_score, ratio_dist, raw_bytes, digest)
-                return None
-            if im.width >= 260 and (
-                best_relaxed is None
-                or (txt_score, ratio_dist, -im.width) < (best_relaxed[0], best_relaxed[1], -best_relaxed[2])
-            ):
-                best_relaxed = (txt_score, ratio_dist, im.width, raw_bytes, digest)
-        return None
+                strict_pool.append((txt_score, -beauty, ratio_dist, raw_bytes, digest))
+                return
+            if im.width >= 260:
+                cand_r = (txt_score, -beauty, ratio_dist, raw_bytes, digest)
+                if best_relaxed is None or cand_r[:3] < best_relaxed[:3]:
+                    best_relaxed = cand_r
 
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
-        # Phase 1: fast concurrent lookup across GIFDB (unbranded HD), Tenor, GIPHY & IceGIF
+        # Phase 1: concurrent lookup across GIFDB (unbranded HD), Tenor, GIPHY & IceGIF
         direct_candidates = await _gather_direct_gif_candidates(
             client, clean_char, query, funny_mode=funny_mode
         )
@@ -1457,22 +1721,21 @@ async def fetch_character_gif(
             if u in seen_urls or not _character_matches_candidate(clean_char, u, title):
                 continue
             seen_urls.add(u)
-            if _gif_has_bad_url_hint(u, title) and best_clean_scored is not None:
+            if _gif_has_bad_url_hint(u, title) and strict_pool:
                 continue
             try:
                 r = await client.get(u, timeout=14.0)
                 if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                     continue
-                hit = _consider_bytes(r.content, skip_dups=True)
-                if hit is not None:
-                    return hit
-                if checked_hd >= 14 and best_clean_scored is not None:
+                _consider_bytes(r.content, skip_dups=True)
+                clean_count = sum(1 for c in strict_pool if c[0] == 0)
+                if clean_count >= target_pool_size or len(strict_pool) >= max_checked_hd:
                     break
             except Exception:
                 continue
 
         # Phase 2: only fall back to DDGS if all 4 direct GIF libraries found nothing usable
-        if best_clean_scored is None and best_relaxed is None and best_dup is None:
+        if not strict_pool and best_relaxed is None and best_dup is None:
             for q in _build_gif_queries(clean_char, query, funny_mode=funny_mode):
                 ddgs_batch = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
                 ddgs_batch.sort(
@@ -1490,19 +1753,29 @@ async def fetch_character_gif(
                         r = await client.get(u, timeout=12.0)
                         if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                             continue
-                        hit = _consider_bytes(r.content, skip_dups=False)
-                        if hit is not None:
-                            return hit
-                        if checked_hd >= 6 and best_clean_scored is not None:
+                        _consider_bytes(r.content, skip_dups=False)
+                        if len(strict_pool) >= 4:
                             break
                     except Exception:
                         continue
+                if strict_pool:
+                    break
 
-    if best_clean_scored is not None:
+    if strict_pool:
+        # Sort by cleanest first (`txt_score`), then prettiest HD (`-beauty`), then truest 16:9
+        strict_pool.sort(key=lambda c: (c[0], c[1], c[2]))
+        pick_idx = await _pick_best_gif_with_gemini(
+            generator,
+            strict_pool,
+            clean_char or query,
+            funny_mode=funny_mode,
+            serious_only=serious_only,
+        )
+        chosen = strict_pool[pick_idx]
         if exclude_sha256 is not None:
-            exclude_sha256.add(best_clean_scored[3])
+            exclude_sha256.add(chosen[4])
         dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(best_clean_scored[2])
+        dest.write_bytes(chosen[3])
         return dest
     if best_relaxed is not None:
         if exclude_sha256 is not None:
@@ -2557,6 +2830,7 @@ async def build_dilemma_video(
     music_label: str = "sans musique",
     output_dir: str | Path = "data/videos",
     voice_id: str | None = None,
+    generator: GeminiCarouselGenerator | None = None,
 ) -> DilemmaVideoResult:
     """Render a full multi-dilemma 1080×1920 MP4 with GIFs, distinct voice, timer/gling SFX & BGM."""
     if not dilemmas:
@@ -2601,6 +2875,7 @@ async def build_dilemma_video(
                 exclude_sha256=used_gif_digests,
                 funny_mode=(idx, "top") in funny_slots,
                 serious_only=(idx == 0),
+                generator=generator,
             )
             bot_media = await fetch_character_gif(
                 d_char,
@@ -2610,6 +2885,7 @@ async def build_dilemma_video(
                 exclude_sha256=used_gif_digests,
                 funny_mode=(idx, "bot") in funny_slots,
                 serious_only=(idx == 0),
+                generator=generator,
             )
 
             raw_layers = await asyncio.to_thread(render_dilemma_layers, dil, include_static_text=False)

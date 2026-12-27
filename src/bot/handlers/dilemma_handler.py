@@ -223,7 +223,7 @@ async def handle_dilemma_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             f"🎬 Montage de <b>{len(dilemmas_obj)} dilemmes anime</b>...\n"
-            "<i>Voix dédiée • GIFs personnages • Timer 3 s + gling + % vert • 1080×1920</i>",
+            "<i>Sélection IA des plus beaux GIFs 16:9 • Voix dédiée • Timer 3 s + gling + % vert</i>",
             None,
         )
         try:
@@ -232,6 +232,7 @@ async def handle_dilemma_callback(
                 elevenlabs=eleven,
                 music_path=music_path if isinstance(music_path, Path) else None,
                 music_label=str(music_label),
+                generator=ai_gen,
             )
         except (ElevenLabsError, VideoBuildError) as exc:
             await safe_edit(  # type: ignore[misc]

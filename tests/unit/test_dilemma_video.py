@@ -366,6 +366,24 @@ def test_strict_word_boundary_and_anime_context_rejects_sunglasses_and_robots() 
     assert _character_matches_candidate("Sung Jinwoo", "https://media.giphy.com/media/XlcHZaLeH29OTvRd1z/giphy.gif", "jinwoo sololeveling sungjinwoo") is True
 
 
+def test_natural_openers_and_gif_beauty_scoring() -> None:
+    from bot.services.dilemma_video import _gif_beauty_score, normalize_benefit_opener
+
+    assert normalize_benefit_opener("Obtenir les pouvoirs de Sung Jin-Woo") == "Tu obtiens les pouvoirs de Sung Jin-Woo"
+    assert normalize_benefit_opener("Avoir la force de Baki") == "Tu as la force de Baki"
+    assert normalize_benefit_opener("Posséder le Sharingan d'Itachi") == "Tu possèdes le Sharingan d'Itachi"
+    assert normalize_benefit_opener("Tu pourrais avoir l'Infini de Gojo") == "Tu pourrais avoir l'Infini de Gojo"
+    assert normalize_benefit_opener("Tu as le Gear 5 de Luffy") == "Tu as le Gear 5 de Luffy"
+
+    # Vibrant HD 16:9 image beats muddy pitch-black small image
+    dark = Image.new("RGB", (400, 225), (6, 6, 8))
+    vivid = Image.new("RGB", (889, 500), (20, 90, 180))
+    from PIL import ImageDraw
+
+    ImageDraw.Draw(vivid).rectangle([100, 60, 420, 320], fill=(240, 160, 30))
+    assert _gif_beauty_score(vivid) > _gif_beauty_score(dark)
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
