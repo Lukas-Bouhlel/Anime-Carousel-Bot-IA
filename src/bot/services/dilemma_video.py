@@ -109,7 +109,7 @@ _TOP_BOX: Final[tuple[int, int, int, int]] = (48, 126, 1032, 676)   # 984×550
 _BOT_BOX: Final[tuple[int, int, int, int]] = (48, 1236, 1032, 1786) # 984×550
 _COUNTDOWN_S: Final[float] = 3.0
 _REVEAL_S: Final[float] = 1.85
-_MAX_GIF_BYTES: Final[int] = 12 * 1024 * 1024
+_MAX_GIF_BYTES: Final[int] = 22 * 1024 * 1024
 _TELEGRAM_SAFE_VIDEO_BYTES: Final[int] = 46 * 1024 * 1024
 
 _YT_URL_RE: Final[re.Pattern[str]] = re.compile(
@@ -944,9 +944,157 @@ def _rank_gif_candidate(
         mood_score = -1 if is_funny else 0
     else:
         mood_score = 0
-    hd_score = 1 if ("aaaad/" in url_low or "aaaac/" in url_low or "alphacoders" in url_low) else 0
+    if "gifdb.com/images/high/" in url_low:
+        hd_score = 3  # unbranded ~889×500 true HD 16:9!
+    elif (
+        "aaaad/" in url_low
+        or "aaaac/" in url_low
+        or "alphacoders" in url_low
+        or url_low.endswith("/giphy.gif")
+    ):
+        hd_score = 2
+    elif "gifdb.com/images/branded/high/" in url_low or "icegif.com/" in url_low:
+        hd_score = 1
+    else:
+        hd_score = 0
     not_tiny = 0 if "aaaam/" in url_low else 1
     return (mood_score, hd_score, not_tiny)
+
+
+def _slugify_gif_query(text: str) -> str:
+    tokens = [t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in {"gif", "gifs"}]
+    return "-".join(tokens)
+
+
+async def _fetch_gifdb_candidates(client: httpx.AsyncClient, slug: str) -> list[tuple[str, str]]:
+    if not slug:
+        return []
+    try:
+        r = await client.get(f"https://gifdb.com/{slug}", timeout=10.0)
+        if r.status_code != 200:
+            return []
+    except httpx.HTTPError:
+        return []
+    raw_urls = list(
+        dict.fromkeys(re.findall(r"https://gifdb\.com/images/(?:branded/)?high/[A-Za-z0-9_-]+\.gif", r.text))
+    )
+    out: list[tuple[str, str]] = []
+    for u in raw_urls[:24]:
+        # Prefer watermark-free `/images/high/` version first (same file ID on GIFDB)
+        if "/branded/high/" in u:
+            clean = u.replace("/branded/high/", "/high/")
+            out.append((clean, slug.replace("-", " ")))
+        out.append((u, slug.replace("-", " ")))
+    return out
+
+
+async def _fetch_tenor_candidates(client: httpx.AsyncClient, slug: str) -> list[tuple[str, str]]:
+    if not slug:
+        return []
+    try:
+        r = await client.get(f"https://tenor.com/search/{slug}-gifs", timeout=10.0)
+        if r.status_code != 200:
+            return []
+    except httpx.HTTPError:
+        return []
+    urls = list(dict.fromkeys(re.findall(r"https://media1?\.tenor\.com/[A-Za-z0-9/_-]+\.gif", r.text)))
+    return [(u, slug.replace("-", " ")) for u in urls[:30]]
+
+
+async def _fetch_giphy_candidates(
+    client: httpx.AsyncClient,
+    slug: str,
+    character_label: str,
+) -> list[tuple[str, str]]:
+    if not slug:
+        return []
+    try:
+        r = await client.get(f"https://giphy.com/search/{slug}", timeout=10.0)
+        if r.status_code != 200:
+            return []
+    except httpx.HTTPError:
+        return []
+    urls = list(
+        dict.fromkeys(
+            re.findall(
+                r"https://media\d*\.giphy\.com/media/(?:v1\.[^/\"\\]+/)?[A-Za-z0-9]+/giphy\.gif",
+                r.text,
+            )
+        )
+    )
+    # Tag with the searched character label so strict matcher recognizes opaque GIPHY IDs.
+    return [(u, f"{character_label} {slug.replace('-', ' ')}") for u in urls[:20]]
+
+
+async def _fetch_icegif_candidates(client: httpx.AsyncClient, slug: str) -> list[tuple[str, str]]:
+    if not slug:
+        return []
+    try:
+        r = await client.get(f"https://www.icegif.com/{slug}/", timeout=10.0)
+        if r.status_code != 200:
+            return []
+    except httpx.HTTPError:
+        return []
+    urls = list(
+        dict.fromkeys(re.findall(r"https://www\.icegif\.com/wp-content/uploads/[A-Za-z0-9/_-]+\.gif", r.text))
+    )
+    return [(u, slug.replace("-", " ")) for u in urls[:16]]
+
+
+async def _gather_direct_gif_candidates(
+    client: httpx.AsyncClient,
+    character_name: str,
+    query: str,
+    *,
+    funny_mode: bool,
+) -> list[tuple[str, str]]:
+    """Query GIFDB + Tenor + GIPHY + IceGIF concurrently for rich HD anime GIF coverage."""
+    char = _clean_character_name(character_name)
+    char_slug = _slugify_gif_query(char)
+    q_slug = _slugify_gif_query(query)
+    first_slug = _slugify_gif_query(char.split()[0]) if char.split() else ""
+    last_slug = _slugify_gif_query(char.split()[-1]) if len(char.split()) >= 2 else ""
+
+    tasks: list[Any] = []
+    if funny_mode and char_slug:
+        tasks.extend(
+            [
+                _fetch_tenor_candidates(client, f"{char_slug}-dancing"),
+                _fetch_tenor_candidates(client, f"{char_slug}-funny"),
+                _fetch_giphy_candidates(client, f"{char_slug}-funny", char),
+            ]
+        )
+    if char_slug:
+        tasks.extend(
+            [
+                _fetch_gifdb_candidates(client, char_slug),
+                _fetch_tenor_candidates(client, char_slug),
+                _fetch_giphy_candidates(client, f"{char_slug}-anime", char),
+                _fetch_icegif_candidates(client, char_slug),
+            ]
+        )
+    if q_slug and q_slug != char_slug:
+        tasks.append(_fetch_tenor_candidates(client, q_slug))
+    if last_slug and last_slug != char_slug:
+        tasks.append(_fetch_gifdb_candidates(client, last_slug))
+        tasks.append(_fetch_tenor_candidates(client, last_slug))
+    if first_slug and first_slug not in {char_slug, last_slug}:
+        tasks.append(_fetch_gifdb_candidates(client, first_slug))
+        tasks.append(_fetch_icegif_candidates(client, first_slug))
+
+    if not tasks:
+        return []
+    batches = await asyncio.gather(*tasks, return_exceptions=True)
+    merged: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for batch in batches:
+        if not isinstance(batch, list):
+            continue
+        for u, title in batch:
+            if u not in seen:
+                seen.add(u)
+                merged.append((u, title))
+    return merged
 
 
 async def fetch_character_gif(
@@ -959,29 +1107,38 @@ async def fetch_character_gif(
     funny_mode: bool = False,
     serious_only: bool = False,
 ) -> Path:
-    """Fetch a STRICT animated `.gif` matching `character_name` (prefers HD Tenor/Alphacoders GIFs)."""
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeCarouselBot/1.0"}
-    queries = _build_gif_queries(character_name, query, funny_mode=funny_mode)
-
+    """Fetch a STRICT animated 16:9 HD `.gif` across GIFDB, Tenor, GIPHY, IceGIF & DDGS."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+        )
+    }
+    clean_char = _clean_character_name(character_name)
     best_relaxed: tuple[bytes, float, int, str] | None = None
     best_dup: tuple[bytes, float, str] | None = None
     seen_urls: set[str] = set()
+
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
-        for q in queries:
-            candidates = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
-            # In funny mode, prioritize dancing/meme GIFs; on index 0 (`serious_only`), push memes down!
-            candidates.sort(
+        # Phase 1: fast concurrent lookup across GIFDB (unbranded HD), Tenor, GIPHY & IceGIF
+        direct_candidates = await _gather_direct_gif_candidates(
+            client, clean_char, query, funny_mode=funny_mode
+        )
+        candidate_batches: list[list[tuple[str, str]]] = [direct_candidates]
+
+        for batch in candidate_batches:
+            batch.sort(
                 key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
                 reverse=True,
             )
-            for u, title in candidates:
+            for u, title in batch:
                 if u in seen_urls:
                     continue
                 seen_urls.add(u)
-                if not _character_matches_candidate(character_name, u, title):
+                if not _character_matches_candidate(clean_char, u, title):
                     continue
                 try:
-                    r = await client.get(u, timeout=12.0)
+                    r = await client.get(u, timeout=14.0)
                     if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                         continue
                     digest = hashlib.sha256(r.content).hexdigest()
@@ -989,7 +1146,6 @@ async def fetch_character_gif(
                     with Image.open(io.BytesIO(r.content)) as im:
                         if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
                             continue
-                        # Reject square/portrait GIFs that crop horribly in 16:9 slots.
                         if not is_landscape_16_9(im.width, im.height, strict=False):
                             continue
                         is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
@@ -1014,6 +1170,42 @@ async def fetch_character_gif(
                 except Exception:
                     continue
 
+        # Phase 2: only fall back to DDGS if all 4 direct GIF libraries returned no crisp 16:9 GIF
+        if best_relaxed is None and best_dup is None:
+            for q in _build_gif_queries(clean_char, query, funny_mode=funny_mode):
+                ddgs_batch = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
+                ddgs_batch.sort(
+                    key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
+                    reverse=True,
+                )
+                for u, title in ddgs_batch:
+                    if u in seen_urls or not _character_matches_candidate(clean_char, u, title):
+                        continue
+                    seen_urls.add(u)
+                    try:
+                        r = await client.get(u, timeout=12.0)
+                        if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                            continue
+                        digest = hashlib.sha256(r.content).hexdigest()
+                        if exclude_sha256 is not None and digest in exclude_sha256:
+                            continue
+                        with Image.open(io.BytesIO(r.content)) as im:
+                            if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
+                                continue
+                            if not is_landscape_16_9(im.width, im.height, strict=False):
+                                continue
+                            if is_landscape_16_9(im.width, im.height, strict=True) and im.width >= 380:
+                                if exclude_sha256 is not None:
+                                    exclude_sha256.add(digest)
+                                dest = out_dir / f"{stem}.gif"
+                                dest.write_bytes(r.content)
+                                return dest
+                            ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
+                            if im.width >= 260 and best_relaxed is None:
+                                best_relaxed = (r.content, ratio_dist, im.width, digest)
+                    except Exception:
+                        continue
+
     if best_relaxed is not None:
         if exclude_sha256 is not None:
             exclude_sha256.add(best_relaxed[3])
@@ -1026,7 +1218,7 @@ async def fetch_character_gif(
         return dest
 
     raise VideoBuildError(
-        f"Aucun GIF animé trouvé pour le personnage « {character_name or query} »."
+        f"Aucun GIF animé trouvé pour le personnage « {clean_char or query} »."
     )
 
 

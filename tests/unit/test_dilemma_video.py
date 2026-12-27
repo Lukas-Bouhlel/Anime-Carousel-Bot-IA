@@ -300,6 +300,19 @@ def test_clean_character_name_and_recent_anime_rotation(tmp_path: Path) -> None:
     assert "Yu-Gi-Oh!" in prompt and "Seven Deadly Sins" in prompt
 
 
+def test_multisource_gif_ranking_and_slugify() -> None:
+    from bot.services.dilemma_video import _rank_gif_candidate, _slugify_gif_query
+
+    assert _slugify_gif_query("Tanjiro Demon Slayer gif!") == "tanjiro-demon-slayer"
+    gifdb_clean = ("https://gifdb.com/images/high/tanjiro-hinokami-kagura-abc.gif", "tanjiro")
+    gifdb_branded = ("https://gifdb.com/images/branded/high/tanjiro-hinokami-kagura-abc.gif", "tanjiro")
+    tenor_hd = ("https://media1.tenor.com/m/abcAAAAC/tanjiro.gif", "tanjiro")
+    tenor_tiny = ("https://media.tenor.com/abcAAAAM/tanjiro.gif", "tanjiro")
+    assert _rank_gif_candidate(gifdb_clean, funny_mode=False) > _rank_gif_candidate(tenor_hd, funny_mode=False)
+    assert _rank_gif_candidate(tenor_hd, funny_mode=False) > _rank_gif_candidate(gifdb_branded, funny_mode=False)
+    assert _rank_gif_candidate(gifdb_branded, funny_mode=False) > _rank_gif_candidate(tenor_tiny, funny_mode=False)
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
