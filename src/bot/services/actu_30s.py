@@ -564,10 +564,28 @@ _FEM_FIRST_PERSON_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
 )
 
 
+_STANDALONE_CROSSOVER_X_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b([A-Za-zÀ-ÿ0-9]+)\s+[x×]\s+([A-Za-zÀ-ÿ0-9]+)\b",
+    re.IGNORECASE,
+)
+
+
+def _pronounce_crossover_x(text: str) -> str:
+    """Pronounce crossover `x`/`×` explicitly as French letter `ixe` (`/iks/`), except Hunter x Hunter."""
+    def _repl(m: re.Match[str]) -> str:
+        left, right = m.group(1), m.group(2)
+        if left.lower() == "hunter" and right.lower() == "hunter":
+            return f"{left} {right}"
+        return f"{left} ixe {right}"
+
+    return _STANDALONE_CROSSOVER_X_RE.sub(_repl, text)
+
+
 def _scrub_english_for_french_tts(text: str) -> str:
     out = text
     for pat, repl in _EN_SPOKEN_SUBS:
         out = pat.sub(repl, out)
+    out = _pronounce_crossover_x(out)
     for pat, repl in _FEM_FIRST_PERSON_SUBS:
         out = pat.sub(repl, out)
     return " ".join(out.split())

@@ -475,6 +475,16 @@ async def test_film_and_no_english_words_in_spoken_script(tmp_path: Path) -> Non
     assert "je suis trop impatiente" in fem_check
     assert "je suis bluffée" in fem_check
     assert "Luffy est prêt" in fem_check
+    assert _scrub_english_for_french_tts("Le film Naruto x Ninku arrive") == "Le film Naruto ixe Ninku arrive"
+    assert _scrub_english_for_french_tts("Naruto × Ninku arrive") == "Naruto ixe Ninku arrive"
+    assert _scrub_english_for_french_tts("Hunter x Hunter revient") == "Hunter Hunter revient"
+    from bot.services.elevenlabs_client import WordTimestamp
+    from bot.services.subtitle_builder import build_tiktok_ass
+
+    ass_x = build_tiktok_ass(
+        [WordTimestamp("Naruto", 0.0, 0.4), WordTimestamp("ixe", 0.4, 0.7), WordTimestamp("Ninku", 0.7, 1.1)]
+    )
+    assert "IXE" not in ass_x and "X" in ass_x
     assert "remake" not in scrubbed.lower()
     assert "trailer" not in scrubbed.lower()
     assert "hype" not in scrubbed.lower()

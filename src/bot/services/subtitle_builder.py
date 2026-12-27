@@ -134,7 +134,8 @@ def build_tiktok_ass(
                 end_s = start_s + 0.12
             parts: list[str] = []
             for idx, w in enumerate(chunk):
-                token = _escape_ass_text(w.word.upper())
+                disp_word = "X" + w.word[3:] if w.word.lower().rstrip(".,!?;:") == "ixe" else w.word
+                token = _escape_ass_text(disp_word.upper())
                 if idx == active_idx:
                     parts.append(
                         f"{{\\c{highlight_bgr}\\fscx108\\fscy108}}{token}{{\\c{base_bgr}\\fscx100\\fscy100}}"
