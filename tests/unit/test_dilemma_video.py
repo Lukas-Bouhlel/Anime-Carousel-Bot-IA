@@ -347,6 +347,25 @@ def test_gif_watermark_text_scoring_and_bad_hints(tmp_path: Path) -> None:
         assert score_gif_text_watermark(im_w) >= 2
 
 
+def test_strict_word_boundary_and_anime_context_rejects_sunglasses_and_robots() -> None:
+    from bot.services.dilemma_video import _character_matches_candidate
+
+    # Previously matched `sung` inside `sunglasses`!
+    assert _character_matches_candidate("Sung Jinwoo", "https://gifdb.com/images/high/sunglasses-beach.gif", "sunglasses") is False
+    assert _character_matches_candidate("Sung Jinwoo", "https://media.tenor.com/abc/sung-generic.gif", "sung") is False
+    assert _character_matches_candidate("Sung Jinwoo", "https://media.tenor.com/abc/sung-jinwoo-solo-leveling.gif", "sung jinwoo") is True
+    assert _character_matches_candidate("Sung Jin-Woo", "https://media.tenor.com/abc/solo-leveling-jinwoo.gif", "jinwoo") is True
+    # Ambiguous dictionary name `Chrome` must have anime/franchise context!
+    assert _character_matches_candidate("Chrome", "https://media.tenor.com/abc/chrome-robot-3d.gif", "chrome") is False
+    assert _character_matches_candidate("Chrome", "https://media.tenor.com/abc/chrome-dr-stone-anime.gif", "chrome dr stone") is True
+    # `Ban` must NOT match `bankai` or `banana`!
+    assert _character_matches_candidate("Ban", "https://media.tenor.com/abc/ichigo-bankai.gif", "bankai") is False
+    assert _character_matches_candidate("Ban", "https://media.tenor.com/abc/ban-seven-deadly-sins.gif", "ban seven deadly sins") is True
+    # Unverified/off-topic GIPHY real slugs (like Dante from Devil May Cry) MUST be rejected for Sung Jinwoo!
+    assert _character_matches_candidate("Sung Jinwoo", "https://media.giphy.com/media/abc/giphy.gif", "devil may cry dante netflix") is False
+    assert _character_matches_candidate("Sung Jinwoo", "https://media.giphy.com/media/XlcHZaLeH29OTvRd1z/giphy.gif", "jinwoo sololeveling sungjinwoo") is True
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 

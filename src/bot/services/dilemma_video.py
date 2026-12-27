@@ -832,30 +832,114 @@ def _search_gif_candidates_sync(query: str, *, max_results: int = 12) -> list[tu
     return []
 
 
+_NON_ANIME_TERMS: Final[tuple[str, ...]] = (
+    "spiderman",
+    "spider-man",
+    "batman",
+    "marvel",
+    "dc-comics",
+    "iron-man",
+    "avengers",
+    "fortnite",
+    "minecraft",
+    "roblox",
+    "valorant",
+    "overwatch",
+    "warframe",
+    "halo",
+    "cyberpunk",
+    "disney",
+    "pixar",
+    "spongebob",
+    "simpsons",
+    "family-guy",
+    "south-park",
+    "sunglass",
+    "beach",
+    "vacation",
+    "google-chrome",
+    "browser",
+    "software",
+)
+
+# Common English/dictionary words or surnames that must require anime/manga context
+# (never fetch bare `gifdb.com/chrome` or match bare `sung` inside `sunglasses`!).
+_AMBIGUOUS_CHARACTER_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "chrome", "ban", "mob", "light", "power", "law", "ace", "king", "pain", "cell",
+        "zero", "spike", "robin", "brook", "ash", "gray", "grey", "rock", "lee", "happy",
+        "hawk", "hawks", "stark", "fern", "blade", "scar", "greed", "lust", "envy", "pride",
+        "sloth", "wrath", "gluttony", "stain", "smoke", "sugar", "ice", "fire", "leaf",
+        "moon", "sun", "star", "sky", "wolf", "fox", "bear", "lion", "cat", "dog", "bird",
+        "sung", "jin", "sin", "ray", "kai", "rem", "ram", "rim", "red", "black", "white",
+        "gold", "silver", "all", "might", "happy", "luck",
+    }
+)
+
+
+def _has_whole_token(hay: str, token: str) -> bool:
+    return bool(re.search(rf"(?:^|[^a-z0-9]){re.escape(token)}(?:[^a-z0-9]|$)", hay))
+
+
+def _has_anime_context(hay: str) -> bool:
+    if _has_whole_token(hay, "anime") or _has_whole_token(hay, "manga"):
+        return True
+    for aliases in _ANIME_ALIASES_MAP.values():
+        if any(a in hay for a in aliases):
+            return True
+    return False
+
+
 def _character_matches_candidate(character_name: str, url: str, title: str) -> bool:
-    """Strictly ensure a GIF result belongs to the named character (never e.g. Spider-Man for Muzan)."""
+    """Strictly ensure a GIF matches the named anime/manga character (whole words, no false hits)."""
     cleaned_name = _clean_character_name(character_name)
     raw_tokens = re.findall(r"[a-z0-9]+", cleaned_name.lower())
-    tokens = [t for t in raw_tokens if len(t) >= 2]
     if not raw_tokens:
         return True
     hay = f"{url} {title}".lower()
-    # Reject obvious unrelated franchises
-    if any(bad in hay for bad in ("spiderman", "spider-man", "batman", "marvel", "fortnite", "minecraft")):
+
+    # Reject non-anime brands, games, western cartoons, beach/sunglasses stock GIFs, etc.
+    if any(bad in hay for bad in _NON_ANIME_TERMS):
         return False
-    # Special handling for Death Note's "L" / "L Lawliet" (avoids matching random single-letter URLs)
+
+    # Special handling for Death Note's "L" / "L Lawliet"
     if raw_tokens == ["l"] or ("l" in raw_tokens and "lawliet" in raw_tokens):
-        if "lawliet" in hay:
+        if _has_whole_token(hay, "lawliet"):
             return True
-        return bool(
-            re.search(r"death[-_\s]?note", hay)
-            and re.search(r"(?:^|[^a-z])l(?:[^a-z]|$)", hay)
-        )
+        return bool(re.search(r"death[-_\s]?note", hay) and _has_whole_token(hay, "l"))
+
+    # Handle hyphenated Korean name "Sung Jin-Woo" <-> "jinwoo" / "sungjinwoo"
+    tokens = [t for t in raw_tokens if len(t) >= 2]
+    if "jin" in tokens and "woo" in tokens and "jinwoo" not in tokens:
+        tokens.append("jinwoo")
+    if "sung" in tokens and ("jinwoo" in tokens or ("jin" in tokens and "woo" in tokens)):
+        if "sungjinwoo" not in tokens:
+            tokens.append("sungjinwoo")
     if not tokens:
         return False
-    return any(tok in hay for tok in tokens if len(tok) >= 3) or any(
-        bool(re.search(rf"(?:^|[^a-z]){re.escape(tok)}(?:[^a-z]|$)", hay)) for tok in tokens
-    )
+
+    # Whole-word matching ONLY (prevents `sung` matching `sunglasses`, `ban` matching `bankai`, etc.)
+    matched = [tok for tok in tokens if _has_whole_token(hay, tok)]
+    if not matched:
+        return False
+
+    # Single-word character name
+    if len(raw_tokens) == 1:
+        tok = raw_tokens[0]
+        if tok in _AMBIGUOUS_CHARACTER_NAMES:
+            return _has_anime_context(hay)
+        return True
+
+    # Multi-word character name: require 2+ matched tokens, OR a distinctive non-ambiguous surname/token
+    if len(matched) >= 2:
+        return True
+    # Single matched token must NOT be an ambiguous word like `sung`, `all`, `rock`, `red`...
+    if "sungjinwoo" in matched or "jinwoo" in matched:
+        return True
+    m_tok = matched[0]
+    if m_tok in _AMBIGUOUS_CHARACTER_NAMES:
+        return False
+    return len(m_tok) >= 4
 
 
 _FUNNY_GIF_TOKENS: Final[tuple[str, ...]] = (
@@ -1006,6 +1090,8 @@ async def _fetch_giphy_candidates(
     slug: str,
     character_label: str,
 ) -> list[tuple[str, str]]:
+    """Extract real `(media_url, giphy_slug)` pairs from GIPHY search HTML (zero fake labels)."""
+    del character_label  # intentionally never stamp unverified results with the query label!
     if not slug:
         return []
     try:
@@ -1014,16 +1100,17 @@ async def _fetch_giphy_candidates(
             return []
     except httpx.HTTPError:
         return []
-    urls = list(
-        dict.fromkeys(
-            re.findall(
-                r"https://media\d*\.giphy\.com/media/(?:v1\.[^/\"\\]+/)?[A-Za-z0-9]+/giphy\.gif",
-                r.text,
-            )
-        )
-    )
-    # Tag with the searched character label so strict matcher recognizes opaque GIPHY IDs.
-    return [(u, f"{character_label} {slug.replace('-', ' ')}") for u in urls[:20]]
+    pairs = re.findall(r"giphy\.com/gifs/([a-z0-9-]+)-([A-Za-z0-9]{10,22})", r.text)
+    out: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    for gif_slug, gid in pairs:
+        if gid in seen_ids:
+            continue
+        seen_ids.add(gid)
+        out.append((f"https://media.giphy.com/media/{gid}/giphy.gif", gif_slug.replace("-", " ")))
+        if len(out) >= 25:
+            break
+    return out
 
 
 async def _fetch_icegif_candidates(client: httpx.AsyncClient, slug: str) -> list[tuple[str, str]]:
@@ -1048,39 +1135,64 @@ async def _gather_direct_gif_candidates(
     *,
     funny_mode: bool,
 ) -> list[tuple[str, str]]:
-    """Query GIFDB + Tenor + GIPHY + IceGIF concurrently for rich HD anime GIF coverage."""
+    """Query GIFDB + Tenor + GIPHY + IceGIF concurrently using strictly anime-scoped slugs."""
     char = _clean_character_name(character_name)
+    raw_parts = re.findall(r"[a-z0-9]+", char.lower())
     char_slug = _slugify_gif_query(char)
     q_slug = _slugify_gif_query(query)
-    first_slug = _slugify_gif_query(char.split()[0]) if char.split() else ""
-    last_slug = _slugify_gif_query(char.split()[-1]) if len(char.split()) >= 2 else ""
+    is_single_ambiguous = len(raw_parts) == 1 and raw_parts[0] in _AMBIGUOUS_CHARACTER_NAMES
+    # For multi-word names, normalize hyphenated `Sung Jin-Woo` -> `sung-jin-woo` / `jinwoo`,
+    # and NEVER search bare `first_slug` (which caused `sung` -> beach sunglasses!).
+    distinct_last = ""
+    if len(raw_parts) >= 2:
+        if "jin" in raw_parts and "woo" in raw_parts:
+            distinct_last = "jinwoo"
+        elif raw_parts[-1] not in _AMBIGUOUS_CHARACTER_NAMES and len(raw_parts[-1]) >= 4:
+            distinct_last = raw_parts[-1]
 
     tasks: list[Any] = []
-    if funny_mode and char_slug:
+    if len(raw_parts) >= 2 and "sung" in raw_parts and "jinwoo" in raw_parts:
+        tasks.append(_fetch_gifdb_candidates(client, "sung-jin-woo"))
+        tasks.append(_fetch_tenor_candidates(client, "sung-jin-woo"))
+    if len(raw_parts) >= 2 and "jin" in raw_parts and "woo" in raw_parts:
+        tasks.append(_fetch_gifdb_candidates(client, "sung-jin-woo"))
+        tasks.append(_fetch_tenor_candidates(client, "sung-jin-woo"))
+    if funny_mode and char_slug and not is_single_ambiguous:
         tasks.extend(
             [
                 _fetch_tenor_candidates(client, f"{char_slug}-dancing"),
                 _fetch_tenor_candidates(client, f"{char_slug}-funny"),
-                _fetch_giphy_candidates(client, f"{char_slug}-funny", char),
+                _fetch_giphy_candidates(client, f"{char_slug}-funny-anime", char),
             ]
         )
     if char_slug:
-        tasks.extend(
-            [
-                _fetch_gifdb_candidates(client, char_slug),
-                _fetch_tenor_candidates(client, char_slug),
-                _fetch_giphy_candidates(client, f"{char_slug}-anime", char),
-                _fetch_icegif_candidates(client, char_slug),
-            ]
-        )
+        if is_single_ambiguous:
+            # Ambiguous word like `chrome` or `ban`: ALWAYS require `-anime` or full franchise query!
+            anime_ctx_slug = q_slug if (q_slug and q_slug != char_slug) else f"{char_slug}-anime"
+            tasks.extend(
+                [
+                    _fetch_tenor_candidates(client, anime_ctx_slug),
+                    _fetch_tenor_candidates(client, f"{char_slug}-anime"),
+                    _fetch_giphy_candidates(client, anime_ctx_slug, f"{char} {anime_ctx_slug}"),
+                    _fetch_giphy_candidates(client, f"{char_slug}-anime", f"{char} anime"),
+                ]
+            )
+        else:
+            tasks.extend(
+                [
+                    _fetch_gifdb_candidates(client, char_slug),
+                    _fetch_tenor_candidates(client, char_slug),
+                    _fetch_giphy_candidates(client, f"{char_slug}-anime", f"{char} anime"),
+                    _fetch_icegif_candidates(client, char_slug),
+                ]
+            )
     if q_slug and q_slug != char_slug:
         tasks.append(_fetch_tenor_candidates(client, q_slug))
-    if last_slug and last_slug != char_slug:
-        tasks.append(_fetch_gifdb_candidates(client, last_slug))
-        tasks.append(_fetch_tenor_candidates(client, last_slug))
-    if first_slug and first_slug not in {char_slug, last_slug}:
-        tasks.append(_fetch_gifdb_candidates(client, first_slug))
-        tasks.append(_fetch_icegif_candidates(client, first_slug))
+        tasks.append(_fetch_gifdb_candidates(client, q_slug))
+    if distinct_last and distinct_last != char_slug:
+        tasks.append(_fetch_gifdb_candidates(client, distinct_last))
+        tasks.append(_fetch_tenor_candidates(client, distinct_last))
+        tasks.append(_fetch_giphy_candidates(client, f"{distinct_last}-anime", f"{char} anime"))
 
     if not tasks:
         return []
