@@ -1097,6 +1097,178 @@ async def _gather_direct_gif_candidates(
     return merged
 
 
+_BAD_GIF_HINTS: Final[tuple[str, ...]] = (
+    "mashed",
+    "ifunny",
+    "imgflip",
+    "kapwing",
+    "makeagif",
+    "freegifmaker",
+    "mematic",
+    "caption",
+    "subtitle",
+    "lyric",
+    "twixtor",
+    "amv",
+    "tiktok",
+    "capcut",
+    "watermark",
+    "quote",
+    "pov-",
+    "when-you",
+    "me-when",
+    "says-",
+    "nerd",
+    "-edit",
+    "edit-",
+)
+
+_CHANNEL_HANDLE: Final[str] = "@actumangaanime"
+_AVATAR_CACHE: list[Image.Image | None] = []
+
+
+def _load_channel_avatar(size: int = 34) -> Image.Image | None:
+    """Load and cache circular channel avatar from `data/profile_photo/` for the bottom flag."""
+    if _AVATAR_CACHE:
+        cached = _AVATAR_CACHE[0]
+        return cached.copy() if cached is not None else None
+    found: Image.Image | None = None
+    for folder in (Path("data/profile_photo"), Path("data/photo_profile")):
+        if not folder.is_dir():
+            continue
+        imgs = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"})
+        if imgs:
+            try:
+                with Image.open(imgs[0]) as raw:
+                    sq = raw.convert("RGBA")
+                    side = min(sq.width, sq.height)
+                    left = (sq.width - side) // 2
+                    top = (sq.height - side) // 2
+                    sq = sq.crop((left, top, left + side, top + side)).resize((size, size), Image.Resampling.LANCZOS)
+                    mask = Image.new("L", (size, size), 0)
+                    ImageDraw.Draw(mask).ellipse([0, 0, size - 1, size - 1], fill=175)
+                    sq.putalpha(mask)
+                    found = sq
+                    break
+            except Exception:
+                continue
+    _AVATAR_CACHE.append(found)
+    return found.copy() if found is not None else None
+
+
+def _draw_channel_flag(bg: Image.Image, fonts_dir: Path | None) -> None:
+    """Draw a sleek semi-transparent `@actumangaanime` flag centered in the bottom red band."""
+    overlay = Image.new("RGBA", bg.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    font = _load_font(28, "sub", fonts_dir)
+    bbox = od.textbbox((0, 0), _CHANNEL_HANDLE, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+
+    avatar = _load_channel_avatar(34)
+    av_w = (avatar.width + 12) if avatar is not None else 0
+    pad_x = 22
+    pill_w = av_w + tw + pad_x * 2
+    pill_h = max(48, th + 20)
+    cx, cy = SLIDE_WIDTH // 2, 1852
+    box = [cx - pill_w // 2, cy - pill_h // 2, cx + pill_w // 2, cy + pill_h // 2]
+
+    od.rounded_rectangle(box, radius=pill_h // 2, fill=(10, 12, 18, 78), outline=(255, 255, 255, 68), width=2)
+    tx = box[0] + pad_x
+    if avatar is not None:
+        overlay.alpha_composite(avatar, (int(tx), int(cy - avatar.height // 2)))
+        tx += avatar.width + 12
+    od.text((tx, cy - 1), _CHANNEL_HANDLE, font=font, fill=(255, 255, 255, 178), anchor="lm")
+
+    base_rgba = bg.convert("RGBA")
+    base_rgba.alpha_composite(overlay)
+    bg.paste(base_rgba.convert("RGB"))
+
+
+def _gif_has_bad_url_hint(url: str, title: str) -> bool:
+    hay = f"{url} {title}".lower()
+    return any(bad in hay for bad in _BAD_GIF_HINTS)
+
+
+def score_gif_text_watermark(im: Image.Image) -> int:
+    """Fast pure-PIL score estimating embedded text, subtitles, or static `@handle` watermarks.
+
+    Scans at near-native width (up to 640px, never tiny 320px) so small corner tags like
+    `freegifmaker.me`, `@handle`, `MASHED`, or `YUGIEH` stay razor-sharp and are caught cleanly.
+    Returns `0` for clean anime footage; higher values indicate likely captions or watermarks.
+    """
+    n_frames = max(1, getattr(im, "n_frames", 1))
+    sample_idxs = sorted({0, n_frames // 2, n_frames - 1})
+    scale = min(1.0, 640.0 / max(1, im.width))
+    tw = max(160, int(round(im.width * scale)))
+    th = max(90, int(round(im.height * scale)))
+    frames: list[list[int]] = []
+    for idx in sample_idxs:
+        try:
+            im.seek(idx)
+            gray = im.convert("L").resize((tw, th), Image.Resampling.BILINEAR)
+            data_fn = getattr(gray, "get_flattened_data", None)
+            frames.append(list(data_fn() if callable(data_fn) else gray.getdata()))
+        except Exception:
+            continue
+    if not frames:
+        return 0
+
+    def _px(buf: list[int], x: int, y: int) -> int:
+        return buf[y * tw + x]
+
+    # 1) Caption/subtitle stroke rows in lower third (bright white/yellow text next to dark outline)
+    caption_rows = 0
+    mid = frames[len(frames) // 2]
+    y_cap0, y_cap1 = int(th * 0.72), th - 2
+    x_cap0, x_cap1 = int(tw * 0.06), int(tw * 0.94)
+    for y in range(y_cap0, y_cap1, 2):
+        flips = 0
+        for x in range(x_cap0, x_cap1 - 1):
+            a = _px(mid, x, y)
+            b = _px(mid, x + 1, y)
+            if abs(a - b) >= 65 and (a >= 180 or b >= 180) and (a <= 105 or b <= 105):
+                flips += 1
+        if flips >= 12:
+            caption_rows += 1
+
+    # 2) Static watermark/handle edges across ALL 4 corners + bottom-center band
+    static_score = 0
+    if len(frames) >= 2:
+        f0, f1 = frames[0], frames[-1]
+        global_diff = sum(abs(f0[i] - f1[i]) for i in range(0, tw * th, 53))
+        if global_diff > 600:
+            regions = (
+                (int(tw * 0.65), tw - 2, 2, int(th * 0.16)),          # top-right (MASHED / TV logo)
+                (2, int(tw * 0.35), 2, int(th * 0.16)),               # top-left
+                (2, int(tw * 0.36), int(th * 0.84), th - 2),          # bottom-left (YUGIEH / logo)
+                (int(tw * 0.60), tw - 2, int(th * 0.84), th - 2),     # bottom-right (freegifmaker.me)
+                (int(tw * 0.28), int(tw * 0.72), int(th * 0.86), th - 2),  # bottom-center (@handle)
+            )
+            for x0, x1, y0, y1 in regions:
+                hits = 0
+                for y in range(y0, y1, 2):
+                    for x in range(x0, x1 - 1):
+                        a0 = _px(f0, x, y)
+                        b0 = _px(f0, x + 1, y)
+                        # Crisp letter strokes (bright white/light text with dark edge/background)
+                        if abs(a0 - b0) >= 50 and (a0 >= 165 or b0 >= 165) and (a0 <= 125 or b0 <= 125):
+                            if abs(a0 - _px(f1, x, y)) <= 10 and abs(b0 - _px(f1, x + 1, y)) <= 10:
+                                hits += 1
+                if hits >= 12:
+                    static_score += 2
+                elif hits >= 7:
+                    static_score += 1
+
+    score = 0
+    if caption_rows >= 3:
+        score += 3
+    elif caption_rows >= 1:
+        score += 1
+    score += static_score
+    return score
+
+
 async def fetch_character_gif(
     character_name: str,
     query: str,
@@ -1107,7 +1279,7 @@ async def fetch_character_gif(
     funny_mode: bool = False,
     serious_only: bool = False,
 ) -> Path:
-    """Fetch a STRICT animated 16:9 HD `.gif` across GIFDB, Tenor, GIPHY, IceGIF & DDGS."""
+    """Fetch a STRICT clean 16:9 HD animated `.gif` (rejects captions, `@handles`, watermarks)."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -1115,67 +1287,87 @@ async def fetch_character_gif(
         )
     }
     clean_char = _clean_character_name(character_name)
-    best_relaxed: tuple[bytes, float, int, str] | None = None
+    # Track best clean candidate, best slightly noisy fallback, relaxed aspect, and dup fallback
+    best_clean_scored: tuple[int, float, bytes, str] | None = None  # (text_score, ratio_dist, bytes, digest)
+    best_relaxed: tuple[int, float, int, bytes, str] | None = None
     best_dup: tuple[bytes, float, str] | None = None
+    checked_hd = 0
     seen_urls: set[str] = set()
+
+    def _consider_bytes(raw_bytes: bytes, *, skip_dups: bool = True) -> Path | None:
+        nonlocal best_clean_scored, best_relaxed, best_dup, checked_hd
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        is_dup = exclude_sha256 is not None and digest in exclude_sha256
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
+                return None
+            if not is_landscape_16_9(im.width, im.height, strict=False):
+                return None
+            is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
+            ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
+            if is_dup:
+                if skip_dups and is_strict_16_9 and im.width >= 320:
+                    if best_dup is None or ratio_dist < best_dup[1]:
+                        best_dup = (raw_bytes, ratio_dist, digest)
+                return None
+            txt_score = score_gif_text_watermark(im)
+            if is_strict_16_9 and im.width >= 380 and im.height >= 200:
+                checked_hd += 1
+                if txt_score == 0:
+                    if exclude_sha256 is not None:
+                        exclude_sha256.add(digest)
+                    dest = out_dir / f"{stem}.gif"
+                    dest.write_bytes(raw_bytes)
+                    return dest
+                if best_clean_scored is None or (txt_score, ratio_dist) < (best_clean_scored[0], best_clean_scored[1]):
+                    best_clean_scored = (txt_score, ratio_dist, raw_bytes, digest)
+                return None
+            if im.width >= 260 and (
+                best_relaxed is None
+                or (txt_score, ratio_dist, -im.width) < (best_relaxed[0], best_relaxed[1], -best_relaxed[2])
+            ):
+                best_relaxed = (txt_score, ratio_dist, im.width, raw_bytes, digest)
+        return None
 
     async with httpx.AsyncClient(follow_redirects=True, headers=headers) as client:
         # Phase 1: fast concurrent lookup across GIFDB (unbranded HD), Tenor, GIPHY & IceGIF
         direct_candidates = await _gather_direct_gif_candidates(
             client, clean_char, query, funny_mode=funny_mode
         )
-        candidate_batches: list[list[tuple[str, str]]] = [direct_candidates]
+        direct_candidates.sort(
+            key=lambda pair: (
+                0 if _gif_has_bad_url_hint(pair[0], pair[1]) else 1,
+                *_rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
+            ),
+            reverse=True,
+        )
+        for u, title in direct_candidates:
+            if u in seen_urls or not _character_matches_candidate(clean_char, u, title):
+                continue
+            seen_urls.add(u)
+            if _gif_has_bad_url_hint(u, title) and best_clean_scored is not None:
+                continue
+            try:
+                r = await client.get(u, timeout=14.0)
+                if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
+                    continue
+                hit = _consider_bytes(r.content, skip_dups=True)
+                if hit is not None:
+                    return hit
+                if checked_hd >= 14 and best_clean_scored is not None:
+                    break
+            except Exception:
+                continue
 
-        for batch in candidate_batches:
-            batch.sort(
-                key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
-                reverse=True,
-            )
-            for u, title in batch:
-                if u in seen_urls:
-                    continue
-                seen_urls.add(u)
-                if not _character_matches_candidate(clean_char, u, title):
-                    continue
-                try:
-                    r = await client.get(u, timeout=14.0)
-                    if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
-                        continue
-                    digest = hashlib.sha256(r.content).hexdigest()
-                    is_dup = exclude_sha256 is not None and digest in exclude_sha256
-                    with Image.open(io.BytesIO(r.content)) as im:
-                        if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
-                            continue
-                        if not is_landscape_16_9(im.width, im.height, strict=False):
-                            continue
-                        is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
-                        ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
-                        if is_dup:
-                            if is_strict_16_9 and im.width >= 320:
-                                if best_dup is None or ratio_dist < best_dup[1]:
-                                    best_dup = (r.content, ratio_dist, digest)
-                            continue
-                        if is_strict_16_9 and im.width >= 380 and im.height >= 200:
-                            if exclude_sha256 is not None:
-                                exclude_sha256.add(digest)
-                            dest = out_dir / f"{stem}.gif"
-                            dest.write_bytes(r.content)
-                            return dest
-                        if im.width >= 260 and (
-                            best_relaxed is None
-                            or (ratio_dist < best_relaxed[1] - 0.1)
-                            or (abs(ratio_dist - best_relaxed[1]) <= 0.1 and im.width > best_relaxed[2])
-                        ):
-                            best_relaxed = (r.content, ratio_dist, im.width, digest)
-                except Exception:
-                    continue
-
-        # Phase 2: only fall back to DDGS if all 4 direct GIF libraries returned no crisp 16:9 GIF
-        if best_relaxed is None and best_dup is None:
+        # Phase 2: only fall back to DDGS if all 4 direct GIF libraries found nothing usable
+        if best_clean_scored is None and best_relaxed is None and best_dup is None:
             for q in _build_gif_queries(clean_char, query, funny_mode=funny_mode):
                 ddgs_batch = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
                 ddgs_batch.sort(
-                    key=lambda pair: _rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
+                    key=lambda pair: (
+                        0 if _gif_has_bad_url_hint(pair[0], pair[1]) else 1,
+                        *_rank_gif_candidate(pair, funny_mode=funny_mode, serious_only=serious_only),
+                    ),
                     reverse=True,
                 )
                 for u, title in ddgs_batch:
@@ -1186,31 +1378,25 @@ async def fetch_character_gif(
                         r = await client.get(u, timeout=12.0)
                         if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                             continue
-                        digest = hashlib.sha256(r.content).hexdigest()
-                        if exclude_sha256 is not None and digest in exclude_sha256:
-                            continue
-                        with Image.open(io.BytesIO(r.content)) as im:
-                            if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
-                                continue
-                            if not is_landscape_16_9(im.width, im.height, strict=False):
-                                continue
-                            if is_landscape_16_9(im.width, im.height, strict=True) and im.width >= 380:
-                                if exclude_sha256 is not None:
-                                    exclude_sha256.add(digest)
-                                dest = out_dir / f"{stem}.gif"
-                                dest.write_bytes(r.content)
-                                return dest
-                            ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
-                            if im.width >= 260 and best_relaxed is None:
-                                best_relaxed = (r.content, ratio_dist, im.width, digest)
+                        hit = _consider_bytes(r.content, skip_dups=False)
+                        if hit is not None:
+                            return hit
+                        if checked_hd >= 6 and best_clean_scored is not None:
+                            break
                     except Exception:
                         continue
 
+    if best_clean_scored is not None:
+        if exclude_sha256 is not None:
+            exclude_sha256.add(best_clean_scored[3])
+        dest = out_dir / f"{stem}.gif"
+        dest.write_bytes(best_clean_scored[2])
+        return dest
     if best_relaxed is not None:
         if exclude_sha256 is not None:
-            exclude_sha256.add(best_relaxed[3])
+            exclude_sha256.add(best_relaxed[4])
         dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(best_relaxed[0])
+        dest.write_bytes(best_relaxed[3])
         return dest
     if best_dup is not None:
         dest = out_dir / f"{stem}.gif"
@@ -1537,6 +1723,7 @@ def render_dilemma_layers(
     for box in (_TOP_BOX, _BOT_BOX):
         bd.rounded_rectangle([box[0] - 5, box[1] - 5, box[2] + 5, box[3] + 5], radius=16, fill=(255, 255, 255))
         bd.rounded_rectangle(list(box), radius=12, fill=(14, 16, 24))
+    _draw_channel_flag(bg, fdir)
     bg_buf = io.BytesIO()
     bg.save(bg_buf, format="PNG")
 

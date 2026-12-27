@@ -313,6 +313,40 @@ def test_multisource_gif_ranking_and_slugify() -> None:
     assert _rank_gif_candidate(gifdb_branded, funny_mode=False) > _rank_gif_candidate(tenor_tiny, funny_mode=False)
 
 
+def test_gif_watermark_text_scoring_and_bad_hints(tmp_path: Path) -> None:
+    from PIL import ImageDraw
+
+    from bot.services.dilemma_video import _gif_has_bad_url_hint, score_gif_text_watermark
+
+    assert _gif_has_bad_url_hint("https://gifdb.com/mashed-kaiba-nerd.gif", "kaiba") is True
+    assert _gif_has_bad_url_hint("https://gifdb.com/images/high/tanjiro-hinokami-kagura.gif", "tanjiro") is False
+
+    # Synthetic moving anime GIF with NO text => score 0
+    clean_frames = []
+    for k in range(3):
+        fr = Image.new("RGB", (480, 270), (20 + k * 25, 40, 80 + k * 20))
+        ImageDraw.Draw(fr).ellipse([40 + k * 90, 50, 140 + k * 90, 150], fill=(200, 90, 40))
+        clean_frames.append(fr)
+    clean_path = tmp_path / "clean.gif"
+    clean_frames[0].save(clean_path, save_all=True, append_images=clean_frames[1:], loop=0, duration=100)
+
+    # Same moving GIF WITH a static white/black `@handle` watermark bar => score > 0
+    wm_frames = []
+    for fr in clean_frames:
+        wf = fr.copy()
+        d = ImageDraw.Draw(wf)
+        d.rectangle([170, 232, 310, 260], fill=(10, 10, 10))
+        for x in range(178, 300, 8):
+            d.rectangle([x, 236, x + 3, 256], fill=(250, 250, 250))
+        wm_frames.append(wf)
+    wm_path = tmp_path / "wm.gif"
+    wm_frames[0].save(wm_path, save_all=True, append_images=wm_frames[1:], loop=0, duration=100)
+
+    with Image.open(clean_path) as im_c, Image.open(wm_path) as im_w:
+        assert score_gif_text_watermark(im_c) == 0
+        assert score_gif_text_watermark(im_w) >= 2
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
