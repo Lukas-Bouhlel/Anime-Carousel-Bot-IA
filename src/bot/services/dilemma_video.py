@@ -1652,6 +1652,42 @@ async def _pick_best_gif_with_gemini(
     return 0
 
 
+def _canonical_gif_id(url: str) -> str:
+    """Normalize CDN variants (GIFDB branded vs clean, Tenor size codes, GIPHY hosts) to one ID."""
+    u = url.split("?", 1)[0].strip().lower()
+    m_db = re.search(r"gifdb\.com/images/(?:branded/)?high/([a-z0-9_-]+)\.gif", u)
+    if m_db:
+        return f"gifdb:{m_db.group(1)}"
+    m_tn = re.search(r"tenor\.com/(?:m/)?([a-z0-9_-]+?)aaa[a-z]{2}/", u)
+    if m_tn:
+        return f"tenor:{m_tn.group(1)}"
+    m_gp = re.search(r"giphy\.com/media/(?:v1\.[^/]+/)?([a-z0-9]+)/", u)
+    if m_gp:
+        return f"giphy:{m_gp.group(1)}"
+    return u
+
+
+def _gif_dhash(im: Image.Image) -> int:
+    """Compute a 64-bit perceptual difference hash on the mid frame (catches re-encoded dupes)."""
+    nf = max(1, getattr(im, "n_frames", 1))
+    im.seek(min(nf // 2, nf - 1))
+    gray = im.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    data_fn = getattr(gray, "get_flattened_data", None)
+    px = list(data_fn() if callable(data_fn) else gray.getdata())
+    bits = 0
+    for y in range(8):
+        row = y * 9
+        for x in range(8):
+            bits = (bits << 1) | (1 if px[row + x] > px[row + x + 1] else 0)
+    return bits
+
+
+def _is_dhash_duplicate(dhash: int, existing: Sequence[int] | None, *, max_hamming: int = 8) -> bool:
+    if not existing:
+        return False
+    return any((dhash ^ prev).bit_count() <= max_hamming for prev in existing)
+
+
 async def fetch_character_gif(
     character_name: str,
     query: str,
@@ -1659,11 +1695,13 @@ async def fetch_character_gif(
     stem: str,
     *,
     exclude_sha256: set[str] | None = None,
+    exclude_canonical_ids: set[str] | None = None,
+    exclude_dhashes: list[int] | None = None,
     funny_mode: bool = False,
     serious_only: bool = False,
     generator: GeminiCarouselGenerator | None = None,
 ) -> Path:
-    """Take time to pick the prettiest, cleanest, coherent 16:9 HD anime/manga GIF."""
+    """Pick a STRICTLY UNIQUE, prettiest, cleanest 16:9 HD anime/manga GIF (never reuses a clip)."""
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -1671,37 +1709,38 @@ async def fetch_character_gif(
         )
     }
     clean_char = _clean_character_name(character_name)
-    # Pool entries: (txt_score, -beauty_score, ratio_dist, raw_bytes, digest)
-    strict_pool: list[tuple[int, float, float, bytes, str]] = []
-    best_relaxed: tuple[int, float, float, bytes, str] | None = None
-    best_dup: tuple[bytes, float, str] | None = None
+    # Pool entries: (txt_score, -beauty_score, ratio_dist, raw_bytes, digest, canon_id, dhash)
+    strict_pool: list[tuple[int, float, float, bytes, str, str, int]] = []
+    best_relaxed: tuple[int, float, float, bytes, str, str, int] | None = None
     seen_urls: set[str] = set()
     target_pool_size = 5 if generator is not None else 4
     max_checked_hd = 16
 
-    def _consider_bytes(raw_bytes: bytes, *, skip_dups: bool = True) -> None:
-        nonlocal best_relaxed, best_dup
+    def _consider_bytes(raw_bytes: bytes, canon_id: str) -> None:
+        nonlocal best_relaxed
         digest = hashlib.sha256(raw_bytes).hexdigest()
-        is_dup = exclude_sha256 is not None and digest in exclude_sha256
+        if exclude_sha256 is not None and digest in exclude_sha256:
+            return
         with Image.open(io.BytesIO(raw_bytes)) as im:
             if im.format != "GIF" or getattr(im, "n_frames", 1) < 2:
                 return
             if not is_landscape_16_9(im.width, im.height, strict=False):
                 return
+            dhash = _gif_dhash(im)
+            if _is_dhash_duplicate(dhash, exclude_dhashes):
+                return
+            # Also avoid adding two identical clips into the same candidate pool!
+            if any((dhash ^ c[6]).bit_count() <= 8 for c in strict_pool):
+                return
             is_strict_16_9 = is_landscape_16_9(im.width, im.height, strict=True)
             ratio_dist = abs((im.width / im.height) - (16.0 / 9.0))
-            if is_dup:
-                if skip_dups and is_strict_16_9 and im.width >= 320:
-                    if best_dup is None or ratio_dist < best_dup[1]:
-                        best_dup = (raw_bytes, ratio_dist, digest)
-                return
             txt_score = score_gif_text_watermark(im)
             beauty = _gif_beauty_score(im)
             if is_strict_16_9 and im.width >= 380 and im.height >= 200:
-                strict_pool.append((txt_score, -beauty, ratio_dist, raw_bytes, digest))
+                strict_pool.append((txt_score, -beauty, ratio_dist, raw_bytes, digest, canon_id, dhash))
                 return
             if im.width >= 260:
-                cand_r = (txt_score, -beauty, ratio_dist, raw_bytes, digest)
+                cand_r = (txt_score, -beauty, ratio_dist, raw_bytes, digest, canon_id, dhash)
                 if best_relaxed is None or cand_r[:3] < best_relaxed[:3]:
                     best_relaxed = cand_r
 
@@ -1720,6 +1759,9 @@ async def fetch_character_gif(
         for u, title in direct_candidates:
             if u in seen_urls or not _character_matches_candidate(clean_char, u, title):
                 continue
+            canon_id = _canonical_gif_id(u)
+            if exclude_canonical_ids is not None and canon_id in exclude_canonical_ids:
+                continue
             seen_urls.add(u)
             if _gif_has_bad_url_hint(u, title) and strict_pool:
                 continue
@@ -1727,16 +1769,19 @@ async def fetch_character_gif(
                 r = await client.get(u, timeout=14.0)
                 if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                     continue
-                _consider_bytes(r.content, skip_dups=True)
+                _consider_bytes(r.content, canon_id)
                 clean_count = sum(1 for c in strict_pool if c[0] == 0)
                 if clean_count >= target_pool_size or len(strict_pool) >= max_checked_hd:
                     break
             except Exception:
                 continue
 
-        # Phase 2: only fall back to DDGS if all 4 direct GIF libraries found nothing usable
-        if not strict_pool and best_relaxed is None and best_dup is None:
-            for q in _build_gif_queries(clean_char, query, funny_mode=funny_mode):
+        # Phase 2: widen via DDGS while STILL strictly rejecting duplicates!
+        if not strict_pool and best_relaxed is None:
+            extra_queries = _build_gif_queries(clean_char, query, funny_mode=funny_mode)
+            if clean_char:
+                extra_queries.extend([f"{clean_char} reaction anime gif", f"{clean_char} fight anime gif"])
+            for q in dict.fromkeys(extra_queries):
                 ddgs_batch = await asyncio.to_thread(_search_gif_candidates_sync, q, max_results=14)
                 ddgs_batch.sort(
                     key=lambda pair: (
@@ -1748,12 +1793,15 @@ async def fetch_character_gif(
                 for u, title in ddgs_batch:
                     if u in seen_urls or not _character_matches_candidate(clean_char, u, title):
                         continue
+                    canon_id = _canonical_gif_id(u)
+                    if exclude_canonical_ids is not None and canon_id in exclude_canonical_ids:
+                        continue
                     seen_urls.add(u)
                     try:
                         r = await client.get(u, timeout=12.0)
                         if r.status_code != 200 or not (8_000 < len(r.content) <= _MAX_GIF_BYTES):
                             continue
-                        _consider_bytes(r.content, skip_dups=False)
+                        _consider_bytes(r.content, canon_id)
                         if len(strict_pool) >= 4:
                             break
                     except Exception:
@@ -1761,35 +1809,32 @@ async def fetch_character_gif(
                 if strict_pool:
                     break
 
+    def _record_and_save(item: tuple[int, float, float, bytes, str, str, int]) -> Path:
+        if exclude_sha256 is not None:
+            exclude_sha256.add(item[4])
+        if exclude_canonical_ids is not None:
+            exclude_canonical_ids.add(item[5])
+        if exclude_dhashes is not None:
+            exclude_dhashes.append(item[6])
+        dest = out_dir / f"{stem}.gif"
+        dest.write_bytes(item[3])
+        return dest
+
     if strict_pool:
-        # Sort by cleanest first (`txt_score`), then prettiest HD (`-beauty`), then truest 16:9
         strict_pool.sort(key=lambda c: (c[0], c[1], c[2]))
         pick_idx = await _pick_best_gif_with_gemini(
             generator,
-            strict_pool,
+            [(c[0], c[1], c[2], c[3], c[4]) for c in strict_pool],
             clean_char or query,
             funny_mode=funny_mode,
             serious_only=serious_only,
         )
-        chosen = strict_pool[pick_idx]
-        if exclude_sha256 is not None:
-            exclude_sha256.add(chosen[4])
-        dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(chosen[3])
-        return dest
+        return _record_and_save(strict_pool[pick_idx])
     if best_relaxed is not None:
-        if exclude_sha256 is not None:
-            exclude_sha256.add(best_relaxed[4])
-        dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(best_relaxed[3])
-        return dest
-    if best_dup is not None:
-        dest = out_dir / f"{stem}.gif"
-        dest.write_bytes(best_dup[0])
-        return dest
+        return _record_and_save(best_relaxed)
 
     raise VideoBuildError(
-        f"Aucun GIF animé trouvé pour le personnage « {clean_char or query} »."
+        f"Aucun GIF animé unique trouvé pour le personnage « {clean_char or query} »."
     )
 
 
@@ -2774,7 +2819,9 @@ _FRENCH_ANIME_TTS_PHONETICS_CI: Final[dict[str, str]] = {
     "kageyama": "Kaguéyama",
     "gintoki": "Guintoki",
     "kenshin": "Kènchine",
-    "mash": "Mach",
+    "mash": "Mache",
+    "mashle": "Macheule",
+    "burnedead": "Beurnedèd",
     "like": "laïk",
     "likes": "laïke",
     "liker": "laïké",
@@ -2853,6 +2900,8 @@ async def build_dilemma_video(
 
         seg_paths: list[Path] = []
         used_gif_digests: set[str] = set()
+        used_gif_ids: set[str] = set()
+        used_gif_dhashes: list[int] = []
         funny_slots = choose_funny_gif_slots(len(dilemmas))
         logger.info("Dilemma funny/meme GIF slots selected: %s", sorted(funny_slots))
         total_dur = 0.0
@@ -2873,6 +2922,8 @@ async def build_dilemma_video(
                 tmp,
                 f"top_{idx}",
                 exclude_sha256=used_gif_digests,
+                exclude_canonical_ids=used_gif_ids,
+                exclude_dhashes=used_gif_dhashes,
                 funny_mode=(idx, "top") in funny_slots,
                 serious_only=(idx == 0),
                 generator=generator,
@@ -2883,6 +2934,8 @@ async def build_dilemma_video(
                 tmp,
                 f"bot_{idx}",
                 exclude_sha256=used_gif_digests,
+                exclude_canonical_ids=used_gif_ids,
+                exclude_dhashes=used_gif_dhashes,
                 funny_mode=(idx, "bot") in funny_slots,
                 serious_only=(idx == 0),
                 generator=generator,

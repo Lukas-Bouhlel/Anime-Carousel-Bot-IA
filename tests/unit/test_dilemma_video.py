@@ -384,6 +384,42 @@ def test_natural_openers_and_gif_beauty_scoring() -> None:
     assert _gif_beauty_score(vivid) > _gif_beauty_score(dark)
 
 
+def test_canonical_gif_id_dhash_dedup_and_mash_pronunciation() -> None:
+    from bot.services.dilemma_video import (
+        _canonical_gif_id,
+        _gif_dhash,
+        _is_dhash_duplicate,
+        apply_french_anime_tts_phonetics,
+    )
+
+    # Same GIFDB clip unbranded vs branded => IDENTICAL canonical ID!
+    assert _canonical_gif_id("https://gifdb.com/images/high/tatsumaki-opm-abc123.gif") == _canonical_gif_id(
+        "https://gifdb.com/images/branded/high/tatsumaki-opm-abc123.gif"
+    )
+    # Same Tenor clip HD vs thumbnail => IDENTICAL canonical ID!
+    assert _canonical_gif_id("https://media1.tenor.com/m/xyz123AAAAC/tatsumaki.gif") == _canonical_gif_id(
+        "https://media.tenor.com/xyz123AAAAM/tatsumaki.gif"
+    )
+
+    # Visually identical frames (even resized!) => duplicate dHash detected; different art => distinct
+    im1 = Image.new("RGB", (480, 270), (20, 40, 90))
+    from PIL import ImageDraw
+
+    ImageDraw.Draw(im1).rectangle([30, 40, 220, 210], fill=(220, 180, 40))
+    im1_resized = im1.resize((640, 360), Image.Resampling.BILINEAR)
+    im2 = Image.new("RGB", (480, 270), (200, 20, 40))
+    ImageDraw.Draw(im2).ellipse([280, 20, 450, 240], fill=(20, 220, 200))
+    h1 = _gif_dhash(im1)
+    assert _is_dhash_duplicate(_gif_dhash(im1_resized), [h1]) is True
+    assert _is_dhash_duplicate(_gif_dhash(im2), [h1]) is False
+
+    # `Mash` => `Mache` (NOT `Mach`, which French TTS reads as `/mak/`!)
+    assert apply_french_anime_tts_phonetics("Tu obtiens la magie de Mash Burnedead") == (
+        "Tu obtiens la magie de Mache Beurnedèd"
+    )
+    assert apply_french_anime_tts_phonetics("Mashle") == "Macheule"
+
+
 def test_french_anime_tts_phonetics_preserves_word_count_and_french_words() -> None:
     from bot.services.dilemma_video import apply_french_anime_tts_phonetics
 
