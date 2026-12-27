@@ -420,11 +420,27 @@ async def test_write_actu30_script_retries_short_output_and_keeps_outro(tmp_path
     assert "abonnez-vous pour ne pas rater la suite !" in out
     fb = await write_actu30_script(item, None, openers_path=openers_file)
     assert "OLM" not in fb
-    assert "suite de " in fb.lower()
+    assert "partie 2 de la saison 3" in fb.lower()
     assert "elle vous donne envie ?" in fb
     sent_payload = fake_gen._post_json.call_args_list[0].args[1]
     sent_prompt = sent_payload["contents"][0]["parts"][0]["text"]
-    assert "LA SUITE (partie 2)" in sent_prompt
+    assert "la partie 2 de la saison 3" in sent_prompt
+
+    # Cryptic Japanese arc subtitles (e.g. Jujutsu Kaisen: Shimetsu Kaiyuu - Kouhen) -> clear FR label!
+    jjk = Actu30Candidate(
+        title="Jujutsu Kaisen: Shimetsu Kaiyuu - Kouhen",
+        format_label="ANIME",
+        date_label="AUTOMNE 2027",
+        is_official=False,
+        studio="MAPPA",
+        has_trailer=True,
+        description="Suite de la saison 3 de Jujutsu Kaisen.",
+        source_url="https://anilist.co/anime/2",
+        cover_url="https://example.com/jjk.jpg",
+    )
+    jjk_fb = await write_actu30_script(jjk, None, openers_path=openers_file)
+    assert "partie 2 de la saison 3" in jjk_fb.lower()
+    assert "shimetsu" not in jjk_fb.lower() and "kouhen" not in jjk_fb.lower()
 
     sekiro = Actu30Candidate(
         title="Sekiro: No Defeat",
@@ -623,7 +639,8 @@ def test_longer_trailer_picker_and_no_loop_on_short_trailer(tmp_path: Path) -> N
     assert tr_seg.loop_clip is False
     assert tr_seg.duration_s <= 14.4
     fill_assets = [s.asset_path for s in segs if s.beat == 3]
-    assert fill_assets and len(fill_assets) == len(set(fill_assets))
+    # Strictly at most 1 static image before the outro so viewers get more trailer time!
+    assert len(fill_assets) == 1
     cmd = _build_actu30_ffmpeg_cmd("ffmpeg", segs, tmp_path / "v.mp3", tmp_path / "c.ass", tmp_path / "o.mp4", duration_s=28.0)
     assert "-stream_loop" not in cmd
 

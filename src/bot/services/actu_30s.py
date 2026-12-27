@@ -527,18 +527,56 @@ _EN_SPOKEN_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 )
 
 
+_KNOWN_FR_SEQUEL_LABELS: Final[tuple[tuple[tuple[str, ...], str], ...]] = (
+    (("jujutsu kaisen", "shimetsu kaiyuu", "kouhen"), "la partie 2 de la saison 3"),
+    (("jujutsu kaisen", "culling game", "part 2"), "la partie 2 de la saison 3"),
+    (("jujutsu kaisen", "shimetsu kaiyuu", "zenpen"), "la partie 1 de la saison 3"),
+    (("jujutsu kaisen", "culling game", "part 1"), "la partie 1 de la saison 3"),
+)
+
+
+def _human_sequel_label(title: str) -> str | None:
+    """Translate cryptic JP arc subtitles / cour tags into clear French (`la partie 2 de la saison 3`)."""
+    tl = title.lower()
+    for required_tokens, label in _KNOWN_FR_SEQUEL_LABELS:
+        if all(tok in tl for tok in required_tokens):
+            return label
+
+    sm = re.search(r"\bseason\s*(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s+season\b", tl)
+    season_num = (sm.group(1) or sm.group(2)) if sm else None
+    pm = re.search(r"\b(?:cour|part)\s*([1-9])\b|\b([1-9])(?:st|nd|rd|th)\s+(?:cour|part)\b", tl)
+    part_num = (pm.group(1) or pm.group(2)) if pm else None
+    if part_num is None:
+        if re.search(r"\b(?:kouhen|kōhen)\b|後編", tl):
+            part_num = "2"
+        elif re.search(r"\bzenpen\b|前編", tl):
+            part_num = "1"
+    if season_num and part_num:
+        return f"la partie {part_num} de la saison {season_num}"
+    if part_num:
+        return f"la partie {part_num}"
+    return None
+
+
 def _spoken_anime_title(title: str) -> str:
-    """Return a natural spoken French title without English noise words or taglines."""
+    """Return a natural spoken French title without English noise words or cryptic JP arc names."""
     cleaned = re.sub(
-        r"\b(?:cour|part)\s*[2-9]\b|\b[2-9](?:nd|rd|th)\s+(?:cour|part)\b",
+        r"\b(?:cour|part)\s*[1-9]\b|\b[1-9](?:st|nd|rd|th)\s+(?:cour|part)\b",
         "",
         title,
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(r"\b(?:the\s+)?movie\b|\bfilm\s*:", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r":\s*(?:no defeat|sang azur|[a-z]+-hen)\b", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(
+        r":\s*(?:no defeat|sang azur|[a-z]+-hen|shimetsu\s+kaiyuu[^:]*|culling\s+game[^:]*)\b",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[-–:]\s*(?:kouhen|kōhen|zenpen|chuhen)\b|後編|前編", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season)\b", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^the\s+(?=one piece\b)", "", cleaned, flags=re.IGNORECASE)
-    return " ".join(cleaned.split()).strip(" :-") or title
+    return " ".join(cleaned.split()).strip(" :-–") or title
 
 
 _FEM_FIRST_PERSON_SUBS: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
@@ -602,16 +640,11 @@ async def write_actu30_script(
 
     spoken_date = normalize_french_tts_punctuation(item.date_label).rstrip(".")
     status_txt = "officiellement confirmé" if item.is_official else "annoncé"
-    part_match = re.search(
-        r"\b(?:cour|part)\s*([2-9])\b|\b([2-9])(?:nd|rd|th)\s+(?:cour|part)\b",
-        item.title,
-        re.IGNORECASE,
-    )
-    part_num = (part_match.group(1) or part_match.group(2)) if part_match else None
+    sequel_label = _human_sequel_label(item.title)
     spoken_title = _spoken_anime_title(item.title)
     is_fan_anime = item.format_label.upper() == "FAN-ANIME"
     is_film = item.format_label.upper() == "FILM"
-    is_sequel = bool(part_num or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
+    is_sequel = bool(sequel_label or re.search(r"\b(?:season|saison|2nd|3rd|4th)\b", item.title, re.IGNORECASE))
     recent_openers = _load_recent_openers(openers_path)
 
     if is_film:
@@ -636,17 +669,17 @@ async def write_actu30_script(
             f"Ça y est ! Un fan-anime autour de {spoken_title} sort dès {spoken_date} ! ",
             f"Bonne nouvelle ! Un projet fan-anime {spoken_title} arrive dès {spoken_date} ! ",
         )
-    elif part_num:
+    elif sequel_label:
         part_note = (
-            f"PRÉCISION CRITIQUE : c'est LA SUITE (partie {part_num}) — la saison a déjà débuté ! "
-            f"Présente-le OBLIGATOIREMENT comme « la suite de la saison » ou « la partie {part_num} de la saison » "
-            "(ne dis jamais que la saison entière débute maintenant).\n"
+            f"PRÉCISION CRITIQUE : présente cette annonce OBLIGATOIREMENT comme « {sequel_label} de {spoken_title} » "
+            "(c'est LA SUITE — ne dis jamais le sous-titre d'arc japonais comme Shimetsu Kaiyuu, Kouhen, Zenpen ou Shikaku-hen "
+            "car le public français ne le reconnaît pas !).\n"
         )
         lead_options = (
-            f"C'est officiel ! La suite de {spoken_title} (partie {part_num}) arrive le {spoken_date} ! ",
-            f"Enfin ! On l'attendait tellement : la partie {part_num} de {spoken_title} sort le {spoken_date} ! ",
-            f"Bonne nouvelle ! La suite de {spoken_title} est confirmée pour le {spoken_date} ! ",
-            f"Ça y est ! On a la date pour la partie {part_num} de {spoken_title} : {spoken_date} ! ",
+            f"C'est officiel ! {sequel_label.capitalize()} de {spoken_title} arrive dès {spoken_date} ! ",
+            f"Enfin ! On l'attendait tellement : {sequel_label} de {spoken_title} sort dès {spoken_date} ! ",
+            f"Bonne nouvelle ! {sequel_label.capitalize()} de {spoken_title} est confirmée pour {spoken_date} ! ",
+            f"Ça y est ! On a du concret pour {sequel_label} de {spoken_title} : {spoken_date} ! ",
         )
     elif is_sequel:
         part_note = ""
@@ -1039,14 +1072,12 @@ def build_4beat_segments(
             if (trailer_duration_s is not None and trailer_duration_s > 0.0)
             else None
         )
-        # Never loop a short teaser over itself: play it ONCE, then fill remaining seconds
-        # with distinct official HD visuals (zero repeated frames).
+        # Never loop a short teaser over itself: play the trailer as long as possible,
+        # then show AT MOST ONE single visual before the outro (more trailer, fewer stills).
         if usable_trailer_d is not None and usable_trailer_d + 0.25 < body_d:
-            tr_d = max(3.0, min(body_d - 2.0, usable_trailer_d))
+            tr_d = max(3.0, min(body_d - 1.0, usable_trailer_d))
             rem_d = max(1.0, body_d - tr_d)
-            fill_pool = list(image_paths[1:]) if len(image_paths) > 1 else [why_visual]
-            n_fill = min(len(fill_pool), max(1, int(round(rem_d / 3.5))))
-            fill_d = rem_d / n_fill
+            single_fill = image_paths[1] if len(image_paths) > 1 else why_visual
             segs: list[BeatSegment] = [
                 BeatSegment(beat=1, start_s=0.0, duration_s=b1, asset_path=key_visual, overlay_path=ov1, zoom_in=True),
                 BeatSegment(
@@ -1058,24 +1089,24 @@ def build_4beat_segments(
                     zoom_in=False,
                     loop_clip=False,
                 ),
+                BeatSegment(
+                    beat=3,
+                    start_s=b1 + tr_d,
+                    duration_s=rem_d,
+                    asset_path=single_fill,
+                    overlay_path=ov3,
+                    zoom_in=True,
+                ),
+                BeatSegment(
+                    beat=4,
+                    start_s=b1 + tr_d + rem_d,
+                    duration_s=b4,
+                    asset_path=key_visual,
+                    overlay_path=ov4,
+                    zoom_in=True,
+                ),
             ]
-            t_cur = b1 + tr_d
-            for fi in range(n_fill):
-                segs.append(
-                    BeatSegment(
-                        beat=3,
-                        start_s=t_cur,
-                        duration_s=fill_d,
-                        asset_path=fill_pool[fi],
-                        overlay_path=ov3,
-                        zoom_in=(fi % 2 == 0),
-                    )
-                )
-                t_cur += fill_d
-            segs.append(
-                BeatSegment(beat=4, start_s=t_cur, duration_s=b4, asset_path=key_visual, overlay_path=ov4, zoom_in=True)
-            )
-            return segs, 1 + n_fill
+            return segs, 2
 
         return (
             [
