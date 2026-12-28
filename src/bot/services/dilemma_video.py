@@ -1114,15 +1114,15 @@ def _build_dilemma_prompt(
         f"PERSONNAGES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS DANS CETTE VIDÉO) :\n{ban_chars}\n\n"
         f"IDÉES DÉJÀ UTILISÉES RÉCEMMENT (INTERDITES) :\n{ban_ideas}\n\n"
         f"PIOCHE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
-        f"ÉQUILIBRE OBLIGATOIRE sur les {count} dilemmes (dans un ordre rythmé) :\n"
-        "- 1 « facile » (pourcentage réaliste entre 76 et 93)\n"
-        "- 1 « equilibre » (vrai débat, entre 42 et 62)\n"
-        "- 1 « oui_non » UN PEU ABUSÉ ET HYPER MARRANT (style trend TikTok : pouvoir insane mais "
+        f"ÉQUILIBRE OBLIGATOIRE sur les {count} dilemmes (classés du PLUS DUR au plus facile) :\n"
+        "- #1 (tout premier) : 1 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
+        "- #2 (deuxième) : 1 « equilibre » corsé (vrai débat difficile, entre 35 et 55)\n"
+        "- #3 : 1 « oui_non » UN PEU ABUSÉ ET HYPER MARRANT (style trend TikTok : pouvoir insane mais "
         "contrepartie délirante, gênante ou absurde dans la vraie vie — ex : coupe ridicule à vie, "
         "devoir crier le nom de l'attaque en réunion, éternuer du feu sur son canapé, se perdre même "
         "pour aller aux toilettes, dire « Dattebayo » à chaque phrase, dormir dans une boîte en bois… ; "
         "pourcentage réaliste entre 25 et 78)\n"
-        "- 1 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
+        "- #4 : 1 « facile » (pourcentage réaliste entre 76 et 93)\n"
         "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
         "- Faire 5 à 10 mots maximum (lisible instantanément sur 1 seule ligne).\n"
         "- COMMENCER `benefit_text` par une tournure parlée naturelle à la 2e personne : "
@@ -1146,6 +1146,19 @@ def _build_dilemma_prompt(
     )
 
 
+_DIFFICULTY_ORDER_RANK: Final[dict[str, int]] = {
+    "impossible": 0,
+    "equilibre": 1,
+    "oui_non": 2,
+    "facile": 3,
+}
+
+
+def order_dilemmas_hardest_first(items: Sequence[AnimeDilemma]) -> list[AnimeDilemma]:
+    """Place the hardest dilemmas first (slot 1: `impossible` / lowest %, slot 2: next hardest)."""
+    return sorted(items, key=lambda d: (d.percentage, _DIFFICULTY_ORDER_RANK.get(d.difficulty, 2)))
+
+
 async def generate_dilemmas(
     generator: GeminiCarouselGenerator | None,
     *,
@@ -1154,14 +1167,15 @@ async def generate_dilemmas(
 ) -> list[AnimeDilemma]:
     """Generate `count` fresh non-repeating dilemmas + 1 smart mid-video hook (default: 4 + 1 = 5 max)."""
     async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
-        if not include_engagement_hook or not items:
-            return items
-        item_chars = [c for d in items for c in (d.benefit_character, d.downside_character) if c.strip()]
-        item_animes = [a for d in items for a in _infer_animes_from_dilemma(d)]
+        ordered = order_dilemmas_hardest_first(items)
+        if not include_engagement_hook or not ordered:
+            return ordered
+        item_chars = [c for d in ordered for c in (d.benefit_character, d.downside_character) if c.strip()]
+        item_animes = [a for d in ordered for a in _infer_animes_from_dilemma(d)]
         fallback_hook = pick_engagement_hook(avoid_characters=item_chars, avoid_animes=item_animes)
-        hook = await generate_engagement_hook(generator, items, fallback=fallback_hook)
-        mid = len(items) // 2
-        return [*items[:mid], hook, *items[mid:]]
+        hook = await generate_engagement_hook(generator, ordered, fallback=fallback_hook)
+        mid = len(ordered) // 2
+        return [*ordered[:mid], hook, *ordered[mid:]]
 
     if generator is None:
         return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))

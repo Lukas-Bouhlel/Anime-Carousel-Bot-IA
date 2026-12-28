@@ -62,6 +62,9 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
         assert len(items) == 5
         # Mid-video viral hook sits cleanly in the middle (index 2 of 5)
         assert items[2].difficulty in {"partage", "abonne", "enregistre"}
+        # First 2 slots MUST be the hardest dilemmas (slot 1 strictly the hardest / impossible!)
+        assert items[0].difficulty == "impossible"
+        assert items[0].percentage <= items[1].percentage <= items[3].percentage <= items[4].percentage
         diffs = {d.difficulty for d in items}
         assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
         joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
