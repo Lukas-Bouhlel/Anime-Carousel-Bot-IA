@@ -175,7 +175,7 @@ async def handle_dilemma_callback(
         await query.answer("Création de 5 dilemmes (dont 1 hook viral)...")
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "🧠 Génération de <b>4 dilemmes anime équilibrés + 1 hook Abonné / Like-Enreg.-Partage</b> à la fin (5 max)...",
+            "🧠 Génération de <b>4 dilemmes anime équilibrés + 1 hook Abonné / Like-Enreg.-Partage</b> en 3e position (5 max)...",
             None,
         )
         dilemmas = await generate_dilemmas(ai_gen, count=4)

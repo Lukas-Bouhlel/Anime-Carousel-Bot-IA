@@ -1005,7 +1005,7 @@ async def generate_engagement_hook(
 
     base_prompt = (
         "Crée EXACTEMENT 1 dilemme hook viral TikTok (en français naturel, ultra accrocheur et TRÈS COURT) "
-        "qui se place tout à la FIN d'une vidéo de dilemmes anime (en conclusion, pour ne pas couper le jeu).\n"
+        "qui s'intègre au milieu (3e position) d'une vidéo de 5 dilemmes anime sans casser le rythme.\n"
         f"{rule}\n"
         "LONGUEUR STRICTE (texte affiché sur 1 SEULE LIGNE) : `benefit_text` <= 9 mots (max 48 car.), "
         "`downside_text` <= 13 mots (max 70 car.), sans point final.\n"
@@ -1169,7 +1169,7 @@ async def generate_dilemmas(
     count: int = 4,
     include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` fresh non-repeating dilemmas (hardest first) + 1 closing viral hook (default: 4 + 1 = 5 max)."""
+    """Generate `count` fresh non-repeating dilemmas (hardest first) + 1 mid-video viral hook (default: 4 + 1 = 5, hook at #3)."""
     async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         ordered = order_dilemmas_hardest_first(items)
         if not include_engagement_hook or not ordered:
@@ -1178,8 +1178,8 @@ async def generate_dilemmas(
         item_animes = [a for d in ordered for a in _infer_animes_from_dilemma(d)]
         fallback_hook = pick_engagement_hook(avoid_characters=item_chars, avoid_animes=item_animes)
         hook = await generate_engagement_hook(generator, ordered, fallback=fallback_hook)
-        # Keep the engagement hook at the very END so it never interrupts the dilemma game.
-        return [*ordered, hook]
+        mid = len(ordered) // 2
+        return [*ordered[:mid], hook, *ordered[mid:]]
 
     if generator is None:
         return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))

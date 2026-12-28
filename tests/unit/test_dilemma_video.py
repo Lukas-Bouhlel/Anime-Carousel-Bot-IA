@@ -60,11 +60,11 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
     with patch("bot.services.dilemma_video._DILEMMA_HOOK_STATE_PATH", state_p):
         items = await generate_dilemmas(None)
         assert len(items) == 5
-        # Closing viral hook sits at the very END (index 4 of 5) so it never interrupts the game
-        assert items[-1].difficulty in {"partage", "abonne", "enregistre"}
-        # First 4 slots are sorted hardest -> easiest (slot 1 strictly impossible!)
+        # Viral hook sits cleanly in 3rd position (index 2 of 5)
+        assert items[2].difficulty in {"partage", "abonne", "enregistre"}
+        # Non-hook slots are sorted hardest -> easiest (slot 1 strictly impossible!)
         assert items[0].difficulty == "impossible"
-        assert items[0].percentage <= items[1].percentage <= items[2].percentage <= items[3].percentage
+        assert items[0].percentage <= items[1].percentage <= items[3].percentage <= items[4].percentage
         diffs = {d.difficulty for d in items}
         assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
         joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
@@ -75,7 +75,7 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
 
         # Rotation never repeats the previous hook back-to-back
         next_hook = pick_engagement_hook(state_path=state_p)
-        assert (next_hook.benefit_text, next_hook.downside_text) != (items[-1].benefit_text, items[-1].downside_text)
+        assert (next_hook.benefit_text, next_hook.downside_text) != (items[2].benefit_text, items[2].downside_text)
         rot_p = tmp_path / "rot_hooks.json"
         seen = [pick_engagement_hook(state_path=rot_p) for _ in range(len(_ENGAGEMENT_HOOK_DILEMMAS))]
         assert len({(h.benefit_text, h.downside_text) for h in seen}) == len(_ENGAGEMENT_HOOK_DILEMMAS)
