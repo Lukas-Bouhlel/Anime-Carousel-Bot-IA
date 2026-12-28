@@ -31,6 +31,7 @@ class Settings:
     elevenlabs_api_key: str | None = None
     elevenlabs_voice_id: str = "TX3LPaxmHKxFdv7VOQHJ"
     elevenlabs_model_id: str = "eleven_multilingual_v2"
+    nadeshiko_api_key: str | None = None
 
 
 def _parse_admin_ids(raw: str) -> frozenset[int]:
@@ -92,6 +93,7 @@ def load_settings(env_path: str | Path | None = None) -> Settings:
         os.getenv("ELEVEN_LABS_MODEL_ID", "eleven_multilingual_v2").strip()
         or "eleven_multilingual_v2"
     )
+    nadeshiko_api_key = os.getenv("NADESHIKO_API_KEY", "").strip() or None
 
     return Settings(
         bot_token=bot_token,
@@ -112,4 +114,5 @@ def load_settings(env_path: str | Path | None = None) -> Settings:
         elevenlabs_api_key=elevenlabs_api_key,
         elevenlabs_voice_id=elevenlabs_voice_id,
         elevenlabs_model_id=elevenlabs_model_id,
+        nadeshiko_api_key=nadeshiko_api_key,
     )

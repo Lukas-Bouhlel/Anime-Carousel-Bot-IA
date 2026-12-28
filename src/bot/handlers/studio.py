@@ -18,6 +18,7 @@ from bot.handlers.admin import AI_GENERATOR_KEY, SETTINGS_KEY
 from bot.handlers.commands import SERVICE_KEY, send_carousel
 from bot.handlers.dilemma_handler import handle_dilemma_callback
 from bot.handlers.studio_formats import handle_extra_studio_callback
+from bot.handlers.trial_handler import handle_trial_callback
 from bot.models.slide import Category
 from bot.services.ai_generator import (
     AIGenerationError,
@@ -189,6 +190,12 @@ def build_studio_category_keyboard() -> InlineKeyboardMarkup:
                 callback_data="s:dilemma",
             )
         ],
+        [
+            InlineKeyboardButton(
+                "⚖️ Le Procès d'anime (Débat VO)",
+                callback_data="s:trial",
+            )
+        ],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -300,6 +307,15 @@ async def studio_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "🎬 <b>Studio IA Anime</b>\nChoisis une catégorie :",
             build_studio_category_keyboard(),
         )
+        return
+
+    if await handle_trial_callback(
+        data,
+        update,
+        context,
+        safe_edit=_safe_edit,
+        menu_keyboard=build_studio_category_keyboard,
+    ):
         return
 
     if await handle_dilemma_callback(

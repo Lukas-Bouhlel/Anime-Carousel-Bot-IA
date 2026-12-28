@@ -38,6 +38,11 @@ from bot.handlers.studio import (
     studio_command,
 )
 from bot.handlers.studio_formats import ELEVENLABS_CLIENT_KEY, handle_actu30_search_text
+from bot.handlers.trial_handler import (
+    NADESHIKO_API_KEY_DATA,
+    handle_trial_text,
+    handle_trial_vo_upload,
+)
 from bot.jobs.scheduler import register_jobs
 from bot.repositories.sqlite_repo import SQLiteRepository
 from bot.services.ai_generator import GeminiCarouselGenerator
@@ -97,6 +102,7 @@ def run_preflight(settings: Settings) -> None:
         ("Canal Telegram", bool(settings.default_channel_id), settings.default_channel_id or "non défini"),
         ("Gemini AI", bool(settings.gemini_api_key), settings.gemini_text_model if settings.gemini_api_key else "GEMINI_API_KEY manquante"),
         ("ElevenLabs TTS", bool(settings.elevenlabs_api_key), settings.elevenlabs_model_id if settings.elevenlabs_api_key else "ELEVEN_LABS_API_KEY manquante"),
+        ("Nadeshiko VO API", bool(settings.nadeshiko_api_key), "configurée" if settings.nadeshiko_api_key else "NADESHIKO_API_KEY manquante"),
         ("TikTok Draft API", bool(settings.tiktok_access_token), "configurée" if settings.tiktok_access_token else "TIKTOK_ACCESS_TOKEN manquant"),
     ]
     try:
@@ -147,6 +153,8 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
             image_model=settings.gemini_image_model,
             media_dir=settings.media_dir,
         )
+    if settings.nadeshiko_api_key:
+        application.bot_data[NADESHIKO_API_KEY_DATA] = settings.nadeshiko_api_key
     if settings.elevenlabs_api_key:
         application.bot_data[ELEVENLABS_CLIENT_KEY] = ElevenLabsClient(
             api_key=settings.elevenlabs_api_key,
@@ -175,6 +183,12 @@ def build_application(settings: Settings) -> Application:  # type: ignore[type-a
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_actu30_search_text))
     # Admin YouTube music link reply for '🔴 Dilemmes Anime (Choix %)' (separate group so both run)
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_dilemma_music_text), group=1)
+    # Admin custom character text & optional manual VO MP3 upload for '⚖️ Le Procès d'anime'
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_trial_text), group=2)
+    application.add_handler(
+        MessageHandler(filters.AUDIO | filters.VOICE | filters.Document.AUDIO, handle_trial_vo_upload),
+        group=3,
+    )
 
     # Scheduled jobs
     register_jobs(application.job_queue)
