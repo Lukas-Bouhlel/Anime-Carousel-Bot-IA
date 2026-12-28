@@ -19,11 +19,17 @@ from bot.services.anime_trial import (
     TrialScript,
     build_curated_trial_script,
     build_trial_video,
+    fetch_character_assets,
     generate_custom_trial_script,
     get_trial_voice_id,
     list_curated_trials,
 )
 from bot.services.elevenlabs_client import ElevenLabsClient, ElevenLabsError
+from bot.services.trial_sprites import (
+    ensure_character_sprites,
+    find_character_signature_sfx,
+    find_character_sprites,
+)
 from bot.services.video_builder import VideoBuildError
 from bot.services.vo_quote_finder import VOQuoteClip, fetch_vo_quote_clip
 
@@ -56,6 +62,7 @@ def _build_trial_preview_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [InlineKeyboardButton("🎬 Générer la vidéo MP4", callback_data="s:tr:go")],
+            [InlineKeyboardButton("🎨 Générer les sprites animés", callback_data="s:tr:sprites")],
             [InlineKeyboardButton("🎙️ Remplacer par mon MP3 VO", callback_data="s:tr:mp3")],
             [InlineKeyboardButton("◀️ Retour aux épisodes", callback_data="s:trial")],
         ]
@@ -72,6 +79,21 @@ def _format_trial_preview(script: TrialScript, vo_clip: VOQuoteClip | None) -> s
     else:
         vo_line = "⚠️ <b>Aucun audio VO auto trouvé</b> — envoie ton MP3 ou lance sans audio VO"
         img_line = ""
+    sprites = find_character_sprites(script.character)
+    if sprites.has_both:
+        sprite_line = "✅ <b>Sprites animés prêts</b> (réaction + voix)"
+    elif sprites.has_any:
+        sprite_line = "🟡 <b>1 sprite trouvé</b> (le 2e sera généré auto via Gemini)"
+    else:
+        sprite_line = "✨ <b>Génération auto</b> des sprites via Gemini au montage"
+    sig_sfx = find_character_signature_sfx(script.character)
+    sig_lbl = script.signature_label or "Moment culte"
+    if sig_sfx is not None:
+        sig_line = f"✅ <b>Prêt</b> ({html.escape(sig_lbl)})"
+    elif script.signature_yt_query:
+        sig_line = f"✨ <b>Auto-extraction</b> ({html.escape(sig_lbl)})"
+    else:
+        sig_line = "—"
     tags_str = " ".join(html.escape(t) for t in script.hashtags)
     return (
         f"⚖️ <b>Le Procès d'anime — {html.escape(script.character)}</b>\n"
@@ -79,7 +101,9 @@ def _format_trial_preview(script: TrialScript, vo_clip: VOQuoteClip | None) -> s
         f"<b>Avis :</b> {html.escape(script.opinion)}\n"
         f"<b>Réplique :</b> {html.escape(script.quote_fr)}"
         + (f" (<i>{html.escape(script.quote_ja)}</i>)" if script.quote_ja else "")
-        + f"\n<b>VO :</b> {vo_line}{img_line}\n\n"
+        + f"\n<b>VO :</b> {vo_line}{img_line}\n"
+        f"<b>Sprites :</b> {sprite_line}\n"
+        f"<b>Son culte :</b> {sig_line}\n\n"
         f"<b>Titre :</b> {html.escape(script.title)}\n"
         f"<b>Hashtags :</b> {tags_str}\n"
         f"<b>Commentaire épinglé :</b> <i>{html.escape(script.pinned_comment)}</i>"
@@ -260,6 +284,39 @@ async def handle_trial_callback(
         )
         return True
 
+    if data == "s:tr:sprites":
+        script_obj = context.bot_data.get(_PENDING_TRIAL_SCRIPT_KEY)
+        vo_obj = context.bot_data.get(_PENDING_TRIAL_VO_KEY)
+        if not isinstance(script_obj, TrialScript):
+            await query.answer("Session expirée, relance Le Procès d'anime.", show_alert=True)
+            return True
+        if ai_gen is None and not (isinstance(settings, Settings) and settings.gemini_api_key):
+            await query.answer("GEMINI_API_KEY manquante dans .env.", show_alert=True)
+            return True
+        await query.answer("Génération des sprites animés...")
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            f"🎨 Génération des sprites animés (réaction + voix) pour <b>{html.escape(script_obj.character)}</b>...",
+            None,
+        )
+        portrait_bytes, _ = await fetch_character_assets(script_obj.character, script_obj.anime)
+        await ensure_character_sprites(
+            script_obj.character,
+            script_obj.anime,
+            portrait_bytes=portrait_bytes,
+            generator=ai_gen,
+            api_key=settings.gemini_api_key if isinstance(settings, Settings) else None,
+            image_model=settings.gemini_image_model if isinstance(settings, Settings) else "gemini-3.1-flash-image",
+            auto_generate=True,
+        )
+        vo_clip = vo_obj if isinstance(vo_obj, VOQuoteClip) else None
+        await safe_edit(  # type: ignore[misc]
+            query.edit_message_text,
+            _format_trial_preview(script_obj, vo_clip),
+            _build_trial_preview_keyboard(),
+        )
+        return True
+
     if data == "s:tr:mp3":
         if isinstance(context.user_data, dict):
             context.user_data[AWAITING_TRIAL_MP3_KEY] = True
@@ -291,7 +348,7 @@ async def handle_trial_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             f"🎬 Montage de <b>Le Procès de {html.escape(script_obj.character)}</b>...\n"
-            "<i>Vrai design du perso • Clip animé VO • Musique continue • ≤ 45 s</i>",
+            "<i>Tribunal gothique • Sprites animés • Balance & Marteau • Musique continue • ≤ 45 s</i>",
             None,
         )
         try:

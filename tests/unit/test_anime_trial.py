@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import httpx
 from PIL import Image
 
-from bot.handlers.trial_handler import build_trial_menu_keyboard
+from bot.handlers.trial_handler import _build_trial_preview_keyboard, build_trial_menu_keyboard
 from bot.services.anime_trial import (
     _compose_character_courtroom_scene,
     _compose_exhibit_base,
@@ -21,6 +21,17 @@ from bot.services.anime_trial import (
     list_curated_trials,
     render_courtroom_backdrop,
     render_trial_overlay,
+)
+from bot.services.trial_sprites import (
+    CourtroomLevelAssets,
+    build_sprite_animation_timeline,
+    character_slug,
+    compose_character_in_dock_frame,
+    ensure_character_sprites,
+    find_character_signature_sfx,
+    find_character_sprites,
+    remove_solid_background,
+    slice_sprite_sheet,
 )
 from bot.services.vo_quote_finder import (
     VOQuerySpec,
@@ -237,3 +248,149 @@ def test_trial_visuals_and_continuous_music_with_moving_exhibit(tmp_path: Path) 
     assert "-stream_loop -1" in joined
     assert "volume=1.25,alimiter=limit=0.92" in joined
     assert "-maxrate 4500k" in joined
+
+    # Also verify pre-rendered animated scene clips & synced courtroom SFX wire cleanly into FFmpeg
+    scene_vids: list[Path | None] = [tmp_path / f"sv{i}.mp4" for i in range(6)]
+    gavel_p = tmp_path / "sfx_gavel_double.mp3"
+    cmd_anim = build_trial_ffmpeg_cmd(
+        "ffmpeg",
+        base_paths=bases,
+        overlay_paths=ovs,
+        durations=[4.0, 2.5, 9.0, 7.0, 6.0, 3.0],
+        audio_paths=auds,
+        ass_path=tmp_path / "t.ass",
+        output_path=tmp_path / "out_anim.mp4",
+        scene_video_paths=scene_vids,
+        sfx_events=[(gavel_p, 22.75, 0.92)],
+        music_path=music,
+    )
+    joined_anim = " ".join(cmd_anim)
+    assert "[sv0][ov0]overlay=0:0" in joined_anim
+    assert "[sv4][ov4]overlay=0:0" in joined_anim
+    assert "adelay=22750|22750" in joined_anim
+    assert "amix=inputs=3" in joined_anim
+
+    # Verify preview keyboard callback_data stays <= 64 UTF-8 bytes
+    prev_kb = _build_trial_preview_keyboard()
+    prev_cbs = [btn.callback_data for row in prev_kb.inline_keyboard for btn in row if btn.callback_data]
+    assert "s:tr:sprites" in prev_cbs
+    assert all(len(cb.encode("utf-8")) <= 64 for cb in prev_cbs)
+
+
+def test_sprite_slicing_background_removal_and_dock_composition(tmp_path: Path) -> None:
+    assert character_slug("Eren Jäger") == "eren_jager"
+    assert character_slug("Light Yagami") == "light_yagami"
+
+    # Build synthetic 6-pose sprite sheet on pure white background with an interior white collar
+    sheet = Image.new("RGB", (1200, 400), (255, 255, 255))
+    for i in range(6):
+        x0 = 20 + i * 195
+        # Dark outline body + interior white patch (must NOT be erased by edge flood-fill!)
+        for y in range(60, 380):
+            for x in range(x0, x0 + 140):
+                sheet.putpixel((x, y), (35, 30, 40))
+        for y in range(110, 150):
+            for x in range(x0 + 45, x0 + 95):
+                sheet.putpixel((x, y), (255, 255, 255))
+
+    cleaned = remove_solid_background(sheet)
+    assert cleaned.getpixel((0, 0))[3] == 0  # Corner background removed
+    assert cleaned.getpixel((20 + 60, 130))[3] == 255  # Interior white collar preserved!
+
+    frames = slice_sprite_sheet(cleaned, expected_frames=6)
+    assert len(frames) == 6
+    assert len({f.size for f in frames}) == 1  # Uniform aligned frame canvas
+
+    # Timeline sums cleanly to requested duration
+    tl_hook = build_sprite_animation_timeline("hook", 4.5, 6)
+    assert abs(sum(d for _, d in tl_hook) - 4.5) < 0.02
+    assert {fi for fi, _ in tl_hook}.issubset({0, 1})  # Closed-mouth brooding while AI narrates
+    assert len(tl_hook) == 2  # Exactly 1 deliberate expression shift
+    tl_voice = build_sprite_animation_timeline("exhibit", 2.8, 6)
+    assert abs(sum(d for _, d in tl_voice) - 2.8) < 0.02
+    # During AI-narrated "fact" & "cta", defendant changes expression at most 1-2 times (never fidgety!)
+    tl_fact = build_sprite_animation_timeline("fact", 8.5, 6)
+    assert abs(sum(d for _, d in tl_fact) - 8.5) < 0.02
+    assert {fi for fi, _ in tl_fact}.issubset({0, 1})
+    assert len(tl_fact) <= 3  # Max 2 expression changes across the entire fact beat
+    tl_cta = build_sprite_animation_timeline("cta", 3.0, 6)
+    assert abs(sum(d for _, d in tl_cta) - 3.0) < 0.02
+    assert len(tl_cta) == 2  # Exactly 1 shift (smirk -> cold stare)
+    # During cult "signature" climax (e.g. Light's crazy laugh!), reaches peak laugh frames 4 & 5!
+    tl_sig = build_sprite_animation_timeline("signature", 3.6, 6)
+    assert abs(sum(d for _, d in tl_sig) - 3.6) < 0.02
+    assert 4 in {fi for fi, _ in tl_sig} and 5 in {fi for fi, _ in tl_sig}
+
+    # Signature SFX alias lookup
+    (tmp_path / "signature_eren_jager.mp3").write_bytes(b"ID3" + b"\x00" * 2048)
+    assert find_character_signature_sfx("Eren Yeager", sfx_dir=tmp_path) is not None
+
+    # Compose inside mock courtroom dock layers
+    assets = CourtroomLevelAssets(
+        chambre=Image.new("RGB", (1080, 1920), (20, 14, 24)),
+        bureau=Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)),
+        accuser=Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)),
+        chaine=Image.new("RGBA", (1080, 1920), (0, 0, 0, 0)),
+    )
+    frame_out = compose_character_in_dock_frame(assets, frames[0], role="hook", intensity=0.8)
+    assert frame_out.size == (1080, 1920) and frame_out.mode == "RGB"
+
+    # Discovery via alias (e.g. "Eren Yeager" finds "stripe_eren_jager.webp")
+    (tmp_path / "stripe_eren_jager.webp").write_bytes(b"fake")
+    (tmp_path / "stripe_eren_jager_voice.webp").write_bytes(b"fake")
+    found = find_character_sprites("Eren Yeager", sprites_dir=tmp_path)
+    assert found.has_both
+
+
+async def test_ensure_character_sprites_auto_generates_and_caches(tmp_path: Path) -> None:
+    import base64
+
+    sheet = Image.new("RGB", (1200, 400), (255, 255, 255))
+    for i in range(6):
+        x0 = 20 + i * 195
+        for y in range(60, 380):
+            for x in range(x0, x0 + 130):
+                sheet.putpixel((x, y), (45, 25, 35))
+    buf = io.BytesIO()
+    sheet.save(buf, format="PNG")
+    b64_png = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    calls = 0
+
+    def _gemini_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"inlineData": {"mimeType": "image/png", "data": b64_png}}]
+                        }
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_gemini_handler)) as client:
+        res = await ensure_character_sprites(
+            "Itachi Uchiha",
+            "Naruto",
+            api_key="test-key",
+            sprites_dir=tmp_path,
+            http_client=client,
+        )
+        assert res.has_both and calls == 2
+        assert res.action_path is not None and res.action_path.is_file()
+        assert res.voice_path is not None and res.voice_path.is_file()
+
+        # Second call hits disk cache (zero extra API calls)
+        res2 = await ensure_character_sprites(
+            "Itachi Uchiha",
+            "Naruto",
+            api_key="test-key",
+            sprites_dir=tmp_path,
+            http_client=client,
+        )
+        assert res2.has_both and calls == 2

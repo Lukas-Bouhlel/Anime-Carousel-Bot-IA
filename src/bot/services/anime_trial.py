@@ -33,7 +33,7 @@ from typing import Final
 import httpx
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from bot.services.ai_generator import AIGenerationError, GEMINI_API_BASE, GeminiCarouselGenerator
+from bot.services.ai_generator import GEMINI_API_BASE, AIGenerationError, GeminiCarouselGenerator
 from bot.services.cleanup import cleanup_old_videos
 from bot.services.dilemma_video import fetch_character_gif
 from bot.services.elevenlabs_client import (
@@ -45,7 +45,27 @@ from bot.services.elevenlabs_client import (
 from bot.services.narrated_video import _probe_audio_duration, pick_background_music
 from bot.services.slide_renderer import SLIDE_HEIGHT, SLIDE_WIDTH, _load_font
 from bot.services.subtitle_builder import build_tiktok_ass, escape_ass_filter_path
-from bot.services.video_builder import VIDEO_HEIGHT, VIDEO_WIDTH, VideoBuildError, resolve_ffmpeg_bin
+from bot.services.trial_sprites import (
+    DEFAULT_LEVEL_DESIGN_DIR,
+    DEFAULT_SFX_DIR,
+    DEFAULT_SPRITES_DIR,
+    compose_portrait_in_dock_frame,
+    ensure_character_sprites,
+    fetch_character_signature_sfx,
+    get_trial_theme,
+    load_courtroom_level_assets,
+    render_animated_sprite_scene_mp4,
+    render_defense_scales_scene_mp4,
+    render_transformation_scene_mp4,
+    render_verdict_gavel_scene_mp4,
+    slice_sprite_sheet,
+)
+from bot.services.video_builder import (
+    VIDEO_HEIGHT,
+    VIDEO_WIDTH,
+    VideoBuildError,
+    resolve_ffmpeg_bin,
+)
 from bot.services.vo_quote_finder import VOQuerySpec, VOQuoteClip, fetch_vo_quote_clip
 
 logger = logging.getLogger(__name__)
@@ -100,6 +120,10 @@ class TrialScript:
     hashtags: tuple[str, ...]
     pinned_comment: str
     spoiler_label: str = "SPOILERS"
+    signature_label: str = ""
+    signature_yt_query: str = ""
+    theme_color: str = "crimson"  # crimson | emerald | violet | cyan
+    signature_style: str = "laugh"  # laugh | transform
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +137,9 @@ class TrialVideoResult:
     vo_source_label: str
     used_real_character_art: bool
     used_moving_exhibit: bool
+    used_animated_sprites: bool = False
+    used_level_design: bool = False
+    used_signature_sfx: bool = False
 
 
 def get_trial_voice_id() -> str:
@@ -192,6 +219,8 @@ def build_curated_trial_script(key: str) -> TrialScript:
             description="Beaucoup le voient comme un justicier… mais les faits racontent autre chose. J'ai tort ? Défends Light en commentaire 👇",
             hashtags=("#DeathNote", "#LightYagami", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
             pinned_comment="Si tu avais le Death Note, tu l'appellerais héros ou dictateur ? Défends ton camp 👇",
+            signature_label="KIRA · ÉP. 37",
+            signature_yt_query="Light Yagami evil laugh japanese original death note",
         )
 
     if norm == "eren":
@@ -259,6 +288,10 @@ def build_curated_trial_script(key: str) -> TrialScript:
             description="Il a écrasé 80 % de l'humanité… et même après ça, la guerre n'a pas cessé. J'ai tort ? Défends Eren en commentaire 👇",
             hashtags=("#AttaqueDesTitans", "#ErenJaeger", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
             pinned_comment="Honnêtement : à la place d'Eren, tu aurais choisi le Grand Terrassement ou un autre plan ? 👇",
+            signature_label="TITAN ASSAILLANT",
+            signature_yt_query="Attack Titan Roar Sound Effect Eren",
+            theme_color="emerald",
+            signature_style="transform",
         )
 
     return TrialScript(
@@ -325,6 +358,8 @@ def build_curated_trial_script(key: str) -> TrialScript:
         description="Il s'est sacrifié… mais un personnage tragique n'est pas automatiquement un héros. J'ai tort ? Viens débattre 👇",
         hashtags=("#NarutoShippuden", "#ItachiUchiha", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
         pinned_comment="Pour toi, Itachi est un héros sacrifié ou un anti-héros impardonnable ? Une seule raison 👇",
+        signature_label="MANGEKYŌ SHARINGAN",
+        signature_yt_query="Itachi saying mangekyou sharingan japanese sound effect",
     )
 
 
@@ -401,7 +436,9 @@ async def generate_custom_trial_script(
         '"defense": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"verdict": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"cta": {"headline": "J\'AI TORT ?", "voiceover": "J\'ai tort ? Dis-moi pourquoi.", "image_prompt": "..."}}, '
-        '"title": "...", "description": "...", "hashtags": ["#...", "#...", "#...", "#...", "#..."], "pinned_comment": "..."}'
+        '"title": "...", "description": "...", "hashtags": ["#...", "#...", "#...", "#...", "#..."], "pinned_comment": "...", '
+        '"signature_label": "courte étiquette du moment sonore culte (ex: RIRE DE KIRA, ZA WARUDO, BANKAI)", '
+        '"signature_yt_query": "short English YouTube search for the character iconic japanese laugh, scream or catchphrase sound effect"}'
     )
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
     try:
@@ -417,7 +454,7 @@ async def generate_custom_trial_script(
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
         obj = json.loads(raw)
         if not isinstance(obj, dict) or not isinstance(obj.get("scenes"), dict):
-            raise ValueError("Invalid trial JSON")
+            raise TypeError("Invalid trial JSON")
         s_map = obj["scenes"]
         anime_name = str(obj.get("anime") or char_clean).strip()
         anime_en = str(obj.get("anime_en") or anime_name).strip()
@@ -472,6 +509,10 @@ async def generate_custom_trial_script(
             description=str(obj.get("description") or "J'ai tort ? Défends ton camp 👇").strip(),
             hashtags=tags,
             pinned_comment=str(obj.get("pinned_comment") or f"Tu défends ou tu condamnes {char_clean} ? 👇").strip(),
+            signature_label=str(obj.get("signature_label") or char_clean.upper()[:22]).strip()[:26],
+            signature_yt_query=str(
+                obj.get("signature_yt_query") or f"{char_clean} {anime_en} iconic laugh scream japanese sound effect"
+            ).strip()[:120],
         )
     except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         logger.warning("Custom trial script generation fallback used (%s): %s", char_clean, exc)
@@ -692,22 +733,28 @@ def render_trial_overlay(
     *,
     source_label: str,
     draw_exhibit_border: bool = False,
+    sprite_stage_mode: bool = False,
     fonts_dir: str | Path | None = "assets/fonts",
 ) -> bytes:
     """Render transparent 1080×1920 RGBA overlay for one 'Le Procès d'anime' scene."""
+    theme = get_trial_theme(script.theme_color)
     fdir = Path(fonts_dir) if fonts_dir else None
     ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(ov, "RGBA")
 
-    for y in range(0, 320):
+    for y in range(320):
         a = int(185 * (1.0 - y / 320.0))
         draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 4, 8, a))
     for y in range(1340, SLIDE_HEIGHT):
         a = int(205 * ((y - 1340) / (SLIDE_HEIGHT - 1340)))
         draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 4, 8, a))
 
-    badge_color = _AMBER if scene.role == "defense" else (_BRIGHT_RED if scene.role in {"hook", "verdict", "exhibit"} else _CRIMSON)
-    badge_fg = (15, 10, 10, 255) if scene.role == "defense" else (255, 255, 255, 255)
+    badge_color = (
+        _AMBER
+        if scene.role == "defense"
+        else (theme.bright_rgb if scene.role in {"hook", "verdict", "exhibit", "signature"} else theme.primary_rgb)
+    )
+    badge_fg = (15, 10, 10, 255) if scene.role == "defense" else theme.badge_fg_rgba
     b_font = _load_font(28, "display", fdir)
     bbox = draw.textbbox((0, 0), scene.badge, font=b_font)
     bw = int(bbox[2] - bbox[0]) + 48
@@ -719,35 +766,56 @@ def render_trial_overlay(
 
     if scene.role == "hook":
         title_font = _load_font(78, "impact", fdir)
-        draw.text((SLIDE_WIDTH // 2 + 4, 344), scene.headline, font=title_font, fill=(0, 0, 0, 240), anchor="mm")
-        draw.text((SLIDE_WIDTH // 2, 340), scene.headline, font=title_font, fill=_WHITE, anchor="mm")
+        title_y = 264 if sprite_stage_mode else 340
+        sub_y = 336 if sprite_stage_mode else 418
+        draw.text((SLIDE_WIDTH // 2 + 4, title_y + 4), scene.headline, font=title_font, fill=(0, 0, 0, 240), anchor="mm")
+        draw.text((SLIDE_WIDTH // 2, title_y), scene.headline, font=title_font, fill=_WHITE, anchor="mm")
         sub_font = _load_font(34, "display", fdir)
-        draw.text((SLIDE_WIDTH // 2, 418), "PROUVE-MOI LE CONTRAIRE", font=sub_font, fill=_BRIGHT_RED, anchor="mm")
+        draw.text((SLIDE_WIDTH // 2 + 2, sub_y + 2), "PROUVE-MOI LE CONTRAIRE", font=sub_font, fill=(0, 0, 0, 230), anchor="mm")
+        draw.text((SLIDE_WIDTH // 2, sub_y), "PROUVE-MOI LE CONTRAIRE", font=sub_font, fill=theme.bright_rgb, anchor="mm")
     elif scene.role == "exhibit":
         card_x, card_y, card_w, card_h = _EXHIBIT_CARD
-        if draw_exhibit_border:
+        cx = SLIDE_WIDTH // 2
+        if draw_exhibit_border and not sprite_stage_mode:
             draw.rectangle(
                 [card_x - 3, card_y - 3, card_x + card_w + 3, card_y + card_h + 3],
-                outline=(*_BRIGHT_RED, 250),
+                outline=(*theme.bright_rgb, 250),
                 width=6,
             )
         src_font = _load_font(28, "display", fdir)
         sbox = draw.textbbox((0, 0), source_label, font=src_font)
         sw = int(sbox[2] - sbox[0]) + 48
-        cx = SLIDE_WIDTH // 2
-        draw.rounded_rectangle([cx - sw // 2, 492, cx + sw // 2, 548], radius=14, fill=(14, 8, 12, 235), outline=(*_BRIGHT_RED, 230), width=3)
-        draw.text((cx, 520), source_label, font=src_font, fill=_WHITE, anchor="mm")
+        pill_y = 212 if sprite_stage_mode else 492
+        draw.rounded_rectangle(
+            [cx - sw // 2, pill_y, cx + sw // 2, pill_y + 56],
+            radius=14,
+            fill=(14, 8, 12, 238),
+            outline=(*theme.bright_rgb, 235),
+            width=3,
+        )
+        draw.text((cx, pill_y + 28), source_label, font=src_font, fill=_WHITE, anchor="mm")
+
+        if sprite_stage_mode:
+            # Dark caption scrim over lower defendant dock so JA/FR VO subtitles pop crisply
+            draw.rounded_rectangle(
+                [64, 1138, SLIDE_WIDTH - 64, 1468],
+                radius=24,
+                fill=(10, 5, 10, 205),
+                outline=(*theme.bright_rgb, 200),
+                width=3,
+            )
 
         if script.quote_ja:
             jp_font = _load_jp_font(32)
             if jp_font is not None:
                 jp_txt = script.quote_ja
-                while len(jp_txt) > 8 and draw.textbbox((0, 0), jp_txt, font=jp_font)[2] > 940:
+                while len(jp_txt) > 8 and draw.textbbox((0, 0), jp_txt, font=jp_font)[2] > 900:
                     jp_font = _load_jp_font(max(20, int(jp_font.size) - 2)) or jp_font
                     if int(jp_font.size) <= 20:
                         break
-                draw.text((cx + 2, 1172), jp_txt, font=jp_font, fill=(0, 0, 0, 230), anchor="mm")
-                draw.text((cx, 1170), jp_txt, font=jp_font, fill=(255, 224, 224, 240), anchor="mm")
+                jp_y = 1192 if sprite_stage_mode else 1170
+                draw.text((cx + 2, jp_y + 2), jp_txt, font=jp_font, fill=(0, 0, 0, 230), anchor="mm")
+                draw.text((cx, jp_y), jp_txt, font=jp_font, fill=(235, 255, 235, 245) if script.theme_color == "emerald" else (255, 224, 224, 245), anchor="mm")
 
         q_font = _load_font(48, "display", fdir)
         words = script.quote_fr.split()
@@ -755,32 +823,63 @@ def render_trial_overlay(
         cur = ""
         for w in words:
             cand = f"{cur} {w}".strip()
-            if cur and (draw.textbbox((0, 0), cand, font=q_font)[2] > 900):
+            if cur and (draw.textbbox((0, 0), cand, font=q_font)[2] > 880):
                 lines.append(cur)
                 cur = w
             else:
                 cur = cand
         if cur:
             lines.append(cur)
-        y_q = 1265
+        y_q = 1282 if sprite_stage_mode else 1265
         for ln in lines[:3]:
             draw.text((cx + 3, y_q + 3), ln, font=q_font, fill=(0, 0, 0, 240), anchor="mm")
             draw.text((cx, y_q), ln, font=q_font, fill=_WHITE, anchor="mm")
             y_q += 62
+    elif scene.role == "signature":
+        # Minimal dramatic overlay so the character's iconic climax owns the screen!
+        if scene.headline:
+            cx = SLIDE_WIDTH // 2
+            sig_font = _load_font(30, "display", fdir)
+            sbox = draw.textbbox((0, 0), scene.headline, font=sig_font)
+            sw = int(sbox[2] - sbox[0]) + 52
+            draw.rounded_rectangle(
+                [cx - sw // 2, 206, cx + sw // 2, 264],
+                radius=14,
+                fill=(12, 16, 12, 232),
+                outline=(*theme.bright_rgb, 245),
+                width=3,
+            )
+            draw.text((cx, 235), scene.headline, font=sig_font, fill=_WHITE, anchor="mm")
     elif scene.role == "cta":
         cx = SLIDE_WIDTH // 2
-        big_font = _load_font(118, "impact", fdir)
-        draw.text((cx + 5, 705), "J'AI TORT ?", font=big_font, fill=(0, 0, 0, 245), anchor="mm")
-        draw.text((cx, 700), "J'AI TORT ?", font=big_font, fill=_WHITE, anchor="mm")
-        draw.rounded_rectangle([cx - 120, 790, cx + 120, 802], radius=6, fill=(*_BRIGHT_RED, 255))
-        p_font = _load_font(32, "display", fdir)
-        p_txt = "DIS-MOI POURQUOI"
-        pb = draw.textbbox((0, 0), p_txt, font=p_font)
-        pw = int(pb[2] - pb[0]) + 56
-        draw.rounded_rectangle([cx - pw // 2, 836, cx + pw // 2, 902], radius=16, fill=(*_BRIGHT_RED, 252))
-        draw.text((cx, 869), p_txt, font=p_font, fill=_WHITE, anchor="mm")
-        f_font = _load_font(28, "semibold", fdir)
-        draw.text((cx, 954), f"ABONNE-TOI · {_CHANNEL_HANDLE}", font=f_font, fill=(255, 255, 255, 232), anchor="mm")
+        if sprite_stage_mode:
+            # Keep the animated character face clearly visible in the dock (y=450..1150)
+            big_font = _load_font(104, "impact", fdir)
+            draw.text((cx + 5, 265), "J'AI TORT ?", font=big_font, fill=(0, 0, 0, 245), anchor="mm")
+            draw.text((cx, 260), "J'AI TORT ?", font=big_font, fill=_WHITE, anchor="mm")
+            draw.rounded_rectangle([cx - 110, 332, cx + 110, 342], radius=5, fill=(*theme.bright_rgb, 255))
+            p_font = _load_font(30, "display", fdir)
+            p_txt = "DIS-MOI POURQUOI"
+            pb = draw.textbbox((0, 0), p_txt, font=p_font)
+            pw = int(pb[2] - pb[0]) + 56
+            draw.rounded_rectangle([cx - pw // 2, 366, cx + pw // 2, 428], radius=16, fill=(*theme.bright_rgb, 252))
+            draw.text((cx, 397), p_txt, font=p_font, fill=theme.badge_fg_rgba, anchor="mm")
+            f_font = _load_font(28, "semibold", fdir)
+            draw.text((cx + 2, 1446), f"ABONNE-TOI · {_CHANNEL_HANDLE}", font=f_font, fill=(0, 0, 0, 235), anchor="mm")
+            draw.text((cx, 1444), f"ABONNE-TOI · {_CHANNEL_HANDLE}", font=f_font, fill=(255, 255, 255, 240), anchor="mm")
+        else:
+            big_font = _load_font(118, "impact", fdir)
+            draw.text((cx + 5, 705), "J'AI TORT ?", font=big_font, fill=(0, 0, 0, 245), anchor="mm")
+            draw.text((cx, 700), "J'AI TORT ?", font=big_font, fill=_WHITE, anchor="mm")
+            draw.rounded_rectangle([cx - 120, 790, cx + 120, 802], radius=6, fill=(*theme.bright_rgb, 255))
+            p_font = _load_font(32, "display", fdir)
+            p_txt = "DIS-MOI POURQUOI"
+            pb = draw.textbbox((0, 0), p_txt, font=p_font)
+            pw = int(pb[2] - pb[0]) + 56
+            draw.rounded_rectangle([cx - pw // 2, 836, cx + pw // 2, 902], radius=16, fill=(*theme.bright_rgb, 252))
+            draw.text((cx, 869), p_txt, font=p_font, fill=theme.badge_fg_rgba, anchor="mm")
+            f_font = _load_font(28, "semibold", fdir)
+            draw.text((cx, 954), f"ABONNE-TOI · {_CHANNEL_HANDLE}", font=f_font, fill=(255, 255, 255, 232), anchor="mm")
     else:
         hl_font = _load_font(62, "impact", fdir)
         draw.text((SLIDE_WIDTH // 2 + 4, 244), scene.headline, font=hl_font, fill=(0, 0, 0, 240), anchor="mm")
@@ -861,17 +960,25 @@ def build_trial_ffmpeg_cmd(
     audio_paths: Sequence[Path],
     ass_path: Path,
     output_path: Path,
+    scene_video_paths: Sequence[Path | None] | None = None,
     exhibit_video_path: Path | None = None,
+    boosted_audio_indices: frozenset[int] = frozenset({1}),
+    sfx_events: Sequence[tuple[Path, float, float]] = (),
     music_path: Path | None = None,
     music_volume: float = 0.09,
+    bar_hex: str = "#FF2A2A",
     fps: int = 30,
 ) -> list[str]:
-    """Assemble the 6-scene 'Le Procès d'anime' MP4 (max 45s, continuous BGM, moving exhibit clip)."""
+    """Assemble the 'Le Procès d'anime' MP4 (max 45s, continuous BGM, synced courtroom SFX & animated scenes)."""
     n = len(base_paths)
     total_d = min(_MAX_TRIAL_DURATION_S, sum(durations))
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
-    for bp in base_paths:
-        cmd.extend(["-i", str(bp)])
+    for i, bp in enumerate(base_paths):
+        sv = scene_video_paths[i] if (scene_video_paths is not None and i < len(scene_video_paths)) else None
+        if sv is not None:
+            cmd.extend(["-stream_loop", "-1", "-i", str(sv)])
+        else:
+            cmd.extend(["-i", str(bp)])
     for op in overlay_paths:
         cmd.extend(["-i", str(op)])
     for ap in audio_paths:
@@ -879,7 +986,10 @@ def build_trial_ffmpeg_cmd(
     next_idx = n * 2 + len(audio_paths)
 
     ex_vid_idx: int | None = None
-    if exhibit_video_path is not None:
+    has_exhibit_scene_vid = (
+        scene_video_paths is not None and len(scene_video_paths) > 1 and scene_video_paths[1] is not None
+    )
+    if exhibit_video_path is not None and not has_exhibit_scene_vid:
         ex_vid_idx = next_idx
         cmd.extend(["-stream_loop", "-1", "-i", str(exhibit_video_path)])
         next_idx += 1
@@ -888,16 +998,34 @@ def build_trial_ffmpeg_cmd(
     if music_path is not None:
         bgm_idx = next_idx
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
+        next_idx += 1
+
+    sfx_indices: list[tuple[int, float, float]] = []
+    for sfx_p, start_s, vol in sfx_events:
+        cmd.extend(["-i", str(sfx_p)])
+        sfx_indices.append((next_idx, max(0.0, start_s), max(0.05, vol)))
+        next_idx += 1
 
     card_x, card_y, card_w, card_h = _EXHIBIT_CARD
     filters: list[str] = []
     v_labels: list[str] = []
     for i in range(n):
         d = durations[i]
-        frames = max(1, int(round(d * fps)))
+        frames = max(1, round(d * fps))
         z_expr = f"1.0+0.055*(on/{frames})" if i % 2 == 0 else f"1.055-0.055*(on/{frames})"
         ov_i = n + i
-        if i == 1 and ex_vid_idx is not None:
+        has_scene_vid = (
+            scene_video_paths is not None and i < len(scene_video_paths) and scene_video_paths[i] is not None
+        )
+        if has_scene_vid:
+            filters.append(
+                f"[{i}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={fps},trim=end_frame={frames},"
+                f"setpts=PTS-STARTPTS,setsar=1,format=rgba[sv{i}];"
+                f"[{ov_i}:v]format=rgba[ov{i}];"
+                f"[sv{i}][ov{i}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{i}]"
+            )
+        elif i == 1 and ex_vid_idx is not None:
             filters.append(
                 f"[{i}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
                 f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={fps},loop=loop={frames}:size=1:start=0,"
@@ -923,10 +1051,9 @@ def build_trial_ffmpeg_cmd(
     a_labels: list[str] = []
     for j in range(len(audio_paths)):
         a_in = n * 2 + j
-        is_exhibit = j == 1
-        vol = "1.25,alimiter=limit=0.92" if is_exhibit else "1.0"
+        vol_expr = "1.25,alimiter=limit=0.92" if j in boosted_audio_indices else "1.0"
         filters.append(
-            f"[{a_in}:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol},asetpts=PTS-STARTPTS[a{j}]"
+            f"[{a_in}:a]aresample=44100,aformat=channel_layouts=stereo,volume={vol_expr},asetpts=PTS-STARTPTS[a{j}]"
         )
         a_labels.append(f"[a{j}]")
 
@@ -935,22 +1062,37 @@ def build_trial_ffmpeg_cmd(
         f"{''.join(v_labels)}concat=n={n}:v=1:a=0,"
         f"drawbox=x=74:y=1528:w=900:h=8:color=white@0.20:t=fill[vbase];"
         f"color=c=black@0.0:s=900x8:r={fps}:d={total_d:.3f},format=rgba[trk];"
-        f"color=c=#FF2A2A@0.95:s=900x8:r={fps}:d={total_d:.3f},format=rgba[bar];"
+        f"color=c={bar_hex}@0.95:s=900x8:r={fps}:d={total_d:.3f},format=rgba[bar];"
         f"[trk][bar]overlay=x='-900+900*t/{total_d:.3f}':y=0:shortest=1[prog];"
         f"[vbase][prog]overlay=x=74:y=1528:shortest=1,"
         f"ass='{ass_escaped}'[vout]"
     )
 
     filters.append(f"{''.join(a_labels)}concat=n={len(audio_paths)}:v=0:a=1[narration]")
-    audio_map = "[narration]"
+    mix_inputs: list[str] = ["[narration]"]
     if bgm_idx is not None:
         fade_out_d = min(1.8, max(0.3, total_d * 0.15))
         fade_start = max(0.0, total_d - fade_out_d)
         # Keep music playing continuously even while the anime character speaks!
         filters.append(
             f"[{bgm_idx}:a]volume={music_volume:.2f},"
-            f"afade=t=in:st=0:d=0.45,afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
-            f"[narration][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            f"afade=t=in:st=0:d=0.45,afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm]"
+        )
+        mix_inputs.append("[bgm]")
+
+    for s_i, (in_idx, start_s, vol) in enumerate(sfx_indices):
+        delay_ms = round(start_s * 1000)
+        filters.append(
+            f"[{in_idx}:a]aresample=44100,aformat=channel_layouts=stereo,"
+            f"volume={vol:.2f},adelay={delay_ms}|{delay_ms},apad=pad_dur={total_d:.3f}[sfx{s_i}]"
+        )
+        mix_inputs.append(f"[sfx{s_i}]")
+
+    audio_map = "[narration]"
+    if len(mix_inputs) > 1:
+        filters.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=2:normalize=0,"
+            f"alimiter=limit=0.95[aout]"
         )
         audio_map = "[aout]"
 
@@ -996,16 +1138,74 @@ async def build_trial_video(
     vo_clip: VOQuoteClip | None = None,
     nadeshiko_api_key: str | None = None,
     songs_dir: str | Path = _DEFAULT_SONGS_DIR,
+    level_design_dir: str | Path = DEFAULT_LEVEL_DESIGN_DIR,
+    sprites_dir: str | Path = DEFAULT_SPRITES_DIR,
+    sfx_dir: str | Path = DEFAULT_SFX_DIR,
+    auto_generate_sprites: bool = True,
     output_dir: str | Path = "data/videos",
     output_name: str | None = None,
 ) -> TrialVideoResult:
-    """Render a <= 45s 'Le Procès d'anime' MP4 with official character designs & moving VO clip."""
+    """Render a <= 45s 'Le Procès d'anime' MP4 using gothic level design, sprites & cult signature SFX."""
     ffmpeg_bin = resolve_ffmpeg_bin()
     resolved_vo = vo_clip
     if resolved_vo is None and script.vo_queries:
         resolved_vo = await fetch_vo_quote_clip(script.vo_queries, nadeshiko_api_key=nadeshiko_api_key)
 
     portrait_bytes, anime_key_bytes = await fetch_character_assets(script.character, script.anime)
+    level_assets = await asyncio.to_thread(load_courtroom_level_assets, level_design_dir)
+    sprite_set = await ensure_character_sprites(
+        script.character,
+        script.anime,
+        portrait_bytes=portrait_bytes,
+        generator=generator,
+        sprites_dir=sprites_dir,
+        auto_generate=auto_generate_sprites,
+    )
+    signature_sfx_path = await asyncio.to_thread(
+        fetch_character_signature_sfx,
+        script.character,
+        script.signature_yt_query,
+        ffmpeg_bin=ffmpeg_bin,
+        sfx_dir=sfx_dir,
+    )
+    action_frames = (
+        await asyncio.to_thread(slice_sprite_sheet, sprite_set.action_path)
+        if sprite_set.action_path is not None
+        else []
+    )
+    voice_frames = (
+        await asyncio.to_thread(slice_sprite_sheet, sprite_set.voice_path)
+        if sprite_set.voice_path is not None
+        else []
+    )
+    if not voice_frames and action_frames:
+        voice_frames = action_frames
+    # Never reuse animated talking frames during AI-narrated scenes: keep only closed-mouth pose 0 if no action sheet
+    if not action_frames and voice_frames:
+        action_frames = [voice_frames[0]]
+    # For transformation characters (e.g. Eren biting hand in frame 1), use stoic closed-mouth poses during AI narration!
+    if script.signature_style == "transform" and action_frames:
+        narrator_frames = [action_frames[0]]
+        if voice_frames:
+            narrator_frames.append(voice_frames[0])
+    else:
+        narrator_frames = action_frames
+    has_sprites = bool(action_frames or voice_frames)
+    theme = get_trial_theme(script.theme_color)
+
+    # Insert the antagonist's cult signature climax right after the narrator finishes the verdict/accusations!
+    render_scenes: list[TrialScene] = list(script.scenes)
+    if signature_sfx_path is not None:
+        sig_scene = TrialScene(
+            role="signature",
+            badge="MOMENT CULTE",
+            headline=(script.signature_label or script.character.upper())[:26],
+            voiceover="",
+            image_prompt=script.scenes[0].image_prompt,
+        )
+        insert_pos = next((i for i, s in enumerate(render_scenes) if s.role == "cta"), len(render_scenes))
+        render_scenes.insert(insert_pos, sig_scene)
+
     source_lbl = resolved_vo.source_label if resolved_vo is not None else script.source_label
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1014,72 +1214,25 @@ async def build_trial_video(
 
     with tempfile.TemporaryDirectory(prefix="trial_") as td:
         tmp = Path(td)
-        # Prepare moving exhibit clip (Nadeshiko MP4 -> else HD animated character GIF via 5-source engine)
-        exhibit_mp4: Path | None = None
-        if resolved_vo is not None and resolved_vo.video_bytes:
-            raw_vid = tmp / f"ex_raw{resolved_vo.video_ext or '.mp4'}"
-            raw_vid.write_bytes(resolved_vo.video_bytes)
-            cand_mp4 = tmp / "exhibit_card.mp4"
-            if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, raw_vid, cand_mp4):
-                exhibit_mp4 = cand_mp4
-        if exhibit_mp4 is None:
-            gif_path = await fetch_character_gif(
-                script.character,
-                f"{script.character} {script.anime} talking anime gif",
-                tmp,
-                "exhibit_char",
-                serious_only=True,
-                generator=generator,
-            )
-            if gif_path is not None and gif_path.is_file():
-                cand_mp4 = tmp / "exhibit_card.mp4"
-                if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, gif_path, cand_mp4):
-                    exhibit_mp4 = cand_mp4
-
-        base_paths: list[Path] = []
-        ov_paths: list[Path] = []
+        # 1. Build audio tracks FIRST so sprite animations can sync to exact scene durations & speech/laugh energy
         audio_paths: list[Path] = []
         durations: list[float] = []
         all_words: list[WordTimestamp] = []
+        boosted_audio: set[int] = set()
         cum_t = 0.0
 
-        for idx, scene in enumerate(script.scenes):
-            bg_bytes = render_courtroom_backdrop(scene.role, seed=idx * 17)
+        for idx, scene in enumerate(render_scenes):
             if scene.role == "exhibit":
-                bg_bytes = _compose_exhibit_base(
-                    bg_bytes,
-                    resolved_vo.image_bytes if resolved_vo else None,
-                    video_overlay_mode=(exhibit_mp4 is not None),
-                )
-            elif scene.role in {"fact", "defense"} and anime_key_bytes is not None:
-                bg_bytes = _compose_character_courtroom_scene(bg_bytes, anime_key_bytes, role=scene.role)
-            else:
-                bg_bytes = _compose_character_courtroom_scene(bg_bytes, portrait_bytes, role=scene.role)
-
-            bp = tmp / f"base_{idx}.png"
-            bp.write_bytes(bg_bytes)
-            base_paths.append(bp)
-
-            op = tmp / f"ov_{idx}.png"
-            op.write_bytes(
-                render_trial_overlay(
-                    scene,
-                    script,
-                    source_label=source_lbl,
-                    draw_exhibit_border=(scene.role == "exhibit" and exhibit_mp4 is not None),
-                )
-            )
-            ov_paths.append(op)
-
-            if scene.role == "exhibit":
+                boosted_audio.add(idx)
                 if resolved_vo is not None:
                     raw_vo_p = tmp / f"vo_raw{resolved_vo.audio_ext or '.mp3'}"
                     raw_vo_p.write_bytes(resolved_vo.audio_bytes)
                     vo_dur = _probe_audio_duration(raw_vo_p, 2.0)
                     seg_dur = max(_MIN_EXHIBIT_DUR_S, min(6.0, vo_dur + (_EXHIBIT_PAD_S * 2)))
                     padded_vo_p = tmp / "vo_exhibit.wav"
-                    pad_ms = int(round(_EXHIBIT_PAD_S * 1000))
-                    subprocess.run(
+                    pad_ms = round(_EXHIBIT_PAD_S * 1000)
+                    await asyncio.to_thread(
+                        subprocess.run,
                         [
                             ffmpeg_bin,
                             "-y",
@@ -1105,8 +1258,39 @@ async def build_trial_video(
                 else:
                     seg_dur = _MIN_EXHIBIT_DUR_S
                     sil_p = tmp / "exhibit_silence.wav"
-                    _make_silence_wav(sil_p, seg_dur)
+                    await asyncio.to_thread(_make_silence_wav, sil_p, seg_dur)
                     audio_paths.append(sil_p)
+                durations.append(seg_dur)
+                cum_t += seg_dur
+            elif scene.role == "signature" and signature_sfx_path is not None:
+                boosted_audio.add(idx)
+                sig_raw_dur = _probe_audio_duration(signature_sfx_path, 3.5)
+                seg_dur = max(2.2, min(4.2, sig_raw_dur + 0.15))
+                sig_wav = tmp / "signature_sfx.wav"
+                await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-i",
+                        str(signature_sfx_path),
+                        "-af",
+                        f"apad=pad_dur={seg_dur:.3f}",
+                        "-t",
+                        f"{seg_dur:.3f}",
+                        "-ar",
+                        "44100",
+                        "-ac",
+                        "2",
+                        str(sig_wav),
+                    ],
+                    check=True,
+                    timeout=25,
+                )
+                audio_paths.append(sig_wav)
                 durations.append(seg_dur)
                 cum_t += seg_dur
             else:
@@ -1117,7 +1301,8 @@ async def build_trial_video(
                 raw_d = _probe_audio_duration(ap, max(1.0, speech.duration_s))
                 seg_dur = raw_d + (0.2 if scene.role != "cta" else 0.55)
                 padded_p = tmp / f"voice_pad_{idx}.wav"
-                subprocess.run(
+                await asyncio.to_thread(
+                    subprocess.run,
                     [
                         ffmpeg_bin,
                         "-y",
@@ -1145,8 +1330,217 @@ async def build_trial_video(
                 durations.append(seg_dur)
                 cum_t += seg_dur
 
+        # 2. Only fetch fallback exhibit video/GIF if we do NOT have gothic courtroom + voice sprites
+        exhibit_mp4: Path | None = None
+        if not (level_assets is not None and voice_frames):
+            if resolved_vo is not None and resolved_vo.video_bytes:
+                raw_vid = tmp / f"ex_raw{resolved_vo.video_ext or '.mp4'}"
+                raw_vid.write_bytes(resolved_vo.video_bytes)
+                cand_mp4 = tmp / "exhibit_card.mp4"
+                if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, raw_vid, cand_mp4):
+                    exhibit_mp4 = cand_mp4
+            if exhibit_mp4 is None:
+                gif_path = await fetch_character_gif(
+                    script.character,
+                    f"{script.character} {script.anime} talking anime gif",
+                    tmp,
+                    "exhibit_char",
+                    serious_only=True,
+                    generator=generator,
+                )
+                if gif_path is not None and gif_path.is_file():
+                    cand_mp4 = tmp / "exhibit_card.mp4"
+                    if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, gif_path, cand_mp4):
+                        exhibit_mp4 = cand_mp4
+
+        # 3. Render each scene using handcrafted level_design layers + hyper-fluid continuous camera glide
+        base_paths: list[Path] = []
+        scene_video_paths: list[Path | None] = []
+        ov_paths: list[Path] = []
+        any_sprite_scene = False
+        total_vid_dur = max(1.0, sum(durations))
+        scene_starts: list[float] = []
+        acc_t = 0.0
+        for d in durations:
+            scene_starts.append(acc_t)
+            acc_t += d
+
+        # One single ultra-slow, continuous sub-pixel zoom glide across the entire courtroom shot (1.000 -> 1.045)
+        max_glide_zoom = 0.045
+
+        for idx, scene in enumerate(render_scenes):
+            seg_dur = durations[idx]
+            s_start = scene_starts[idx]
+            s_end = s_start + seg_dur
+            z_start = 1.0 + max_glide_zoom * (s_start / total_vid_dur)
+            z_end = 1.0 + max_glide_zoom * (s_end / total_vid_dur)
+            scene_mp4: Path | None = None
+            sprite_stage_mode = False
+            scene_dir = tmp / f"scene_{idx}_{scene.role}"
+
+            if level_assets is not None:
+                cand_scene_mp4 = tmp / f"scene_{idx}_{scene.role}.mp4"
+                if scene.role in {"hook", "fact", "cta"} and narrator_frames:
+                    # AI narrator is speaking -> character listens/smirks silently, NEVER talking!
+                    ok = await asyncio.to_thread(
+                        render_animated_sprite_scene_mp4,
+                        ffmpeg_bin,
+                        assets=level_assets,
+                        sprite_frames=narrator_frames,
+                        role=scene.role,
+                        duration_s=seg_dur,
+                        output_mp4=cand_scene_mp4,
+                        work_dir=scene_dir,
+                        audio_wav=None,
+                        theme_color=script.theme_color,
+                        zoom_start=z_start,
+                        zoom_end=z_end,
+                    )
+                    if ok:
+                        scene_mp4 = cand_scene_mp4
+                        sprite_stage_mode = True
+                        any_sprite_scene = True
+                elif scene.role == "signature" and action_frames:
+                    # Antagonist's cult climax (Titan transformation OR Kira laugh) synced to real signature audio!
+                    if script.signature_style == "transform":
+                        ok = await asyncio.to_thread(
+                            render_transformation_scene_mp4,
+                            ffmpeg_bin,
+                            assets=level_assets,
+                            sprite_frames=action_frames,
+                            duration_s=seg_dur,
+                            output_mp4=cand_scene_mp4,
+                            work_dir=scene_dir,
+                            audio_wav=audio_paths[idx],
+                            theme_color=script.theme_color,
+                            zoom_start=z_start,
+                            zoom_end=min(1.08, z_end + 0.02),
+                        )
+                    else:
+                        ok = await asyncio.to_thread(
+                            render_animated_sprite_scene_mp4,
+                            ffmpeg_bin,
+                            assets=level_assets,
+                            sprite_frames=action_frames,
+                            role="signature",
+                            duration_s=seg_dur,
+                            output_mp4=cand_scene_mp4,
+                            work_dir=scene_dir,
+                            audio_wav=audio_paths[idx],
+                            theme_color=script.theme_color,
+                            zoom_start=z_start,
+                            zoom_end=z_end,
+                        )
+                    if ok:
+                        scene_mp4 = cand_scene_mp4
+                        sprite_stage_mode = True
+                        any_sprite_scene = True
+                elif scene.role == "exhibit" and voice_frames:
+                    # Character's own Japanese VO audio -> animate talking/gesturing sprite synced to VO!
+                    ok = await asyncio.to_thread(
+                        render_animated_sprite_scene_mp4,
+                        ffmpeg_bin,
+                        assets=level_assets,
+                        sprite_frames=voice_frames,
+                        role=scene.role,
+                        duration_s=seg_dur,
+                        output_mp4=cand_scene_mp4,
+                        work_dir=scene_dir,
+                        audio_wav=audio_paths[idx],
+                        theme_color=script.theme_color,
+                        zoom_start=z_start,
+                        zoom_end=z_end,
+                    )
+                    if ok:
+                        scene_mp4 = cand_scene_mp4
+                        sprite_stage_mode = True
+                        any_sprite_scene = True
+                elif scene.role == "defense" and level_assets.balance is not None:
+                    ok = await asyncio.to_thread(
+                        render_defense_scales_scene_mp4,
+                        ffmpeg_bin,
+                        assets=level_assets,
+                        duration_s=seg_dur,
+                        output_mp4=cand_scene_mp4,
+                        work_dir=scene_dir,
+                        theme_color=script.theme_color,
+                    )
+                    if ok:
+                        scene_mp4 = cand_scene_mp4
+                elif scene.role == "verdict" and level_assets.hamer is not None:
+                    ok = await asyncio.to_thread(
+                        render_verdict_gavel_scene_mp4,
+                        ffmpeg_bin,
+                        assets=level_assets,
+                        duration_s=seg_dur,
+                        output_mp4=cand_scene_mp4,
+                        work_dir=scene_dir,
+                        theme_color=script.theme_color,
+                    )
+                    if ok:
+                        scene_mp4 = cand_scene_mp4
+
+            bp = tmp / f"base_{idx}.png"
+            if scene_mp4 is None:
+                if level_assets is not None and scene.role != "exhibit":
+                    fallback_img = await asyncio.to_thread(
+                        compose_portrait_in_dock_frame,
+                        level_assets,
+                        portrait_bytes,
+                        role=scene.role,
+                        theme_color=script.theme_color,
+                    )
+                    fallback_img.save(bp, format="PNG")
+                    sprite_stage_mode = scene.role in {"hook", "cta", "signature"}
+                else:
+                    if level_assets is not None:
+                        buf = io.BytesIO()
+                        level_assets.chambre.save(buf, format="PNG")
+                        bg_bytes = buf.getvalue()
+                    else:
+                        bg_bytes = render_courtroom_backdrop(scene.role, seed=idx * 17)
+                    if scene.role == "exhibit":
+                        bg_bytes = _compose_exhibit_base(
+                            bg_bytes,
+                            resolved_vo.image_bytes if resolved_vo else None,
+                            video_overlay_mode=(exhibit_mp4 is not None),
+                        )
+                    elif scene.role in {"fact", "defense"} and anime_key_bytes is not None:
+                        bg_bytes = _compose_character_courtroom_scene(bg_bytes, anime_key_bytes, role=scene.role)
+                    else:
+                        bg_bytes = _compose_character_courtroom_scene(bg_bytes, portrait_bytes, role=scene.role)
+                    bp.write_bytes(bg_bytes)
+
+            base_paths.append(bp)
+            scene_video_paths.append(scene_mp4)
+
+            op = tmp / f"ov_{idx}.png"
+            op.write_bytes(
+                render_trial_overlay(
+                    scene,
+                    script,
+                    source_label=source_lbl,
+                    draw_exhibit_border=(scene.role == "exhibit" and exhibit_mp4 is not None and not sprite_stage_mode),
+                    sprite_stage_mode=sprite_stage_mode,
+                )
+            )
+            ov_paths.append(op)
+
         ass_path = tmp / "trial.ass"
-        ass_path.write_text(build_tiktok_ass(all_words), encoding="utf-8")
+        ass_path.write_text(build_tiktok_ass(all_words, highlight_bgr=theme.ass_highlight_bgr), encoding="utf-8")
+
+        # Synchronized courtroom sound effects (opening gothic chains + double gavel hit on verdict!)
+        sfx_folder = Path(sfx_dir)
+        sfx_events: list[tuple[Path, float, float]] = []
+        chains_sfx = sfx_folder / "sfx_chains.mp3"
+        if level_assets is not None and chains_sfx.is_file():
+            sfx_events.append((chains_sfx, 0.05, 0.22))
+        gavel_sfx = sfx_folder / "sfx_gavel_double.mp3"
+        if level_assets is not None and gavel_sfx.is_file():
+            verdict_idx = next((i for i, s in enumerate(render_scenes) if s.role == "verdict"), None)
+            if verdict_idx is not None:
+                # Delay by +0.25s so hit 1 (+0.10s) lands at 0.35s and hit 2 (+0.74s) lands at 0.99s!
+                sfx_events.append((gavel_sfx, scene_starts[verdict_idx] + 0.25, 0.92))
 
         cmd = build_trial_ffmpeg_cmd(
             ffmpeg_bin,
@@ -1156,8 +1550,12 @@ async def build_trial_video(
             audio_paths=audio_paths,
             ass_path=ass_path,
             output_path=final_path,
+            scene_video_paths=scene_video_paths,
             exhibit_video_path=exhibit_mp4,
+            boosted_audio_indices=frozenset(boosted_audio),
+            sfx_events=sfx_events,
             music_path=chosen_music,
+            bar_hex=theme.bar_hex,
         )
         proc = await asyncio.to_thread(_run_ffmpeg_resilient, cmd)
         if proc.returncode != 0:
@@ -1171,6 +1569,9 @@ async def build_trial_video(
         duration_s=min(_MAX_TRIAL_DURATION_S, sum(durations)),
         vo_provider=resolved_vo.provider if resolved_vo is not None else None,
         vo_source_label=source_lbl,
-        used_real_character_art=(portrait_bytes is not None),
-        used_moving_exhibit=(exhibit_mp4 is not None),
+        used_real_character_art=(portrait_bytes is not None or has_sprites),
+        used_moving_exhibit=(exhibit_mp4 is not None or (scene_video_paths[1] is not None if len(scene_video_paths) > 1 else False)),
+        used_animated_sprites=any_sprite_scene,
+        used_level_design=(level_assets is not None),
+        used_signature_sfx=(signature_sfx_path is not None),
     )
