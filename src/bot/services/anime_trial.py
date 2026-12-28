@@ -1,7 +1,7 @@
 """'Le Procès d'anime' vertical 9:16 video generator (@actumangaanime).
 
 Tight structure (max 45s, 6 scenes):
-1. Hook (avis + "Prouve-moi le contraire." + alerte spoilers)
+1. Hook (avis + "Prouve-moi le contraire.")
 2. Exhibit (real Japanese anime VO quote + moving character clip/GIF inside crimson evidence card,
    source label, FR/JA subtitle — background music keeps playing continuously!)
 3. Single strongest concrete fact supporting the thesis
@@ -149,7 +149,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                     role="hook",
                     badge="LE PROCÈS D'ANIME",
                     headline="LIGHT = CRIMINEL",
-                    voiceover="Light Yagami n'est pas un héros. C'est un criminel. Prouve-moi le contraire. Spoilers Death Note.",
+                    voiceover="Light Yagami n'est pas un héros. C'est un criminel. Prouve-moi le contraire.",
                     image_prompt=f"young male mastermind anime character standing in a wooden defendant dock, cold smirk, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
@@ -189,7 +189,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                 ),
             ),
             title="Le Procès de Light Yagami : criminel, pas héros ⚖️",
-            description="⚠ Spoilers Death Note. Beaucoup le voient comme un justicier… mais les faits racontent autre chose. J'ai tort ? Défends Light en commentaire 👇",
+            description="Beaucoup le voient comme un justicier… mais les faits racontent autre chose. J'ai tort ? Défends Light en commentaire 👇",
             hashtags=("#DeathNote", "#LightYagami", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
             pinned_comment="Si tu avais le Death Note, tu l'appellerais héros ou dictateur ? Défends ton camp 👇",
         )
@@ -216,7 +216,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                     role="hook",
                     badge="LE PROCÈS D'ANIME",
                     headline="EREN AVAIT TORT",
-                    voiceover="Eren Jäger avait tort. Prouve-moi le contraire. Spoilers L'Attaque des Titans.",
+                    voiceover="Eren Jäger avait tort. Prouve-moi le contraire.",
                     image_prompt=f"long-haired male anime prisoner standing in a courtroom dock wearing dark coat, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
@@ -256,7 +256,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                 ),
             ),
             title="Le Procès d'Eren Jäger : il avait tort ⚖️",
-            description="⚠ Spoilers fin SNK. Il a écrasé 80 % de l'humanité… et même après ça, la guerre n'a pas cessé. J'ai tort ? Défends Eren en commentaire 👇",
+            description="Il a écrasé 80 % de l'humanité… et même après ça, la guerre n'a pas cessé. J'ai tort ? Défends Eren en commentaire 👇",
             hashtags=("#AttaqueDesTitans", "#ErenJaeger", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
             pinned_comment="Honnêtement : à la place d'Eren, tu aurais choisi le Grand Terrassement ou un autre plan ? 👇",
         )
@@ -282,7 +282,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                 role="hook",
                 badge="LE PROCÈS D'ANIME",
                 headline="ITACHI ≠ HÉROS",
-                voiceover="Itachi Uchiha n'est pas un héros. Prouve-moi le contraire. Spoilers Naruto.",
+                voiceover="Itachi Uchiha n'est pas un héros. Prouve-moi le contraire.",
                 image_prompt=f"calm dark-haired male anime shinobi in black cloak in a courtroom dock, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
@@ -322,7 +322,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
             ),
         ),
         title="Le Procès d'Itachi Uchiha : ce n'est pas un héros ⚖️",
-        description="⚠ Spoilers Naruto Shippuden. Il s'est sacrifié… mais un personnage tragique n'est pas automatiquement un héros. J'ai tort ? Viens débattre 👇",
+        description="Il s'est sacrifié… mais un personnage tragique n'est pas automatiquement un héros. J'ai tort ? Viens débattre 👇",
         hashtags=("#NarutoShippuden", "#ItachiUchiha", "#LeProcesDanime", "#ActuAnime", "#DebatAnime"),
         pinned_comment="Pour toi, Itachi est un héros sacrifié ou un anti-héros impardonnable ? Une seule raison 👇",
     )
@@ -367,7 +367,7 @@ async def generate_custom_trial_script(
             source_label=f"{char_clean} · Épisode à vérifier",
             vo_queries=(),
             scenes=(
-                TrialScene("hook", "LE PROCÈS D'ANIME", char_clean.upper()[:22], f"{thesis} Prouve-moi le contraire. Spoilers.", f"anime character silhouette representing {char_clean} in defendant dock, {_COURTROOM_STYLE_SUFFIX}"),
+                TrialScene("hook", "LE PROCÈS D'ANIME", char_clean.upper()[:22], f"{thesis} Prouve-moi le contraire.", f"anime character silhouette representing {char_clean} in defendant dock, {_COURTROOM_STYLE_SUFFIX}"),
                 TrialScene("exhibit", "PIÈCE À CONVICTION", "EXTRAIT VO", "", f"dramatic spotlight on empty wooden evidence lectern, {_COURTROOM_STYLE_SUFFIX}"),
                 TrialScene("fact", "LE FAIT", "PREUVE PRINCIPALE", "Ses choix ont coûté très cher à des innocents qui n'avaient rien demandé.", f"broken scales of justice wrapped in iron chains, {_COURTROOM_STYLE_SUFFIX}"),
                 TrialScene("defense", "DÉFENSE", "SON ARGUMENT", "Son meilleur argument ? Il affrontait un système cruel pour protéger les siens.", f"narrow beam of light over witness bench, {_COURTROOM_STYLE_SUFFIX}"),
@@ -375,7 +375,7 @@ async def generate_custom_trial_script(
                 TrialScene("cta", "DÉBAT", "J'AI TORT ?", "J'ai tort ? Dis-moi pourquoi.", f"empty dark courtroom wide symmetrical shot, {_COURTROOM_STYLE_SUFFIX}"),
             ),
             title=f"Le Procès de {char_clean} ⚖️",
-            description=f"⚠ Spoilers. {thesis} J'ai tort ? Défends ton camp en commentaire 👇",
+            description=f"{thesis} J'ai tort ? Défends ton camp en commentaire 👇",
             hashtags=("#LeProcesDanime", "#ActuAnime", "#DebatAnime", "#Anime", "#Manga"),
             pinned_comment=f"Pour toi, {char_clean} a eu raison ou tort ? Une seule raison 👇",
         )
@@ -389,7 +389,7 @@ async def generate_custom_trial_script(
         "- TOTAL VOIX OFF <= 70 mots (la vidéo doit durer MAX 45 secondes !).\n"
         "- 1 SEUL fait précis avéré (n'invente AUCUN chiffre ni épisode incertain ; si tu doutes, écris « à vérifier »).\n"
         "- Réplique VO (`quote_ja`) : prends une réplique COURTE, NORMALE et naturelle du personnage si 100% sûre (sinon vide).\n"
-        "- Structure exacte (6 scènes) : hook (avis + « Prouve-moi le contraire. » + spoilers), exhibit (muet), "
+        "- Structure exacte (6 scènes) : hook (avis + « Prouve-moi le contraire. » — pas d'alerte spoilers), exhibit (muet), "
         "fact (1 seul fait fort), defense (meilleur argument adverse), verdict (réponse tranchée), cta (« J'ai tort ? Dis-moi pourquoi. »).\n"
         "- Chaque `image_prompt` en anglais finit par `dark anime courtroom, red dramatic light, 9:16, no text`.\n"
         "- Réponds UNIQUEMENT en JSON valide :\n"
@@ -469,7 +469,7 @@ async def generate_custom_trial_script(
             vo_queries=vo_queries,
             scenes=tuple(built_scenes),
             title=str(obj.get("title") or f"Le Procès de {char_clean} ⚖️").strip(),
-            description=str(obj.get("description") or "⚠ Spoilers. J'ai tort ? Défends ton camp 👇").strip(),
+            description=str(obj.get("description") or "J'ai tort ? Défends ton camp 👇").strip(),
             hashtags=tags,
             pinned_comment=str(obj.get("pinned_comment") or f"Tu défends ou tu condamnes {char_clean} ? 👇").strip(),
         )
@@ -718,17 +718,6 @@ def render_trial_overlay(
     draw.text((SLIDE_WIDTH - 68, 124), _CHANNEL_HANDLE, font=h_font, fill=(255, 255, 255, 225), anchor="rm")
 
     if scene.role == "hook":
-        sp_font = _load_font(24, "display", fdir)
-        sp_txt = script.spoiler_label.replace("⚠", "").strip() or "SPOILERS"
-        sbox = draw.textbbox((0, 0), sp_txt, font=sp_font)
-        sw = int(sbox[2] - sbox[0]) + 62
-        draw.rounded_rectangle([68, 170, 68 + sw, 214], radius=10, fill=(20, 12, 14, 235), outline=(*_AMBER, 245), width=2)
-        tx, ty = 92, 192
-        draw.polygon([(tx, ty - 11), (tx - 12, ty + 10), (tx + 12, ty + 10)], fill=(*_AMBER, 255))
-        draw.line([(tx, ty - 5), (tx, ty + 3)], fill=(15, 10, 10, 255), width=3)
-        draw.ellipse([tx - 1, ty + 5, tx + 2, ty + 8], fill=(15, 10, 10, 255))
-        draw.text((112, 192), sp_txt, font=sp_font, fill=(*_AMBER, 255), anchor="lm")
-
         title_font = _load_font(78, "impact", fdir)
         draw.text((SLIDE_WIDTH // 2 + 4, 344), scene.headline, font=title_font, fill=(0, 0, 0, 240), anchor="mm")
         draw.text((SLIDE_WIDTH // 2, 340), scene.headline, font=title_font, fill=_WHITE, anchor="mm")

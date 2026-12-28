@@ -37,7 +37,8 @@ def test_curated_trials_are_concise_single_fact_and_follow_style() -> None:
         assert len(t.scenes) == 6
         assert [s.role for s in t.scenes] == ["hook", "exhibit", "fact", "defense", "verdict", "cta"]
         assert "prouve-moi le contraire" in t.scenes[0].voiceover.lower()
-        assert "spoilers" in t.scenes[0].voiceover.lower()
+        assert "spoiler" not in t.scenes[0].voiceover.lower()
+        assert "spoiler" not in t.description.lower()
         assert t.scenes[1].voiceover == ""  # Silent narrator during real VO audio exhibit
         assert "j'ai tort ?" in t.scenes[-1].voiceover.lower()
         assert len(t.hashtags) == 5
@@ -178,7 +179,7 @@ async def test_custom_trial_script_enforces_style_and_hashtags() -> None:
         "source_label": "Code Geass · Épisode à vérifier",
         "episode": None,
         "scenes": {
-            "hook": {"headline": "LELOUCH COUPABLE", "voiceover": "Lelouch avait tort. Prouve-moi le contraire. Spoilers.", "image_prompt": "masked strategist in courtroom"},
+            "hook": {"headline": "LELOUCH COUPABLE", "voiceover": "Lelouch avait tort. Prouve-moi le contraire.", "image_prompt": "masked strategist in courtroom"},
             "exhibit": {"headline": "EXTRAIT VO", "image_prompt": "chess king piece falling"},
             "fact": {"headline": "LE FAIT", "voiceover": "Un fait avéré.", "image_prompt": "red chess board"},
             "defense": {"headline": "DÉFENSE", "voiceover": "Il cherchait la paix.", "image_prompt": "scales of justice"},
