@@ -510,6 +510,26 @@ def test_funny_meme_gif_slots_queries_and_ranking() -> None:
     )
 
 
+def test_strip_redundant_anime_title_only_when_matching_character() -> None:
+    from bot.services.dilemma_video import strip_redundant_anime_title
+
+    # Redundant manga titles sharing the character's name MUST be stripped
+    assert strip_redundant_anime_title("Tu as le mode Sage de Naruto dans Naruto", "Naruto") == "Tu as le mode Sage de Naruto"
+    assert strip_redundant_anime_title("Tu obtiens la magie de Frieren dans Frieren", "Frieren") == "Tu obtiens la magie de Frieren"
+    assert strip_redundant_anime_title("Tu as la force de Baki Hanma de Baki", "Baki Hanma") == "Tu as la force de Baki Hanma"
+    assert strip_redundant_anime_title("Tu as la vitesse de Taro Sakamoto dans Sakamoto Days", "Taro Sakamoto") == "Tu as la vitesse de Taro Sakamoto"
+    assert strip_redundant_anime_title("Tu maîtrises la magie de Mash Burnedead dans Mashle", "Mash Burnedead") == "Tu maîtrises la magie de Mash Burnedead"
+    assert strip_redundant_anime_title("Tu as les pouvoirs de Mob dans Mob Psycho 100", "Mob") == "Tu as les pouvoirs de Mob"
+    assert strip_redundant_anime_title("Tu as le chakra de Boruto (Boruto)", "Boruto") == "Tu as le chakra de Boruto"
+    assert strip_redundant_anime_title("Tu as le Rasengan de Naruto dans Naruto Shippuden", "Naruto") == "Tu as le Rasengan de Naruto"
+
+    # Non-redundant titles & plain single character references MUST remain untouched!
+    assert strip_redundant_anime_title("Tu as le chakra de Naruto", "Naruto") == "Tu as le chakra de Naruto"
+    assert strip_redundant_anime_title("Tu obtiens la magie de Frieren", "Frieren") == "Tu obtiens la magie de Frieren"
+    assert strip_redundant_anime_title("Tu as la force de Saitama dans One Punch Man", "Saitama") == "Tu as la force de Saitama dans One Punch Man"
+    assert strip_redundant_anime_title("Tu as les flammes de Natsu dans Fairy Tail", "Natsu") == "Tu as les flammes de Natsu dans Fairy Tail"
+
+
 async def test_engagement_hook_blocks_repeated_gojo_and_rotates_popular_animes(tmp_path: Path) -> None:
     import json
     from unittest.mock import AsyncMock

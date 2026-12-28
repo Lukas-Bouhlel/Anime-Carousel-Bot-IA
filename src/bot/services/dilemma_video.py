@@ -1014,6 +1014,7 @@ async def generate_engagement_hook(
         f"HOOKS DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS) :\n{banned_ideas_str}\n"
         f"CHOISIS OBLIGATOIREMENT UN PERSONNAGE PARMI CES SUGGESTIONS POPULAIRES : {suggestions_str}.\n"
         "`benefit_character` et `downside_character` : NOM PUR sans parenthèses (mets souvent le même perso ou un duo cohérent).\n"
+        "Ne précise PAS le nom du manga/anime s'il porte le même nom que le personnage (ex : « de Naruto », jamais « de Naruto dans Naruto »).\n"
         "`benefit_gif_query` et `downside_gif_query` : requêtes anglaises différentes (ex : action épique en haut, réaction cool/drôle en bas).\n"
         "Réponds UNIQUEMENT en JSON valide (1 objet) :\n"
         '{"benefit_text": "...", "benefit_character": "...", "benefit_highlight": "...", '
@@ -1041,8 +1042,16 @@ async def generate_engagement_hook(
             entry = json.loads(raw)
             if not isinstance(entry, dict):
                 continue
-            b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". ")
-            d_txt = str(entry.get("downside_text") or "").strip().rstrip(". ")
+            b_char = _clean_character_name(str(entry.get("benefit_character") or ""))
+            d_char = _clean_character_name(str(entry.get("downside_character") or b_char))
+            b_txt = strip_redundant_anime_title(
+                normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". "),
+                b_char,
+            )
+            d_txt = strip_redundant_anime_title(
+                str(entry.get("downside_text") or "").strip().rstrip(". "),
+                d_char,
+            )
             if not b_txt or not d_txt or len(b_txt) > 54 or len(d_txt) > 78:
                 continue
             if not d_txt.lower().startswith("mais"):
@@ -1055,8 +1064,6 @@ async def generate_engagement_hook(
             # Reject vague bare "le rang" without specifying which rank (e.g. "rang de Pilier")
             if re.search(r"\ble rang\s*$", d_txt.lower().strip(".!? ")):
                 continue
-            b_char = _clean_character_name(str(entry.get("benefit_character") or ""))
-            d_char = _clean_character_name(str(entry.get("downside_character") or b_char))
             if not b_char or b_char.lower() in banned_chars_low:
                 continue
             b_hl = str(entry.get("benefit_highlight") or b_char.split()[0]).strip()
@@ -1136,6 +1143,9 @@ def _build_dilemma_prompt(
         "un personnage anime connu qui illustre la blague dans `downside_character`).\n"
         "- `benefit_character` et `downside_character` : NOM PUR DU PERSONNAGE SANS PARENTHÈSES NI ANIME "
         "(ex : `Killua Zoldyck`, JAMAIS `Killua (Hunter x Hunter)`).\n"
+        "- NE PRÉCISE PAS le nom du manga/anime dans `benefit_text` ni `downside_text` s'il a le même nom "
+        "que le personnage (ex : « de Naruto », « de Frieren », « de Baki », « de Taro Sakamoto » — "
+        "JAMAIS « de Naruto dans Naruto », « de Frieren dans Frieren » ni « de Baki Hanma de Baki ») !\n"
         "- VRAI DILEMME COHÉRENT AVEC LE LORE (CRITIQUE) : la contrepartie doit être directement liée au "
         "pouvoir ou à l'histoire du personnage ET réellement peser dans la vie du spectateur (INTERDIT les "
         "gages aléatoires hors-sujet, les fausses contreparties du type « tu perds tes souvenirs de Sasuke » "
@@ -1148,6 +1158,85 @@ def _build_dilemma_prompt(
         '"downside_highlight": "<mot clé>", "downside_gif_query": "<personnage 2 anime gif>", '
         '"percentage": 52, "difficulty": "equilibre"}]'
     )
+
+
+_KNOWN_ANIME_SUFFIX_TITLES: Final[tuple[str, ...]] = tuple(
+    sorted(
+        {
+            *_ANIME_UNIVERSE_POOL,
+            "Naruto Shippuden",
+            "Boruto",
+            "Boruto: Naruto Next Generations",
+            "Inuyasha",
+            "Dororo",
+            "Akira",
+            "Hellsing Ultimate",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_KNOWN_TITLE_ALT: Final[str] = "|".join(re.escape(t) for t in _KNOWN_ANIME_SUFFIX_TITLES)
+_REDUNDANT_MANGA_RE: Final[re.Pattern[str]] = re.compile(
+    rf"\s+(?:dans|de|d'|d’|du)\s+(?:l['’]anime\s+|le\s+manga\s+)?(?P<title>{_KNOWN_TITLE_ALT})(?=\s*(?:[,.;!?]|$))",
+    re.IGNORECASE,
+)
+_REDUNDANT_ANY_DANS_RE: Final[re.Pattern[str]] = re.compile(
+    r"\s+dans\s+(?:l['’]anime\s+|le\s+manga\s+)?(?P<title>[A-ZÀ-Ÿ][\w:'’.-]*(?:\s+[A-ZÀ-Ÿ][\w:'’.-]*){0,2})(?=\s*(?:[,.;!?]|$))",
+)
+_REDUNDANT_PAREN_RE: Final[re.Pattern[str]] = re.compile(r"\s*\((?P<title>[^()]{2,40})\)")
+_NAME_TOKEN_STOPWORDS: Final[frozenset[str]] = frozenset(
+    {"the", "one", "les", "des", "une", "ton", "son", "ses", "pas", "que", "qui", "par", "sur", "est", "for", "and", "man", "all", "dans", "pour", "mais", "plus", "sans", "avec", "tout", "même", "days"}
+)
+
+
+def _shares_name_token(title: str, reference: str) -> bool:
+    """True when `title` shares a distinctive name token (or prefix like Mash/Mashle) with `reference`."""
+    ref_tokens = {
+        tok
+        for tok in re.findall(r"[a-zà-ÿ0-9]{3,}", reference.lower())
+        if tok not in _NAME_TOKEN_STOPWORDS
+    }
+    title_tokens = [
+        tok
+        for tok in re.findall(r"[a-zà-ÿ0-9]{3,}", title.lower())
+        if tok not in _NAME_TOKEN_STOPWORDS
+    ]
+    if not ref_tokens or not title_tokens:
+        return False
+    for tt in title_tokens:
+        for rt in ref_tokens:
+            if tt == rt:
+                return True
+            if (
+                len(rt) >= 4
+                and len(tt) >= 4
+                and (tt.startswith(rt) or rt.startswith(tt))
+                and abs(len(tt) - len(rt)) <= 3
+            ):
+                return True
+    return False
+
+
+def strip_redundant_anime_title(text: str, character: str = "") -> str:
+    """Remove trailing `dans <manga>` / `de <manga>` / `(<manga>)` when the title repeats the character's name."""
+    cleaned = " ".join(text.split()).strip()
+    if not cleaned:
+        return cleaned
+
+    def _drop_if_redundant(match: re.Match[str]) -> str:
+        prefix = cleaned[: match.start()]
+        title = match.group("title").strip()
+        if _shares_name_token(title, prefix):
+            return ""
+        if character and _shares_name_token(character, prefix) and _shares_name_token(title, character):
+            return ""
+        return match.group(0)
+
+    cleaned = _REDUNDANT_PAREN_RE.sub(_drop_if_redundant, cleaned)
+    cleaned = _REDUNDANT_MANGA_RE.sub(_drop_if_redundant, cleaned)
+    cleaned = _REDUNDANT_ANY_DANS_RE.sub(_drop_if_redundant, cleaned)
+    return " ".join(cleaned.split()).strip()
 
 
 _DIFFICULTY_ORDER_RANK: Final[dict[str, int]] = {
@@ -1229,6 +1318,8 @@ async def generate_dilemmas(
             d_hl = str(entry.get("downside_highlight") or "").strip()
             b_char = _clean_character_name(str(entry.get("benefit_character") or b_hl))
             d_char = _clean_character_name(str(entry.get("downside_character") or d_hl))
+            b_txt = strip_redundant_anime_title(b_txt, b_char)
+            d_txt = strip_redundant_anime_title(d_txt, d_char)
             if not b_hl:
                 b_hl = b_char
             if not d_hl:
