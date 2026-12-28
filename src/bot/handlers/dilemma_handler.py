@@ -103,7 +103,7 @@ async def handle_dilemma_music_text(update: Update, context: ContextTypes.DEFAUL
         return
 
     user_data.pop(AWAITING_DILEMMA_YT_KEY, None)
-    status = await message.reply_text("⏳ Téléchargement de l'audio YouTube et création de 6 dilemmes...")
+    status = await message.reply_text("⏳ Téléchargement de l'audio YouTube et création de 5 dilemmes...")
     music_path = await download_youtube_audio(url)
     if music_path is None:
         await status.edit_text(
@@ -114,7 +114,7 @@ async def handle_dilemma_music_text(update: Update, context: ContextTypes.DEFAUL
 
     generator = context.bot_data.get(AI_GENERATOR_KEY)
     ai_gen = generator if isinstance(generator, GeminiCarouselGenerator) else None
-    dilemmas = await generate_dilemmas(ai_gen, count=6)
+    dilemmas = await generate_dilemmas(ai_gen, count=4)
     music_label = f"YouTube ({music_path.stem})"
     context.bot_data[_PENDING_DILEMMAS_KEY] = dilemmas
     context.bot_data[_PENDING_DILEMMA_MUSIC_KEY] = (music_path, music_label)
@@ -172,13 +172,13 @@ async def handle_dilemma_callback(
             chosen = songs[int(raw_idx)]
             if isinstance(chosen, Path):
                 music_label = chosen.name
-        await query.answer("Création de 6 dilemmes + 1 hook viral...")
+        await query.answer("Création de 5 dilemmes (dont 1 hook viral)...")
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "🧠 Génération de <b>6 dilemmes anime équilibrés + 1 hook Abonné / Like-Enreg.-Partage</b> au milieu...",
+            "🧠 Génération de <b>4 dilemmes anime équilibrés + 1 hook Abonné / Like-Enreg.-Partage</b> au milieu (5 max)...",
             None,
         )
-        dilemmas = await generate_dilemmas(ai_gen, count=6)
+        dilemmas = await generate_dilemmas(ai_gen, count=4)
         context.bot_data[_PENDING_DILEMMAS_KEY] = dilemmas
         context.bot_data[_PENDING_DILEMMA_MUSIC_KEY] = (chosen, music_label)
         await safe_edit(  # type: ignore[misc]
@@ -194,10 +194,10 @@ async def handle_dilemma_callback(
         music_label = saved_m[1] if isinstance(saved_m, tuple) and len(saved_m) == 2 else "sans musique"
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "🔄 Génération de 6 nouveaux dilemmes...",
+            "🔄 Génération de 5 nouveaux dilemmes...",
             None,
         )
-        dilemmas = await generate_dilemmas(ai_gen, count=6)
+        dilemmas = await generate_dilemmas(ai_gen, count=4)
         context.bot_data[_PENDING_DILEMMAS_KEY] = dilemmas
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,

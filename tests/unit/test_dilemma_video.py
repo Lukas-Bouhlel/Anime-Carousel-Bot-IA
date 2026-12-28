@@ -58,10 +58,10 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
 
     state_p = tmp_path / "hooks.json"
     with patch("bot.services.dilemma_video._DILEMMA_HOOK_STATE_PATH", state_p):
-        items = await generate_dilemmas(None, count=6)
-        assert len(items) == 7
-        # Mid-video viral hook sits cleanly in the middle (index 3 of 7)
-        assert items[3].difficulty in {"partage", "abonne", "enregistre"}
+        items = await generate_dilemmas(None)
+        assert len(items) == 5
+        # Mid-video viral hook sits cleanly in the middle (index 2 of 5)
+        assert items[2].difficulty in {"partage", "abonne", "enregistre"}
         diffs = {d.difficulty for d in items}
         assert {"facile", "equilibre", "impossible", "oui_non"}.issubset(diffs)
         joined = " ".join(f"{d.benefit_text} {d.downside_text}" for d in items).lower()
@@ -72,7 +72,7 @@ async def test_fallback_dilemmas_are_balanced_and_original(tmp_path: Path) -> No
 
         # Rotation never repeats the previous hook back-to-back
         next_hook = pick_engagement_hook(state_path=state_p)
-        assert (next_hook.benefit_text, next_hook.downside_text) != (items[3].benefit_text, items[3].downside_text)
+        assert (next_hook.benefit_text, next_hook.downside_text) != (items[2].benefit_text, items[2].downside_text)
         rot_p = tmp_path / "rot_hooks.json"
         seen = [pick_engagement_hook(state_path=rot_p) for _ in range(len(_ENGAGEMENT_HOOK_DILEMMAS))]
         assert len({(h.benefit_text, h.downside_text) for h in seen}) == len(_ENGAGEMENT_HOOK_DILEMMAS)
@@ -223,13 +223,13 @@ def test_dilemma_history_anti_repetition_and_funny_prompt(tmp_path: Path) -> Non
     assert len(texts) == 1
 
     prompt = _build_dilemma_prompt(
-        6,
+        4,
         recent_characters=chars,
         recent_texts=texts,
         spotlight_animes=["Dandadan", "JoJo's Bizarre Adventure", "Spy x Family"],
     )
     assert "Luffy" in prompt and "Sukuna" in prompt
-    assert "UN PEU ABUSÉS ET HYPER MARRANTS" in prompt
+    assert "UN PEU ABUSÉ ET HYPER MARRANT" in prompt
     assert "Dandadan" in prompt
 
 

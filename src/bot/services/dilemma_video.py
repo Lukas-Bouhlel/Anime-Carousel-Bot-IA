@@ -691,16 +691,16 @@ _FALLBACK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_character="Hisoka",
     ),
     AnimeDilemma(
-        benefit_text="Tu as le Sharingan d'Itachi",
-        benefit_highlight="Itachi",
-        benefit_gif_query="Itachi Uchiha Sharingan Naruto anime gif",
-        downside_text="Mais Madara devient ton rival juré",
-        downside_highlight="Madara",
-        downside_gif_query="Madara Uchiha Naruto anime gif",
-        percentage=54,
-        difficulty="equilibre",
-        benefit_character="Itachi",
-        downside_character="Madara",
+        benefit_text="Tu obtiens le Death Note de Light",
+        benefit_highlight="Light",
+        benefit_gif_query="Light Yagami Death Note anime gif",
+        downside_text="Mais L te traque dès la première minute",
+        downside_highlight="L",
+        downside_gif_query="L Lawliet Death Note anime gif",
+        percentage=11,
+        difficulty="impossible",
+        benefit_character="Light Yagami",
+        downside_character="L Lawliet",
     ),
     AnimeDilemma(
         benefit_text="Tu manies le sabre solaire de Tanjiro",
@@ -715,16 +715,16 @@ _FALLBACK_DILEMMAS: Final[tuple[AnimeDilemma, ...]] = (
         downside_character="Muzan",
     ),
     AnimeDilemma(
-        benefit_text="Tu obtiens le Death Note de Light",
-        benefit_highlight="Light",
-        benefit_gif_query="Light Yagami Death Note anime gif",
-        downside_text="Mais L te traque dès la première minute",
-        downside_highlight="L",
-        downside_gif_query="L Lawliet Death Note anime gif",
-        percentage=11,
-        difficulty="impossible",
-        benefit_character="Light Yagami",
-        downside_character="L Lawliet",
+        benefit_text="Tu as le Sharingan d'Itachi",
+        benefit_highlight="Itachi",
+        benefit_gif_query="Itachi Uchiha Sharingan Naruto anime gif",
+        downside_text="Mais Madara devient ton rival juré",
+        downside_highlight="Madara",
+        downside_gif_query="Madara Uchiha Naruto anime gif",
+        percentage=54,
+        difficulty="equilibre",
+        benefit_character="Itachi",
+        downside_character="Madara",
     ),
 )
 
@@ -1113,11 +1113,11 @@ def _build_dilemma_prompt(
         f"ANIMES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS — CHANGE DE LICENCES POPULAIRES !) :\n{ban_animes}\n\n"
         f"PERSONNAGES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS DANS CETTE VIDÉO) :\n{ban_chars}\n\n"
         f"IDÉES DÉJÀ UTILISÉES RÉCEMMENT (INTERDITES) :\n{ban_ideas}\n\n"
-        f"PIOCE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
-        "ÉQUILIBRE OBLIGATOIRE sur les 6 dilemmes (dans un ordre rythmé) :\n"
-        "- 1 à 2 « facile » (pourcentage réaliste entre 76 et 93)\n"
-        "- 1 à 2 « equilibre » (vrai débat, entre 42 et 62)\n"
-        "- 2 « oui_non » UN PEU ABUSÉS ET HYPER MARRANTS (style trend TikTok : pouvoir insane mais "
+        f"PIOCHE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
+        f"ÉQUILIBRE OBLIGATOIRE sur les {count} dilemmes (dans un ordre rythmé) :\n"
+        "- 1 « facile » (pourcentage réaliste entre 76 et 93)\n"
+        "- 1 « equilibre » (vrai débat, entre 42 et 62)\n"
+        "- 1 « oui_non » UN PEU ABUSÉ ET HYPER MARRANT (style trend TikTok : pouvoir insane mais "
         "contrepartie délirante, gênante ou absurde dans la vraie vie — ex : coupe ridicule à vie, "
         "devoir crier le nom de l'attaque en réunion, éternuer du feu sur son canapé, se perdre même "
         "pour aller aux toilettes, dire « Dattebayo » à chaque phrase, dormir dans une boîte en bois… ; "
@@ -1149,10 +1149,10 @@ def _build_dilemma_prompt(
 async def generate_dilemmas(
     generator: GeminiCarouselGenerator | None,
     *,
-    count: int = 6,
+    count: int = 4,
     include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` fresh non-repeating dilemmas (incl. 2 absurd/funny) + 1 smart mid-video hook."""
+    """Generate `count` fresh non-repeating dilemmas + 1 smart mid-video hook (default: 4 + 1 = 5 max)."""
     async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         if not include_engagement_hook or not items:
             return items
