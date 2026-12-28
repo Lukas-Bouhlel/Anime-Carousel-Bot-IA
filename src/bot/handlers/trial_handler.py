@@ -217,7 +217,7 @@ async def handle_trial_callback(
         await query.answer()
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
-            "⚖️ <b>Le Procès d'anime — Série TikTok (45–60 s)</b>\n\n"
+            "⚖️ <b>Le Procès d'anime — Série TikTok (max 45 s)</b>\n\n"
             "Choisis un épisode vérifié (audio VO auto via <b>Immersion Kit + Nadeshiko</b>) "
             "ou tape un nouveau personnage :",
             build_trial_menu_keyboard(),
@@ -291,7 +291,7 @@ async def handle_trial_callback(
         await safe_edit(  # type: ignore[misc]
             query.edit_message_text,
             f"🎬 Montage de <b>Le Procès de {html.escape(script_obj.character)}</b>...\n"
-            "<i>Voix off originale • Pièce à conviction VO • Tribunal rouge sombre 9:16 • Karaoké</i>",
+            "<i>Vrai design du perso • Clip animé VO • Musique continue • ≤ 45 s</i>",
             None,
         )
         try:

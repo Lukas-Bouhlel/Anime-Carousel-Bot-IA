@@ -72,6 +72,8 @@ class VOQuoteClip:
     image_bytes: bytes | None = None
     image_ext: str = ".jpg"
     episode: int | None = None
+    video_bytes: bytes | None = None
+    video_ext: str = ".mp4"
 
 
 def _ik_folder_candidates(deck_slug: str) -> list[str]:
@@ -287,6 +289,7 @@ async def search_nadeshiko_vo(
         urls = chosen.get("urls") or {}
         audio_url = str(urls.get("audioUrl") or "").strip()
         image_url = str(urls.get("imageUrl") or "").strip()
+        video_url = str(urls.get("videoUrl") or "").strip()
         ar = await client.get(audio_url)
         if ar.status_code != 200 or len(ar.content) < 1024:
             return None
@@ -301,6 +304,12 @@ async def search_nadeshiko_vo(
                     image_ext = ".jpg"
                 elif image_url.lower().endswith(".png"):
                     image_ext = ".png"
+
+        video_bytes: bytes | None = None
+        if video_url:
+            vr = await client.get(video_url)
+            if vr.status_code == 200 and 1024 < len(vr.content) < 15 * 1024 * 1024:
+                video_bytes = vr.content
 
         ep_num = int(chosen["episode"]) if isinstance(chosen.get("episode"), int) else None
         mid_str = str(chosen.get("mediaPublicId") or "").strip()
@@ -318,6 +327,8 @@ async def search_nadeshiko_vo(
             image_bytes=image_bytes,
             image_ext=image_ext,
             episode=ep_num,
+            video_bytes=video_bytes,
+            video_ext=".mp4",
         )
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         logger.warning("Nadeshiko VO lookup failed for %r: %s", spec.query_ja, exc)
@@ -380,4 +391,6 @@ async def fetch_vo_quote_clip(
         image_bytes=next((c.image_bytes for c in found if c.image_bytes), None),
         image_ext=found[0].image_ext,
         episode=found[0].episode,
+        video_bytes=next((c.video_bytes for c in found if c.video_bytes), None),
+        video_ext=found[0].video_ext,
     )

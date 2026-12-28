@@ -12,9 +12,11 @@ from PIL import Image
 
 from bot.handlers.trial_handler import build_trial_menu_keyboard
 from bot.services.anime_trial import (
+    _compose_character_courtroom_scene,
     _compose_exhibit_base,
     build_curated_trial_script,
     build_trial_ffmpeg_cmd,
+    fetch_character_assets,
     generate_custom_trial_script,
     list_curated_trials,
     render_courtroom_backdrop,
@@ -28,19 +30,21 @@ from bot.services.vo_quote_finder import (
 )
 
 
-def test_curated_trials_follow_exact_structure_and_style() -> None:
+def test_curated_trials_are_concise_single_fact_and_follow_style() -> None:
     trials = list_curated_trials()
     assert [t.episode_key for t in trials] == ["light", "eren", "itachi"]
     for t in trials:
-        assert len(t.scenes) == 7
-        assert [s.role for s in t.scenes] == ["hook", "exhibit", "fact1", "fact2", "defense", "verdict", "cta"]
+        assert len(t.scenes) == 6
+        assert [s.role for s in t.scenes] == ["hook", "exhibit", "fact", "defense", "verdict", "cta"]
         assert "prouve-moi le contraire" in t.scenes[0].voiceover.lower()
         assert "spoilers" in t.scenes[0].voiceover.lower()
         assert t.scenes[1].voiceover == ""  # Silent narrator during real VO audio exhibit
         assert "j'ai tort ?" in t.scenes[-1].voiceover.lower()
         assert len(t.hashtags) == 5
+        assert len(t.vo_queries) == 1  # Single clean natural quote per episode
         assert all(s.image_prompt.endswith("dark anime courtroom, red dramatic light, 9:16, no text") for s in t.scenes)
-        assert t.vo_queries
+        total_words = sum(len(s.voiceover.split()) for s in t.scenes)
+        assert total_words <= 80  # Fits comfortably inside max 45 seconds!
 
     markup = build_trial_menu_keyboard()
     cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
@@ -48,10 +52,10 @@ def test_curated_trials_follow_exact_structure_and_style() -> None:
     assert all(len(cb.encode("utf-8")) <= 64 for cb in cbs)
 
 
-async def test_vo_quote_finder_immersionkit_and_nadeshiko_fallback() -> None:
-    # 1) Immersion Kit v2 hit (Death Note Ep. 12)
+async def test_vo_quote_finder_immersionkit_and_nadeshiko_with_video() -> None:
     fake_mp3 = b"ID3" + (b"\x00" * 2048)
     fake_jpg = b"\xff\xd8" + (b"\x00" * 2048)
+    fake_mp4 = b"\x00\x00\x00\x18ftyp" + (b"\x00" * 2048)
 
     def _ik_handler(request: httpx.Request) -> httpx.Response:
         if "apiv2.immersionkit.com/search" in str(request.url):
@@ -85,13 +89,10 @@ async def test_vo_quote_finder_immersionkit_and_nadeshiko_fallback() -> None:
             ),
             http_client=client,
         )
-    assert clip is not None
-    assert clip.provider == "immersionkit"
+    assert clip is not None and clip.provider == "immersionkit"
     assert clip.source_label == "Death Note · Ép. 12"
-    assert clip.audio_bytes == fake_mp3
-    assert clip.image_bytes == fake_jpg
+    assert clip.audio_bytes == fake_mp3 and clip.image_bytes == fake_jpg
 
-    # 2) Immersion Kit miss -> Nadeshiko hit (Attack on Titan Final Season Ep. 5)
     def _nade_handler(request: httpx.Request) -> httpx.Response:
         if "apiv2.immersionkit.com" in str(request.url):
             return httpx.Response(200, json={"examples": []})
@@ -108,6 +109,7 @@ async def test_vo_quote_finder_immersionkit_and_nadeshiko_fallback() -> None:
                             "urls": {
                                 "audioUrl": "https://cdn.nadeshiko.co/media/110277/5/test.mp3",
                                 "imageUrl": "https://cdn.nadeshiko.co/media/110277/5/test.webp",
+                                "videoUrl": "https://cdn.nadeshiko.co/media/110277/5/test.mp4",
                             },
                         }
                     ]
@@ -117,6 +119,8 @@ async def test_vo_quote_finder_immersionkit_and_nadeshiko_fallback() -> None:
             return httpx.Response(200, content=fake_mp3)
         if str(request.url).endswith(".webp"):
             return httpx.Response(200, content=fake_jpg)
+        if str(request.url).endswith(".mp4"):
+            return httpx.Response(200, content=fake_mp4)
         return httpx.Response(404)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(_nade_handler)) as client:
@@ -130,10 +134,35 @@ async def test_vo_quote_finder_immersionkit_and_nadeshiko_fallback() -> None:
             api_key="",
             http_client=client,
         )
-    assert clip2 is not None
-    assert clip2.provider == "nadeshiko"
+    assert clip2 is not None and clip2.provider == "nadeshiko"
     assert clip2.source_label == "Attack on Titan Final Season · Ép. 5"
-    assert direct is None  # No key -> skipped cleanly
+    assert clip2.video_bytes == fake_mp4
+    assert direct is None
+
+
+async def test_fetch_character_assets_anilist() -> None:
+    fake_png = b"\x89PNG" + (b"\x00" * 2048)
+
+    def _anilist_handler(request: httpx.Request) -> httpx.Response:
+        if "graphql.anilist.co" in str(request.url):
+            body = json.loads(request.content)
+            assert body["variables"]["s"] == "Eren Yeager"
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "Character": {
+                            "image": {"large": "https://cdn.example/eren.png"},
+                            "media": {"nodes": [{"bannerImage": "https://cdn.example/aot_banner.png"}]},
+                        }
+                    }
+                },
+            )
+        return httpx.Response(200, content=fake_png)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_anilist_handler)) as client:
+        portrait, key_vis = await fetch_character_assets("Eren Jäger", "L'Attaque des Titans", http_client=client)
+    assert portrait == fake_png and key_vis == fake_png
 
 
 async def test_custom_trial_script_enforces_style_and_hashtags() -> None:
@@ -151,8 +180,7 @@ async def test_custom_trial_script_enforces_style_and_hashtags() -> None:
         "scenes": {
             "hook": {"headline": "LELOUCH COUPABLE", "voiceover": "Lelouch avait tort. Prouve-moi le contraire. Spoilers.", "image_prompt": "masked strategist in courtroom"},
             "exhibit": {"headline": "EXTRAIT VO", "image_prompt": "chess king piece falling"},
-            "fact1": {"headline": "FAIT 1", "voiceover": "Premier fait avéré.", "image_prompt": "red chess board"},
-            "fact2": {"headline": "FAIT 2", "voiceover": "Deuxième fait avéré.", "image_prompt": "broken mask"},
+            "fact": {"headline": "LE FAIT", "voiceover": "Un fait avéré.", "image_prompt": "red chess board"},
             "defense": {"headline": "DÉFENSE", "voiceover": "Il cherchait la paix.", "image_prompt": "scales of justice"},
             "verdict": {"headline": "VERDICT", "voiceover": "La fin ne justifie pas tout.", "image_prompt": "wooden gavel"},
             "cta": {"headline": "J'AI TORT ?", "voiceover": "J'ai tort ? Dis-moi pourquoi.", "image_prompt": "empty dock"},
@@ -164,40 +192,47 @@ async def test_custom_trial_script_enforces_style_and_hashtags() -> None:
     }
     fake_gen._post_json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}
     script = await generate_custom_trial_script("Lelouch", None, generator=fake_gen)
-    assert len(script.scenes) == 7
+    assert len(script.scenes) == 6
     assert len(script.hashtags) == 5
     assert all(s.image_prompt.endswith("dark anime courtroom, red dramatic light, 9:16, no text") for s in script.scenes)
 
 
-def test_trial_visuals_and_ffmpeg_cmd_duck_music_on_vo_exhibit(tmp_path: Path) -> None:
+def test_trial_visuals_and_continuous_music_with_moving_exhibit(tmp_path: Path) -> None:
     script = build_curated_trial_script("light")
-    bg = render_courtroom_backdrop("exhibit", seed=1)
-    buf = io.BytesIO()
-    Image.new("RGB", (640, 360), (140, 20, 30)).save(buf, format="JPEG")
-    exhibit_bg = _compose_exhibit_base(bg, buf.getvalue())
-    with Image.open(io.BytesIO(exhibit_bg)) as im:
+    bg = render_courtroom_backdrop("hook", seed=1)
+    pbuf = io.BytesIO()
+    Image.new("RGB", (400, 600), (160, 40, 50)).save(pbuf, format="PNG")
+    hook_bg = _compose_character_courtroom_scene(bg, pbuf.getvalue(), role="hook")
+    with Image.open(io.BytesIO(hook_bg)) as im:
         assert im.size == (1080, 1920)
-    ov = render_trial_overlay(script.scenes[1], script, source_label="Death Note · Ép. 12")
+    ex_bg = _compose_exhibit_base(bg, None, video_overlay_mode=True)
+    with Image.open(io.BytesIO(ex_bg)) as im:
+        assert im.size == (1080, 1920)
+    ov = render_trial_overlay(script.scenes[1], script, source_label="Death Note · Ép. 12", draw_exhibit_border=True)
     with Image.open(io.BytesIO(ov)) as im:
         assert im.size == (1080, 1920) and im.mode == "RGBA"
 
-    bases = [tmp_path / f"b{i}.png" for i in range(7)]
-    ovs = [tmp_path / f"o{i}.png" for i in range(7)]
-    auds = [tmp_path / f"a{i}.wav" for i in range(7)]
+    bases = [tmp_path / f"b{i}.png" for i in range(6)]
+    ovs = [tmp_path / f"o{i}.png" for i in range(6)]
+    auds = [tmp_path / f"a{i}.wav" for i in range(6)]
+    ex_vid = tmp_path / "exhibit.mp4"
     music = tmp_path / "m.mp3"
     cmd = build_trial_ffmpeg_cmd(
         "ffmpeg",
         base_paths=bases,
         overlay_paths=ovs,
-        durations=[4.0, 2.6, 10.0, 10.0, 8.0, 8.0, 3.0],
+        durations=[4.0, 2.5, 9.0, 7.0, 6.0, 3.0],
         audio_paths=auds,
         ass_path=tmp_path / "t.ass",
         output_path=tmp_path / "out.mp4",
-        exhibit_window=(4.0, 6.6),
+        exhibit_video_path=ex_vid,
         music_path=music,
     )
     joined = " ".join(cmd)
-    assert "if(between(t,4.00,6.60),0.0,0.07)" in joined
+    # Music MUST keep playing continuously even while the character speaks (no mute-cut!).
+    assert "if(between(t," not in joined
+    assert "volume=0.09" in joined
+    assert "overlay=x=70:y=580:shortest=1" in joined
+    assert "-stream_loop -1" in joined
     assert "volume=1.25,alimiter=limit=0.92" in joined
-    assert "ass=" in joined
     assert "-maxrate 4500k" in joined

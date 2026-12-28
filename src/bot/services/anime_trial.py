@@ -1,14 +1,16 @@
 """'Le Procès d'anime' vertical 9:16 video generator (@actumangaanime).
 
-Structure (45–60s):
-1. Hook (opinion + "Prouve-moi le contraire" + spoiler alert)
-2. Exhibit (real Japanese anime VO quote via Immersion Kit v2 -> Nadeshiko -> manual MP3,
-   original anime screenshot framed in red courtroom evidence card, source label, FR/JA subtitle)
-3. Fact #1 & Fact #2 (concrete verified facts supporting the thesis)
-4. Best counter-argument (presented fairly) + rebuttal / verdict
-5. Outro ("J'ai tort ? Dis-moi pourquoi.")
+Tight structure (max 45s, 6 scenes):
+1. Hook (avis + "Prouve-moi le contraire." + alerte spoilers)
+2. Exhibit (real Japanese anime VO quote + moving character clip/GIF inside crimson evidence card,
+   source label, FR/JA subtitle — background music keeps playing continuously!)
+3. Single strongest concrete fact supporting the thesis
+4. Best counter-argument (presented fairly)
+5. Verdict / rebuttal
+6. Outro ("J'ai tort ? Dis-moi pourquoi.")
 
-Narration ALWAYS uses an original ElevenLabs TTS voice (never impersonating any anime VA).
+Always displays the REAL official anime character design (AniList Character PNG/artwork)
+and uses an original ElevenLabs TTS voice (never impersonating any anime VA).
 """
 
 from __future__ import annotations
@@ -29,10 +31,11 @@ from pathlib import Path
 from typing import Final
 
 import httpx
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from bot.services.ai_generator import AIGenerationError, GEMINI_API_BASE, GeminiCarouselGenerator
 from bot.services.cleanup import cleanup_old_videos
+from bot.services.dilemma_video import fetch_character_gif
 from bot.services.elevenlabs_client import (
     DEFAULT_FREE_VOICE_ID,
     ElevenLabsClient,
@@ -48,23 +51,31 @@ from bot.services.vo_quote_finder import VOQuerySpec, VOQuoteClip, fetch_vo_quot
 logger = logging.getLogger(__name__)
 
 _COURTROOM_STYLE_SUFFIX: Final[str] = "dark anime courtroom, red dramatic light, 9:16, no text"
+_ANILIST_URL: Final[str] = "https://graphql.anilist.co"
 _BG_DARK: Final[tuple[int, int, int]] = (10, 6, 10)
 _CRIMSON: Final[tuple[int, int, int]] = (229, 25, 35)
 _BRIGHT_RED: Final[tuple[int, int, int]] = (255, 42, 42)
 _AMBER: Final[tuple[int, int, int]] = (255, 196, 46)
 _WHITE: Final[tuple[int, int, int]] = (255, 255, 255)
 _CHANNEL_HANDLE: Final[str] = "@actumangaanime"
-_EXHIBIT_PAD_S: Final[float] = 0.35
-_MIN_EXHIBIT_DUR_S: Final[float] = 2.6
-_TELEGRAM_SAFE_BYTES: Final[int] = 46 * 1024 * 1024
+_EXHIBIT_PAD_S: Final[float] = 0.25
+_MIN_EXHIBIT_DUR_S: Final[float] = 2.4
+_MAX_TRIAL_DURATION_S: Final[float] = 45.0
 _DEFAULT_SONGS_DIR: Final[Path] = Path("data/songs")
+_EXHIBIT_CARD: Final[tuple[int, int, int, int]] = (70, 580, 940, 528)  # x, y, w, h
+
+_CHARACTER_SEARCH_ALIASES: Final[dict[str, str]] = {
+    "eren jäger": "Eren Yeager",
+    "eren jager": "Eren Yeager",
+    "eren jaeger": "Eren Yeager",
+}
 
 
 @dataclass(frozen=True, slots=True)
 class TrialScene:
     """One timed visual/spoken beat of a 'Le Procès d'anime' video."""
 
-    role: str  # hook | exhibit | fact1 | fact2 | defense | verdict | cta
+    role: str  # hook | exhibit | fact | defense | verdict | cta
     badge: str
     headline: str
     voiceover: str
@@ -100,7 +111,8 @@ class TrialVideoResult:
     duration_s: float
     vo_provider: str | None
     vo_source_label: str
-    used_ai_images: int
+    used_real_character_art: bool
+    used_moving_exhibit: bool
 
 
 def get_trial_voice_id() -> str:
@@ -112,7 +124,7 @@ def get_trial_voice_id() -> str:
 
 
 def build_curated_trial_script(key: str) -> TrialScript:
-    """Return one of the 3 verified launch episodes (`light`, `eren`, `itachi`)."""
+    """Return one of the 3 verified, punchy launch episodes (max 45s, 1 strong fact, clean VO)."""
     norm = key.strip().lower()
     if norm == "light":
         return TrialScript(
@@ -137,7 +149,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
                     role="hook",
                     badge="LE PROCÈS D'ANIME",
                     headline="LIGHT = CRIMINEL",
-                    voiceover="Light Yagami n'est pas un héros. C'est un criminel. Prouve-moi le contraire. Attention, spoilers Death Note.",
+                    voiceover="Light Yagami n'est pas un héros. C'est un criminel. Prouve-moi le contraire. Spoilers Death Note.",
                     image_prompt=f"young male mastermind anime character standing in a wooden defendant dock, cold smirk, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
@@ -145,42 +157,35 @@ def build_curated_trial_script(key: str) -> TrialScript:
                     badge="PIÈCE À CONVICTION",
                     headline="« Je suis la justice ! »",
                     voiceover="",
-                    image_prompt=f"open black leather notebook resting on a courtroom lectern, glowing dust particles, {_COURTROOM_STYLE_SUFFIX}",
+                    image_prompt=f"open black leather notebook resting on a courtroom lectern, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
-                    role="fact1",
-                    badge="FAIT N°1",
-                    headline="LIND L. TAILOR (ÉP. 2)",
-                    voiceover="Premier fait. Dès l'épisode 2, il tue Lind L. Tailor en direct. Il pense tuer L. Son seul tort ? L'avoir contredit à la télé. Un vrai justicier ne condamne pas à mort pour une insulte.",
-                    image_prompt=f"cracked giant television monitor looming behind a high wooden judge bench, shadowy silhouettes, {_COURTROOM_STYLE_SUFFIX}",
-                ),
-                TrialScene(
-                    role="fact2",
-                    badge="FAIT N°2",
+                    role="fact",
+                    badge="LE FAIT",
                     headline="FBI & NAOMI MISORA",
-                    voiceover="Deuxième fait. Il ne tue pas que des criminels. Il élimine Raye Penber et toute son équipe du FBI. Puis il manipule sa fiancée, Naomi Misora, jusqu'au suicide. Des innocents qui faisaient juste leur métier.",
-                    image_prompt=f"scattered detective folders and metal badges lying on a stone courtroom floor, long shadows, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Il élimine Raye Penber, son équipe du FBI, puis pousse Naomi Misora au suicide. Des innocents qui faisaient juste leur métier.",
+                    image_prompt=f"scattered detective folders and metal badges on a stone courtroom floor, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="defense",
                     badge="DÉFENSE",
                     headline="MOINS DE CRIMES ?",
-                    voiceover="L'argument des fans de Kira ? La peur aurait fait chuter la criminalité dans le monde. C'est vrai que l'œuvre montre un recul massif du crime. Mais à quel prix ?",
+                    voiceover="Ses fans disent que la peur a fait baisser la criminalité. C'est vrai, mais à quel prix ?",
                     image_prompt=f"heavy brass scales of justice tilted sharply wrapped in dark iron chains, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="verdict",
                     badge="VERDICT",
                     headline="PEUR ≠ JUSTICE",
-                    voiceover="La peur, ce n'est pas de la justice. Un monde où un seul lycéen décide qui vit ou meurt, sans procès, et supprime qui lui résiste… c'est une dictature.",
-                    image_prompt=f"wooden judge gavel slamming down on a sound block, sharp red rim lighting and sparks, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Un lycéen qui décide seul qui vit ou meurt, sans procès, c'est une dictature.",
+                    image_prompt=f"wooden judge gavel slamming down on a sound block, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="cta",
                     badge="DÉBAT",
                     headline="J'AI TORT ?",
                     voiceover="J'ai tort ? Dis-moi pourquoi.",
-                    image_prompt=f"wide symmetrical view of an empty courtroom, lone shadowed male silhouette facing camera, {_COURTROOM_STYLE_SUFFIX}",
+                    image_prompt=f"empty courtroom wide symmetrical shot, lone male silhouette facing camera, {_COURTROOM_STYLE_SUFFIX}",
                 ),
             ),
             title="Le Procès de Light Yagami : criminel, pas héros ⚖️",
@@ -195,18 +200,12 @@ def build_curated_trial_script(key: str) -> TrialScript:
             character="Eren Jäger",
             anime="L'Attaque des Titans",
             opinion="Eren Jäger avait tort : même piégé dans un monde cruel, un génocide n'est jamais justifiable.",
-            quote_ja="俺は進み続ける… 敵を駆逐するまで",
-            quote_fr="« Je continuerai d'avancer… jusqu'à détruire mes ennemis. »",
+            quote_ja="俺は進み続ける",
+            quote_fr="« Je continue d'avancer. »",
             source_label="L'Attaque des Titans · S4 Ép. 5",
             vo_queries=(
                 VOQuerySpec(
                     query_ja="俺は進み続ける",
-                    anime_en="Attack on Titan Final Season",
-                    nadeshiko_media_id="cqlbG1y3oMcS",
-                    episode=5,
-                ),
-                VOQuerySpec(
-                    query_ja="敵を駆逐するまで",
                     anime_en="Attack on Titan Final Season",
                     nadeshiko_media_id="cqlbG1y3oMcS",
                     episode=5,
@@ -217,50 +216,43 @@ def build_curated_trial_script(key: str) -> TrialScript:
                     role="hook",
                     badge="LE PROCÈS D'ANIME",
                     headline="EREN AVAIT TORT",
-                    voiceover="Eren Jäger avait tort. Du début à la fin. Prouve-moi le contraire. Attention, spoilers L'Attaque des Titans.",
-                    image_prompt=f"long-haired male anime prisoner standing in a courtroom dock wearing dark coat, iron wrist cuffs, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Eren Jäger avait tort. Prouve-moi le contraire. Spoilers L'Attaque des Titans.",
+                    image_prompt=f"long-haired male anime prisoner standing in a courtroom dock wearing dark coat, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="exhibit",
                     badge="PIÈCE À CONVICTION",
-                    headline="« J'avancerai jusqu'au bout »",
+                    headline="« Je continue d'avancer. »",
                     voiceover="",
-                    image_prompt=f"clenched scarred male hand inside a foggy courtroom hall, faint crimson lightning outside windows, {_COURTROOM_STYLE_SUFFIX}",
+                    image_prompt=f"clenched scarred male hand inside a foggy courtroom hall, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
-                    role="fact1",
-                    badge="FAIT N°1",
+                    role="fact",
+                    badge="LE FAIT",
                     headline="80 % DE L'HUMANITÉ",
-                    voiceover="Premier fait. Le Grand Terrassement écrase quatre-vingts pour cent de l'humanité hors de Paradis. Des milliards de civils, dont des enfants qui n'avaient aucun pouvoir et rien décidé.",
-                    image_prompt=f"enormous colossal titan silhouette looming behind towering cracked stained-glass courtroom windows, {_COURTROOM_STYLE_SUFFIX}",
-                ),
-                TrialScene(
-                    role="fact2",
-                    badge="FAIT N°2",
-                    headline="PARADIS FINIT DÉTRUITE",
-                    voiceover="Deuxième fait. Son plan n'apporte même pas une paix durable. Dans la scène post-générique du final, l'île de Paradis finit bombardée et détruite des années plus tard. La guerre continue.",
-                    image_prompt=f"broken miniature stone walled island model covered in ash on a courtroom evidence table, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Le Grand Terrassement écrase quatre-vingts pour cent de l'humanité hors de Paradis. Des milliards de civils et d'enfants qui n'avaient rien décidé.",
+                    image_prompt=f"enormous colossal titan silhouette behind towering cracked courtroom windows, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="defense",
                     badge="DÉFENSE",
                     headline="SAUVER SES AMIS ?",
-                    voiceover="L'argument pour Eren est honnête. Le monde voulait raser Paradis. Il a voulu protéger ses amis, leur offrir une vie longue et supprimer le pouvoir des Titans.",
-                    image_prompt=f"worn dark red cloth scarf folded on a wooden witness railing under a narrow spotlight beam, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Le monde voulait raser Paradis. Eren voulait offrir une vie longue à ses amis.",
+                    image_prompt=f"worn dark red scarf folded on a wooden witness railing under a spotlight, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="verdict",
                     badge="VERDICT",
                     headline="SURVIE ≠ GÉNOCIDE",
-                    voiceover="Mais protéger les siens ne légitime pas l'extermination des autres. Et face à Armin, Eren reconnaît lui-même qu'il a aussi suivi sa propre obsession de liberté.",
-                    image_prompt=f"cracked glass hourglass spilling red sand beside a heavy wooden gavel, {_COURTROOM_STYLE_SUFFIX}",
+                    voiceover="Protéger ses proches ne justifie jamais un génocide. Et même Paradis finit bombardée plus tard.",
+                    image_prompt=f"cracked glass hourglass spilling red sand beside a wooden gavel, {_COURTROOM_STYLE_SUFFIX}",
                 ),
                 TrialScene(
                     role="cta",
                     badge="DÉBAT",
                     headline="J'AI TORT ?",
                     voiceover="J'ai tort ? Dis-moi pourquoi.",
-                    image_prompt=f"massive ancient tree silhouette visible through towering open courtroom double doors, drifting embers, {_COURTROOM_STYLE_SUFFIX}",
+                    image_prompt=f"massive ancient tree silhouette through open courtroom double doors, {_COURTROOM_STYLE_SUFFIX}",
                 ),
             ),
             title="Le Procès d'Eren Jäger : il avait tort ⚖️",
@@ -275,7 +267,7 @@ def build_curated_trial_script(key: str) -> TrialScript:
         anime="Naruto",
         opinion="Itachi Uchiha est un personnage tragique, pas un héros : ses actes restent impardonnables.",
         quote_ja="許せ サスケ また今度だ",
-        quote_fr="« Pardonne-moi, Sasuke… ce sera pour une prochaine fois. »",
+        quote_fr="« Pardonne-moi, Sasuke… à la prochaine fois. »",
         source_label="Naruto · Ép. 84",
         vo_queries=(
             VOQuerySpec(
@@ -290,8 +282,8 @@ def build_curated_trial_script(key: str) -> TrialScript:
                 role="hook",
                 badge="LE PROCÈS D'ANIME",
                 headline="ITACHI ≠ HÉROS",
-                voiceover="Itachi Uchiha n'est pas un héros. C'est un personnage tragique, pas un modèle. Prouve-moi le contraire. Spoilers Naruto.",
-                image_prompt=f"calm dark-haired male anime shinobi in black high-collared cloak standing in a courtroom dock, floating feathers, {_COURTROOM_STYLE_SUFFIX}",
+                voiceover="Itachi Uchiha n'est pas un héros. Prouve-moi le contraire. Spoilers Naruto.",
+                image_prompt=f"calm dark-haired male anime shinobi in black cloak in a courtroom dock, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
                 role="exhibit",
@@ -301,32 +293,25 @@ def build_curated_trial_script(key: str) -> TrialScript:
                 image_prompt=f"flock of black crows exploding upward inside a tall shadowed courtroom hall, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
-                role="fact1",
-                badge="FAIT N°1",
+                role="fact",
+                badge="LE FAIT",
                 headline="MASSACRE DU CLAN",
-                voiceover="Premier fait. Dans Naruto Shippuden, épisodes 139 à 141, on apprend qu'il a massacré son propre clan sur ordre des dirigeants de Konoha. Pas seulement des comploteurs : des civils innocents aussi.",
-                image_prompt=f"cracked porcelain mask and broken wooden clan fan resting on a dark courtroom evidence table, {_COURTROOM_STYLE_SUFFIX}",
-            ),
-            TrialScene(
-                role="fact2",
-                badge="FAIT N°2",
-                headline="TSUKUYOMI SUR SASUKE",
-                voiceover="Deuxième fait. À l'épisode 85 de Naruto classique, il enferme son petit frère Sasuke dans le Tsukuyomi. Il le force à revivre le meurtre de leurs parents pour nourrir sa haine. Un traumatisme à vie.",
-                image_prompt=f"surreal warped courtroom corridor lit by a giant red moon overhead, floating mirror shards, {_COURTROOM_STYLE_SUFFIX}",
+                voiceover="Sur ordre de Konoha, il massacre tout son clan, des innocents compris. Puis il torture Sasuke avec le Tsukuyomi.",
+                image_prompt=f"cracked porcelain mask and broken clan fan on a courtroom evidence table, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
                 role="defense",
                 badge="DÉFENSE",
                 headline="GUERRE ÉVITÉE ?",
-                voiceover="L'argument pour Itachi est fort. Il était encore adolescent, coincé par la direction de Konoha. Il a porté toute la honte seul pour éviter une guerre civile et sauver Sasuke.",
-                image_prompt=f"scratched metal shinobi headband resting beside a torn blank photo frame on a witness stand, {_COURTROOM_STYLE_SUFFIX}",
+                voiceover="Il était très jeune, coincé par Konoha, et a porté la honte seul pour éviter une guerre civile.",
+                image_prompt=f"scratched metal shinobi headband beside a torn blank photo frame, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
                 role="verdict",
                 badge="VERDICT",
                 headline="VICTIME ≠ HÉROS",
-                voiceover="C'est tragique, oui. Mais être manipulé par un système ne transforme pas un massacre en acte héroïque. On peut avoir de la peine pour Itachi… sans l'appeler un héros.",
-                image_prompt=f"two gentle fingers silhouette reaching forward in quiet shadows above a wooden courtroom rail, {_COURTROOM_STYLE_SUFFIX}",
+                voiceover="C'est tragique, oui. Mais être victime du système ne transforme pas un massacre en acte héroïque.",
+                image_prompt=f"two gentle fingers silhouette reaching forward in quiet courtroom shadows, {_COURTROOM_STYLE_SUFFIX}",
             ),
             TrialScene(
                 role="cta",
@@ -365,13 +350,13 @@ async def generate_custom_trial_script(
     *,
     generator: GeminiCarouselGenerator | None,
 ) -> TrialScript:
-    """Build a structured custom 'Le Procès d'anime' episode for any anime character."""
+    """Build a concise custom 'Le Procès d'anime' episode (max 45s, 1 strong fact, natural VO quote)."""
     char_clean = " ".join(character.split()).strip()[:60] or "Lelouch"
     op_line = f"Avis imposé par le créateur : {opinion.strip()}" if (opinion and opinion.strip()) else (
-        "Propose un avis tranché, honnête et très débattu en 1 phrase."
+        "Propose un avis tranché, honnête et débattu en 1 phrase."
     )
     if generator is None:
-        thesis = (opinion or "").strip() or f"{char_clean} a fait plus de mal que de bien malgré ses intentions."
+        thesis = (opinion or "").strip() or f"{char_clean} a fait plus de mal que de bien."
         return TrialScript(
             episode_key=re.sub(r"[^a-z0-9]+", "_", char_clean.lower()).strip("_") or "custom",
             character=char_clean,
@@ -384,10 +369,9 @@ async def generate_custom_trial_script(
             scenes=(
                 TrialScene("hook", "LE PROCÈS D'ANIME", char_clean.upper()[:22], f"{thesis} Prouve-moi le contraire. Spoilers.", f"anime character silhouette representing {char_clean} in defendant dock, {_COURTROOM_STYLE_SUFFIX}"),
                 TrialScene("exhibit", "PIÈCE À CONVICTION", "EXTRAIT VO", "", f"dramatic spotlight on empty wooden evidence lectern, {_COURTROOM_STYLE_SUFFIX}"),
-                TrialScene("fact1", "FAIT N°1", "PREMIER FAIT", f"Premier fait : ses choix ont eu un coût énorme pour des innocents.", f"broken scales of justice wrapped in iron chains, {_COURTROOM_STYLE_SUFFIX}"),
-                TrialScene("fact2", "FAIT N°2", "DEUXIÈME FAIT", "Deuxième fait : même quand il voulait bien faire, la méthode reste discutable.", f"scattered sealed case files on stone courtroom floor, {_COURTROOM_STYLE_SUFFIX}"),
-                TrialScene("defense", "DÉFENSE", "SON ARGUMENT", "Son meilleur argument ? Il était face à un système cruel et cherchait à protéger les siens.", f"narrow beam of light over witness bench, {_COURTROOM_STYLE_SUFFIX}"),
-                TrialScene("verdict", "VERDICT", "NUANCE OBLIGATOIRE", "Mais de bonnes intentions ne suffisent pas à effacer les conséquences.", f"wooden judge gavel striking sound block with red sparks, {_COURTROOM_STYLE_SUFFIX}"),
+                TrialScene("fact", "LE FAIT", "PREUVE PRINCIPALE", "Ses choix ont coûté très cher à des innocents qui n'avaient rien demandé.", f"broken scales of justice wrapped in iron chains, {_COURTROOM_STYLE_SUFFIX}"),
+                TrialScene("defense", "DÉFENSE", "SON ARGUMENT", "Son meilleur argument ? Il affrontait un système cruel pour protéger les siens.", f"narrow beam of light over witness bench, {_COURTROOM_STYLE_SUFFIX}"),
+                TrialScene("verdict", "VERDICT", "NUANCE OBLIGATOIRE", "Mais de bonnes intentions n'effacent pas des méthodes impardonnables.", f"wooden judge gavel striking sound block, {_COURTROOM_STYLE_SUFFIX}"),
                 TrialScene("cta", "DÉBAT", "J'AI TORT ?", "J'ai tort ? Dis-moi pourquoi.", f"empty dark courtroom wide symmetrical shot, {_COURTROOM_STYLE_SUFFIX}"),
             ),
             title=f"Le Procès de {char_clean} ⚖️",
@@ -397,23 +381,23 @@ async def generate_custom_trial_script(
         )
 
     prompt = (
-        "Tu es le scénariste de la série TikTok « Le Procès d'anime » (@actumangaanime).\n"
-        "Écris en français avec des phrases courtes et un ton direct (vidéo 9:16 de 45 à 58 secondes).\n"
+        "Tu es le scénariste de « Le Procès d'anime » (@actumangaanime), format TikTok 9:16 de 35 à 42 secondes MAX.\n"
+        "Écris en français, phrases courtes, ton direct, ZERO remplissage.\n"
         f"Personnage : {char_clean}\n"
         f"{op_line}\n\n"
-        "RÈGLES CRITIQUES :\n"
-        "- N'invente AUCUN chiffre, numéro d'épisode incertain ni citation inventée ! Si tu n'es pas sûr de l'épisode, écris « à vérifier ».\n"
-        "- Structure exacte : hook (avis + « Prouve-moi le contraire » + alerte spoilers), pièce à conviction VO (quote_ja très courte connue si 100% sûre sinon vide), "
-        "fact1 (fait précis avéré), fact2 (2e fait précis avéré), defense (meilleur argument adverse présenté honnêtement), "
-        "verdict (réponse tranchée), cta (« J'ai tort ? Dis-moi pourquoi. »).\n"
-        "- Chaque `image_prompt` est en anglais et se termine par : `dark anime courtroom, red dramatic light, 9:16, no text`.\n"
+        "RÈGLES STRICTES :\n"
+        "- TOTAL VOIX OFF <= 70 mots (la vidéo doit durer MAX 45 secondes !).\n"
+        "- 1 SEUL fait précis avéré (n'invente AUCUN chiffre ni épisode incertain ; si tu doutes, écris « à vérifier »).\n"
+        "- Réplique VO (`quote_ja`) : prends une réplique COURTE, NORMALE et naturelle du personnage si 100% sûre (sinon vide).\n"
+        "- Structure exacte (6 scènes) : hook (avis + « Prouve-moi le contraire. » + spoilers), exhibit (muet), "
+        "fact (1 seul fait fort), defense (meilleur argument adverse), verdict (réponse tranchée), cta (« J'ai tort ? Dis-moi pourquoi. »).\n"
+        "- Chaque `image_prompt` en anglais finit par `dark anime courtroom, red dramatic light, 9:16, no text`.\n"
         "- Réponds UNIQUEMENT en JSON valide :\n"
         '{"character": "...", "anime": "...", "anime_en": "...", "opinion": "...", '
         '"quote_ja": "...", "quote_fr": "...", "source_label": "...", "episode": null, '
         '"scenes": {"hook": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"exhibit": {"headline": "...", "image_prompt": "..."}, '
-        '"fact1": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
-        '"fact2": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
+        '"fact": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"defense": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"verdict": {"headline": "...", "voiceover": "...", "image_prompt": "..."}, '
         '"cta": {"headline": "J\'AI TORT ?", "voiceover": "J\'ai tort ? Dis-moi pourquoi.", "image_prompt": "..."}}, '
@@ -447,8 +431,7 @@ async def generate_custom_trial_script(
         role_meta = (
             ("hook", "LE PROCÈS D'ANIME"),
             ("exhibit", "PIÈCE À CONVICTION"),
-            ("fact1", "FAIT N°1"),
-            ("fact2", "FAIT N°2"),
+            ("fact", "LE FAIT"),
             ("defense", "DÉFENSE"),
             ("verdict", "VERDICT"),
             ("cta", "DÉBAT"),
@@ -473,23 +456,20 @@ async def generate_custom_trial_script(
         )[:5]
         while len(tags) < 5:
             filler = ("#LeProcesDanime", "#ActuAnime", "#DebatAnime", "#Anime", "#Manga")[len(tags)]
-            if filler not in tags:
-                tags = (*tags, filler)
-            else:
-                tags = (*tags, f"#Anime{len(tags)}")
+            tags = (*tags, filler if filler not in tags else f"#Anime{len(tags)}")
 
         return TrialScript(
             episode_key=re.sub(r"[^a-z0-9]+", "_", char_clean.lower()).strip("_") or "custom",
             character=str(obj.get("character") or char_clean).strip(),
             anime=anime_name,
-            opinion=str(obj.get("opinion") or thesis_default(char_clean)).strip(),
+            opinion=str(obj.get("opinion") or f"{char_clean} n'est pas irréprochable.").strip(),
             quote_ja=q_ja,
             quote_fr=q_fr or "« Extrait VO vérifié »",
             source_label=src_lbl,
             vo_queries=vo_queries,
             scenes=tuple(built_scenes),
             title=str(obj.get("title") or f"Le Procès de {char_clean} ⚖️").strip(),
-            description=str(obj.get("description") or f"⚠ Spoilers. J'ai tort ? Défends ton camp 👇").strip(),
+            description=str(obj.get("description") or "⚠ Spoilers. J'ai tort ? Défends ton camp 👇").strip(),
             hashtags=tags,
             pinned_comment=str(obj.get("pinned_comment") or f"Tu défends ou tu condamnes {char_clean} ? 👇").strip(),
         )
@@ -498,130 +478,191 @@ async def generate_custom_trial_script(
         return await generate_custom_trial_script(char_clean, opinion, generator=None)
 
 
-def thesis_default(character: str) -> str:
-    return f"{character} n'est pas aussi irréprochable que les fans le pensent."
+async def fetch_character_assets(
+    character_name: str,
+    anime_name: str = "",
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> tuple[bytes | None, bytes | None]:
+    """Fetch official `(character_portrait_bytes, anime_banner_or_cover_bytes)` from AniList GraphQL."""
+    search_name = _CHARACTER_SEARCH_ALIASES.get(character_name.strip().lower(), character_name.strip())
+    gql = (
+        "query($s: String) {"
+        " Character(search: $s) {"
+        "  image { large }"
+        "  media(perPage: 1, sort: POPULARITY_DESC) { nodes { bannerImage coverImage { extraLarge large } } }"
+        " }"
+        "}"
+    )
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=15.0, follow_redirects=True)
+    try:
+        r = await client.post(_ANILIST_URL, json={"query": gql, "variables": {"s": search_name}})
+        if r.status_code != 200:
+            return (None, None)
+        ch = (r.json().get("data") or {}).get("Character") or {}
+        portrait_url = str((ch.get("image") or {}).get("large") or "").strip()
+        nodes = (ch.get("media") or {}).get("nodes") or []
+        key_url = ""
+        if isinstance(nodes, list) and nodes and isinstance(nodes[0], dict):
+            key_url = str(nodes[0].get("bannerImage") or "").strip()
+            if not key_url:
+                cov = nodes[0].get("coverImage") or {}
+                key_url = str(cov.get("extraLarge") or cov.get("large") or "").strip()
+
+        portrait_bytes: bytes | None = None
+        if portrait_url:
+            pr = await client.get(portrait_url)
+            if pr.status_code == 200 and len(pr.content) > 1024:
+                portrait_bytes = pr.content
+
+        key_bytes: bytes | None = None
+        if key_url:
+            kr = await client.get(key_url)
+            if kr.status_code == 200 and len(kr.content) > 1024:
+                key_bytes = kr.content
+        return (portrait_bytes, key_bytes)
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        logger.warning("AniList character asset fetch failed for %s (%s): %s", character_name, anime_name, exc)
+        return (None, None)
+    finally:
+        if owns_client:
+            await client.aclose()
 
 
 def render_courtroom_backdrop(role: str, seed: int = 0) -> bytes:
-    """Render a moody dark-crimson 1080×1920 courtroom backdrop (fallback when image AI is unavailable)."""
+    """Render a moody dark-crimson 1080×1920 courtroom backdrop."""
     img = Image.new("RGB", (SLIDE_WIDTH, SLIDE_HEIGHT), _BG_DARK)
     draw = ImageDraw.Draw(img, "RGBA")
     rng = random.Random(seed + sum(ord(c) for c in role))
 
-    # Dramatic crimson overhead spotlight gradient
     cx = SLIDE_WIDTH // 2
     for r in range(980, 40, -24):
-        alpha = int(max(4, 88 * (1.0 - (r / 980.0)) ** 1.7))
-        draw.ellipse([cx - r, 220 - int(r * 0.7), cx + r, 220 + int(r * 1.1)], fill=(190, 18, 28, alpha))
+        alpha = int(max(4, 92 * (1.0 - (r / 980.0)) ** 1.7))
+        draw.ellipse([cx - r, 240 - int(r * 0.7), cx + r, 240 + int(r * 1.1)], fill=(195, 18, 28, alpha))
 
-    # Architectural courtroom pillars
     for px in (40, 170, 880, 1000):
         draw.rectangle([px, 0, px + 46, SLIDE_HEIGHT], fill=(22, 10, 14, 215))
         draw.line([(px + 46, 0), (px + 46, SLIDE_HEIGHT)], fill=(150, 22, 32, 95), width=2)
 
-    # Judge bench / wooden dock silhouettes
-    bench_y = 1140
+    bench_y = 1220
     draw.rectangle([0, bench_y, SLIDE_WIDTH, SLIDE_HEIGHT], fill=(14, 7, 10, 245))
     draw.line([(0, bench_y), (SLIDE_WIDTH, bench_y)], fill=(210, 32, 42, 175), width=4)
-    draw.polygon([(140, bench_y), (940, bench_y), (1040, bench_y + 180), (40, bench_y + 180)], fill=(30, 10, 14, 220))
 
-    # Role-specific dramatic silhouette motif in center
-    if role in {"defense", "fact1"}:
-        # Tilted scales of justice
-        draw.line([(cx, 540), (cx, 1040)], fill=(220, 40, 48, 170), width=10)
-        draw.line([(cx - 260, 620), (cx + 260, 700)], fill=(235, 55, 62, 195), width=10)
-        draw.polygon([(cx - 320, 820), (cx - 200, 820), (cx - 260, 620)], outline=(245, 70, 70, 170), width=4)
-        draw.polygon([(cx + 200, 900), (cx + 320, 900), (cx + 260, 700)], outline=(245, 70, 70, 170), width=4)
-    elif role == "verdict":
-        # Stylized tilted judge gavel + sound block
-        g_layer = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(g_layer)
-        gd.rounded_rectangle([cx - 170, 560, cx + 170, 690], radius=22, fill=(52, 14, 20, 235), outline=(*_BRIGHT_RED, 235), width=6)
-        gd.line([(cx - 135, 560), (cx - 135, 690)], fill=(255, 196, 46, 200), width=6)
-        gd.line([(cx + 135, 560), (cx + 135, 690)], fill=(255, 196, 46, 200), width=6)
-        gd.rounded_rectangle([cx - 26, 686, cx + 26, 980], radius=12, fill=(44, 12, 18, 235), outline=(*_BRIGHT_RED, 210), width=5)
-        rot = g_layer.rotate(-24, center=(cx, 740), resample=Image.Resampling.BICUBIC)
-        img_rgba = img.convert("RGBA")
-        img_rgba = Image.alpha_composite(img_rgba, rot)
-        img = img_rgba.convert("RGB")
-        draw = ImageDraw.Draw(img, "RGBA")
-        draw.rounded_rectangle([cx - 175, 985, cx + 175, 1038], radius=14, fill=(65, 16, 24, 245), outline=(*_BRIGHT_RED, 220), width=5)
-    elif role == "cta":
-        # Clean dimmed crimson halo so "J'AI TORT ?" pops with maximum contrast
-        draw.ellipse([cx - 330, 510, cx + 330, 1050], fill=(95, 10, 18, 70), outline=(*_BRIGHT_RED, 110), width=4)
-    elif role == "fact2":
-        # Vertical courtroom bars / prison shadow
-        for bx in range(180, 940, 95):
-            draw.rectangle([bx, 220, bx + 20, bench_y], fill=(26, 8, 12, 230), outline=(185, 24, 34, 110), width=2)
-    else:
-        # Dramatic red halo + shadowed defendant silhouette behind spotlight
-        draw.ellipse([cx - 250, 480, cx + 250, 980], outline=(*_BRIGHT_RED, 165), width=8)
-        draw.ellipse([cx - 190, 540, cx + 190, 920], fill=(120, 12, 22, 90))
-        draw.ellipse([cx - 88, 600, cx + 88, 776], fill=(18, 8, 12, 240))
-        draw.chord([cx - 195, 765, cx + 195, 1210], start=180, end=360, fill=(18, 8, 12, 240))
-
-    # Drifting crimson embers
     for _ in range(55):
         ex = rng.randint(40, SLIDE_WIDTH - 40)
         ey = rng.randint(120, SLIDE_HEIGHT - 160)
         er = rng.randint(2, 6)
-        ea = rng.randint(60, 195)
-        draw.ellipse([ex - er, ey - er, ex + er, ey + er], fill=(255, rng.randint(40, 110), 40, ea))
+        draw.ellipse([ex - er, ey - er, ex + er, ey + er], fill=(255, rng.randint(40, 110), 40, rng.randint(60, 195)))
 
     buf = io.BytesIO()
     img.filter(ImageFilter.GaussianBlur(radius=0.6)).save(buf, format="PNG")
     return buf.getvalue()
 
 
-def _compose_exhibit_base(
+def _compose_character_courtroom_scene(
     backdrop_bytes: bytes,
-    vo_image_bytes: bytes | None,
+    portrait_bytes: bytes | None,
+    *,
+    role: str,
 ) -> bytes:
-    """Frame the real anime VO screenshot inside a glowing crimson courtroom evidence card."""
+    """Showcase the REAL official anime character design framed inside the dark red courtroom."""
     with Image.open(io.BytesIO(backdrop_bytes)) as raw_bg:
         bg = ImageOps.fit(raw_bg.convert("RGB"), (SLIDE_WIDTH, SLIDE_HEIGHT)).convert("RGBA")
-    if vo_image_bytes is None:
+    if portrait_bytes is None:
         buf = io.BytesIO()
         bg.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
-
     try:
-        with Image.open(io.BytesIO(vo_image_bytes)) as raw_vo:
-            vo_rgb = raw_vo.convert("RGB")
+        with Image.open(io.BytesIO(portrait_bytes)) as raw_char:
+            char_rgba = raw_char.convert("RGBA")
     except OSError:
         buf = io.BytesIO()
         bg.convert("RGB").save(buf, format="PNG")
         return buf.getvalue()
 
-    # Darken background slightly so the original anime frame pops sharply
-    shade = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 4, 8, 175))
-    bg = Image.alpha_composite(bg, shade)
+    # Softly bleed a moody red-tinted copy behind the sharp framed character portrait
+    bleed = ImageOps.fit(char_rgba.convert("RGB"), (SLIDE_WIDTH, SLIDE_HEIGHT))
+    bleed = ImageEnhance.Brightness(bleed).enhance(0.28)
+    bleed = bleed.filter(ImageFilter.GaussianBlur(radius=14)).convert("RGBA")
+    red_tint = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (150, 10, 18, 95))
+    bg = Image.alpha_composite(bg, bleed)
+    bg = Image.alpha_composite(bg, red_tint)
 
-    card_w, card_h = 940, 528
+    if role == "cta":
+        card_w, card_h, card_y = 660, 880, 380
+        opacity_dim = 125
+    elif role in {"fact", "defense"}:
+        card_w, card_h, card_y = 860, 620, 420
+        opacity_dim = 0
+    else:
+        card_w, card_h, card_y = 640, 860, 470
+        opacity_dim = 0
+
     card_x = (SLIDE_WIDTH - card_w) // 2
-    card_y = 580
-    framed = ImageOps.fit(vo_rgb, (card_w, card_h), method=Image.Resampling.LANCZOS)
+    framed = ImageOps.fit(char_rgba.convert("RGB"), (card_w, card_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.2))
+    framed = ImageEnhance.Contrast(framed).enhance(1.08)
 
+    # Outer crimson glow behind the official portrait
     glow = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
+    glow_col = (255, 196, 46, 125) if role == "defense" else (255, 32, 40, 150)
     gd.rounded_rectangle(
         [card_x - 16, card_y - 16, card_x + card_w + 16, card_y + card_h + 16],
-        radius=28,
-        fill=(255, 30, 38, 145),
+        radius=30,
+        fill=glow_col,
     )
-    bg = Image.alpha_composite(bg, glow.filter(ImageFilter.GaussianBlur(radius=22)))
+    bg = Image.alpha_composite(bg, glow.filter(ImageFilter.GaussianBlur(radius=24)))
 
     mask = Image.new("L", (card_w, card_h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, card_w, card_h], radius=22, fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, card_w, card_h], radius=24, fill=255)
     bg.paste(framed, (card_x, card_y), mask)
 
     border = ImageDraw.Draw(bg, "RGBA")
-    border.rounded_rectangle(
-        [card_x, card_y, card_x + card_w, card_y + card_h],
-        radius=22,
-        outline=(*_BRIGHT_RED, 245),
-        width=6,
+    b_col = (*_AMBER, 240) if role == "defense" else (*_BRIGHT_RED, 245)
+    border.rounded_rectangle([card_x, card_y, card_x + card_w, card_y + card_h], radius=24, outline=b_col, width=6)
+
+    if opacity_dim > 0:
+        bg = Image.alpha_composite(bg, Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (10, 4, 8, opacity_dim)))
+
+    buf = io.BytesIO()
+    bg.convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _compose_exhibit_base(
+    backdrop_bytes: bytes,
+    vo_image_bytes: bytes | None,
+    *,
+    video_overlay_mode: bool = False,
+) -> bytes:
+    """Prepare the exhibit scene background; leave clear framed box when compositing a moving clip."""
+    with Image.open(io.BytesIO(backdrop_bytes)) as raw_bg:
+        bg = ImageOps.fit(raw_bg.convert("RGB"), (SLIDE_WIDTH, SLIDE_HEIGHT)).convert("RGBA")
+
+    shade = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (8, 4, 8, 165))
+    bg = Image.alpha_composite(bg, shade)
+
+    card_x, card_y, card_w, card_h = _EXHIBIT_CARD
+    glow = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).rounded_rectangle(
+        [card_x - 16, card_y - 16, card_x + card_w + 16, card_y + card_h + 16],
+        radius=20,
+        fill=(255, 30, 38, 155),
     )
+    bg = Image.alpha_composite(bg, glow.filter(ImageFilter.GaussianBlur(radius=22)))
+
+    if not video_overlay_mode and vo_image_bytes is not None:
+        try:
+            with Image.open(io.BytesIO(vo_image_bytes)) as raw_vo:
+                framed = ImageOps.fit(raw_vo.convert("RGB"), (card_w, card_h), method=Image.Resampling.LANCZOS)
+                bg.paste(framed, (card_x, card_y))
+        except OSError:
+            pass
+
+    border = ImageDraw.Draw(bg, "RGBA")
+    border.rectangle([card_x - 3, card_y - 3, card_x + card_w + 3, card_y + card_h + 3], outline=(*_BRIGHT_RED, 250), width=6)
+
     buf = io.BytesIO()
     bg.convert("RGB").save(buf, format="PNG")
     return buf.getvalue()
@@ -650,6 +691,7 @@ def render_trial_overlay(
     script: TrialScript,
     *,
     source_label: str,
+    draw_exhibit_border: bool = False,
     fonts_dir: str | Path | None = "assets/fonts",
 ) -> bytes:
     """Render transparent 1080×1920 RGBA overlay for one 'Le Procès d'anime' scene."""
@@ -657,15 +699,13 @@ def render_trial_overlay(
     ov = Image.new("RGBA", (SLIDE_WIDTH, SLIDE_HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(ov, "RGBA")
 
-    # Top & bottom subtle gradients for razor-sharp readability
     for y in range(0, 320):
-        a = int(175 * (1.0 - y / 320.0))
+        a = int(185 * (1.0 - y / 320.0))
         draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 4, 8, a))
     for y in range(1340, SLIDE_HEIGHT):
-        a = int(195 * ((y - 1340) / (SLIDE_HEIGHT - 1340)))
+        a = int(205 * ((y - 1340) / (SLIDE_HEIGHT - 1340)))
         draw.line([(0, y), (SLIDE_WIDTH, y)], fill=(8, 4, 8, a))
 
-    # Top bar: role badge + @actumangaanime
     badge_color = _AMBER if scene.role == "defense" else (_BRIGHT_RED if scene.role in {"hook", "verdict", "exhibit"} else _CRIMSON)
     badge_fg = (15, 10, 10, 255) if scene.role == "defense" else (255, 255, 255, 255)
     b_font = _load_font(28, "display", fdir)
@@ -683,7 +723,6 @@ def render_trial_overlay(
         sbox = draw.textbbox((0, 0), sp_txt, font=sp_font)
         sw = int(sbox[2] - sbox[0]) + 62
         draw.rounded_rectangle([68, 170, 68 + sw, 214], radius=10, fill=(20, 12, 14, 235), outline=(*_AMBER, 245), width=2)
-        # Crisp vector amber warning triangle (no missing-emoji tofu box)
         tx, ty = 92, 192
         draw.polygon([(tx, ty - 11), (tx - 12, ty + 10), (tx + 12, ty + 10)], fill=(*_AMBER, 255))
         draw.line([(tx, ty - 5), (tx, ty + 3)], fill=(15, 10, 10, 255), width=3)
@@ -691,11 +730,18 @@ def render_trial_overlay(
         draw.text((112, 192), sp_txt, font=sp_font, fill=(*_AMBER, 255), anchor="lm")
 
         title_font = _load_font(78, "impact", fdir)
-        draw.text((SLIDE_WIDTH // 2 + 4, 344), scene.headline, font=title_font, fill=(0, 0, 0, 235), anchor="mm")
+        draw.text((SLIDE_WIDTH // 2 + 4, 344), scene.headline, font=title_font, fill=(0, 0, 0, 240), anchor="mm")
         draw.text((SLIDE_WIDTH // 2, 340), scene.headline, font=title_font, fill=_WHITE, anchor="mm")
         sub_font = _load_font(34, "display", fdir)
-        draw.text((SLIDE_WIDTH // 2, 422), "PROUVE-MOI LE CONTRAIRE", font=sub_font, fill=_BRIGHT_RED, anchor="mm")
+        draw.text((SLIDE_WIDTH // 2, 418), "PROUVE-MOI LE CONTRAIRE", font=sub_font, fill=_BRIGHT_RED, anchor="mm")
     elif scene.role == "exhibit":
+        card_x, card_y, card_w, card_h = _EXHIBIT_CARD
+        if draw_exhibit_border:
+            draw.rectangle(
+                [card_x - 3, card_y - 3, card_x + card_w + 3, card_y + card_h + 3],
+                outline=(*_BRIGHT_RED, 250),
+                width=6,
+            )
         src_font = _load_font(28, "display", fdir)
         sbox = draw.textbbox((0, 0), source_label, font=src_font)
         sw = int(sbox[2] - sbox[0]) + 48
@@ -703,7 +749,6 @@ def render_trial_overlay(
         draw.rounded_rectangle([cx - sw // 2, 492, cx + sw // 2, 548], radius=14, fill=(14, 8, 12, 235), outline=(*_BRIGHT_RED, 230), width=3)
         draw.text((cx, 520), source_label, font=src_font, fill=_WHITE, anchor="mm")
 
-        # Real Japanese quote above FR subtitle using installed CJK font (never tofu boxes)
         if script.quote_ja:
             jp_font = _load_jp_font(32)
             if jp_font is not None:
@@ -736,7 +781,7 @@ def render_trial_overlay(
     elif scene.role == "cta":
         cx = SLIDE_WIDTH // 2
         big_font = _load_font(118, "impact", fdir)
-        draw.text((cx + 5, 705), "J'AI TORT ?", font=big_font, fill=(0, 0, 0, 240), anchor="mm")
+        draw.text((cx + 5, 705), "J'AI TORT ?", font=big_font, fill=(0, 0, 0, 245), anchor="mm")
         draw.text((cx, 700), "J'AI TORT ?", font=big_font, fill=_WHITE, anchor="mm")
         draw.rounded_rectangle([cx - 120, 790, cx + 120, 802], radius=6, fill=(*_BRIGHT_RED, 255))
         p_font = _load_font(32, "display", fdir)
@@ -749,7 +794,7 @@ def render_trial_overlay(
         draw.text((cx, 954), f"ABONNE-TOI · {_CHANNEL_HANDLE}", font=f_font, fill=(255, 255, 255, 232), anchor="mm")
     else:
         hl_font = _load_font(62, "impact", fdir)
-        draw.text((SLIDE_WIDTH // 2 + 4, 244), scene.headline, font=hl_font, fill=(0, 0, 0, 235), anchor="mm")
+        draw.text((SLIDE_WIDTH // 2 + 4, 244), scene.headline, font=hl_font, fill=(0, 0, 0, 240), anchor="mm")
         draw.text((SLIDE_WIDTH // 2, 240), scene.headline, font=hl_font, fill=_WHITE, anchor="mm")
         draw.rounded_rectangle([SLIDE_WIDTH // 2 - 90, 286, SLIDE_WIDTH // 2 + 90, 294], radius=4, fill=(*badge_color, 255))
 
@@ -761,23 +806,43 @@ def render_trial_overlay(
 def _make_silence_wav(path: Path, duration_s: float) -> None:
     ff = resolve_ffmpeg_bin()
     subprocess.run(
-        [
-            ff,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=44100:cl=stereo",
-            "-t",
-            f"{duration_s:.3f}",
-            str(path),
-        ],
+        [ff, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", f"{duration_s:.3f}", str(path)],
         check=True,
         timeout=20,
     )
+
+
+def _convert_gif_or_video_to_card_mp4(src_path: Path, dest_mp4: Path, *, fps: int = 30) -> bool:
+    """Preconvert an exhibit anime clip/GIF into a clean muted 940×528 H.264 MP4 for reliable overlay."""
+    ff = resolve_ffmpeg_bin()
+    _, _, card_w, card_h = _EXHIBIT_CARD
+    is_gif = src_path.suffix.lower() == ".gif"
+    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error"]
+    if is_gif:
+        cmd.extend(["-ignore_loop", "0", "-t", "6.0"])
+    cmd.extend(
+        [
+            "-i",
+            str(src_path),
+            "-an",
+            "-vf",
+            f"scale={card_w}:{card_h}:force_original_aspect_ratio=increase,crop={card_w}:{card_h},fps={fps},setsar=1,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-movflags",
+            "+faststart",
+            str(dest_mp4),
+        ]
+    )
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=35)
+        return proc.returncode == 0 and dest_mp4.is_file() and dest_mp4.stat().st_size > 1024
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _run_ffmpeg_resilient(cmd: list[str], *, timeout_s: float = 180.0) -> subprocess.CompletedProcess[str]:
@@ -807,13 +872,14 @@ def build_trial_ffmpeg_cmd(
     audio_paths: Sequence[Path],
     ass_path: Path,
     output_path: Path,
-    exhibit_window: tuple[float, float] | None = None,
+    exhibit_video_path: Path | None = None,
     music_path: Path | None = None,
+    music_volume: float = 0.09,
     fps: int = 30,
 ) -> list[str]:
-    """Assemble the 7-scene 'Le Procès d'anime' vertical MP4 with muted BGM ducking during VO exhibit."""
+    """Assemble the 6-scene 'Le Procès d'anime' MP4 (max 45s, continuous BGM, moving exhibit clip)."""
     n = len(base_paths)
-    total_d = sum(durations)
+    total_d = min(_MAX_TRIAL_DURATION_S, sum(durations))
     cmd: list[str] = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
     for bp in base_paths:
         cmd.extend(["-i", str(bp)])
@@ -821,11 +887,20 @@ def build_trial_ffmpeg_cmd(
         cmd.extend(["-i", str(op)])
     for ap in audio_paths:
         cmd.extend(["-i", str(ap)])
+    next_idx = n * 2 + len(audio_paths)
+
+    ex_vid_idx: int | None = None
+    if exhibit_video_path is not None:
+        ex_vid_idx = next_idx
+        cmd.extend(["-stream_loop", "-1", "-i", str(exhibit_video_path)])
+        next_idx += 1
+
     bgm_idx: int | None = None
     if music_path is not None:
-        bgm_idx = n * 2 + len(audio_paths)
+        bgm_idx = next_idx
         cmd.extend(["-stream_loop", "-1", "-i", str(music_path)])
 
+    card_x, card_y, card_w, card_h = _EXHIBIT_CARD
     filters: list[str] = []
     v_labels: list[str] = []
     for i in range(n):
@@ -833,15 +908,27 @@ def build_trial_ffmpeg_cmd(
         frames = max(1, int(round(d * fps)))
         z_expr = f"1.0+0.055*(on/{frames})" if i % 2 == 0 else f"1.055-0.055*(on/{frames})"
         ov_i = n + i
-        filters.append(
-            f"[{i}:v]scale={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2}:force_original_aspect_ratio=increase,"
-            f"crop={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2},"
-            f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={fps},"
-            f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[b{i}];"
-            f"[{ov_i}:v]format=rgba[ov{i}];"
-            f"[b{i}][ov{i}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{i}]"
-        )
+        if i == 1 and ex_vid_idx is not None:
+            filters.append(
+                f"[{i}:v]scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={fps},loop=loop={frames}:size=1:start=0,"
+                f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[bg{i}];"
+                f"[{ex_vid_idx}:v]scale={card_w}:{card_h}:force_original_aspect_ratio=increase,"
+                f"crop={card_w}:{card_h},fps={fps},trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[ev{i}];"
+                f"[bg{i}][ev{i}]overlay=x={card_x}:y={card_y}:shortest=1[be{i}];"
+                f"[{ov_i}:v]format=rgba[ov{i}];"
+                f"[be{i}][ov{i}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{i}]"
+            )
+        else:
+            filters.append(
+                f"[{i}:v]scale={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2}:force_original_aspect_ratio=increase,"
+                f"crop={VIDEO_WIDTH * 2}:{VIDEO_HEIGHT * 2},"
+                f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={fps},"
+                f"trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=rgba[b{i}];"
+                f"[{ov_i}:v]format=rgba[ov{i}];"
+                f"[b{i}][ov{i}]overlay=0:0:format=auto:repeatlast=1,format=yuv420p[v{i}]"
+            )
         v_labels.append(f"[v{i}]")
 
     a_labels: list[str] = []
@@ -870,14 +957,10 @@ def build_trial_ffmpeg_cmd(
     if bgm_idx is not None:
         fade_out_d = min(1.8, max(0.3, total_d * 0.15))
         fade_start = max(0.0, total_d - fade_out_d)
-        if exhibit_window is not None:
-            ex_s, ex_e = exhibit_window
-            vol_expr = f"if(between(t,{ex_s:.2f},{ex_e:.2f}),0.0,0.07)"
-            bgm_vol = f"volume='{vol_expr}':eval=frame"
-        else:
-            bgm_vol = "volume=0.07"
+        # Keep music playing continuously even while the anime character speaks!
         filters.append(
-            f"[{bgm_idx}:a]{bgm_vol},afade=t=in:st=0:d=0.45,afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
+            f"[{bgm_idx}:a]volume={music_volume:.2f},"
+            f"afade=t=in:st=0:d=0.45,afade=t=out:st={fade_start:.2f}:d={fade_out_d:.2f}[bgm];"
             f"[narration][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
         )
         audio_map = "[aout]"
@@ -927,59 +1010,84 @@ async def build_trial_video(
     output_dir: str | Path = "data/videos",
     output_name: str | None = None,
 ) -> TrialVideoResult:
-    """Render a full 45–60s 'Le Procès d'anime' MP4 with real Japanese VO exhibit & courtroom visuals."""
+    """Render a <= 45s 'Le Procès d'anime' MP4 with official character designs & moving VO clip."""
     ffmpeg_bin = resolve_ffmpeg_bin()
     resolved_vo = vo_clip
     if resolved_vo is None and script.vo_queries:
         resolved_vo = await fetch_vo_quote_clip(script.vo_queries, nadeshiko_api_key=nadeshiko_api_key)
 
+    portrait_bytes, anime_key_bytes = await fetch_character_assets(script.character, script.anime)
     source_lbl = resolved_vo.source_label if resolved_vo is not None else script.source_label
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     final_path = out_dir / (output_name or f"trial_{script.episode_key}_{uuid.uuid4().hex[:8]}.mp4")
     chosen_music = pick_background_music(songs_dir)
 
-    used_ai = 0
     with tempfile.TemporaryDirectory(prefix="trial_") as td:
         tmp = Path(td)
+        # Prepare moving exhibit clip (Nadeshiko MP4 -> else HD animated character GIF via 5-source engine)
+        exhibit_mp4: Path | None = None
+        if resolved_vo is not None and resolved_vo.video_bytes:
+            raw_vid = tmp / f"ex_raw{resolved_vo.video_ext or '.mp4'}"
+            raw_vid.write_bytes(resolved_vo.video_bytes)
+            cand_mp4 = tmp / "exhibit_card.mp4"
+            if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, raw_vid, cand_mp4):
+                exhibit_mp4 = cand_mp4
+        if exhibit_mp4 is None:
+            gif_path = await fetch_character_gif(
+                script.character,
+                f"{script.character} {script.anime} talking anime gif",
+                tmp,
+                "exhibit_char",
+                serious_only=True,
+                generator=generator,
+            )
+            if gif_path is not None and gif_path.is_file():
+                cand_mp4 = tmp / "exhibit_card.mp4"
+                if await asyncio.to_thread(_convert_gif_or_video_to_card_mp4, gif_path, cand_mp4):
+                    exhibit_mp4 = cand_mp4
+
         base_paths: list[Path] = []
         ov_paths: list[Path] = []
         audio_paths: list[Path] = []
         durations: list[float] = []
         all_words: list[WordTimestamp] = []
         cum_t = 0.0
-        exhibit_window: tuple[float, float] | None = None
 
         for idx, scene in enumerate(script.scenes):
-            # 1) Visual backdrop (AI courtroom illustration when available, else dramatic Pillow courtroom)
-            bg_bytes: bytes | None = None
-            if generator is not None:
-                img_path_str = await generator.generate_image(scene.image_prompt)
-                if img_path_str:
-                    p = Path(img_path_str)
-                    if p.is_file():
-                        bg_bytes = p.read_bytes()
-                        used_ai += 1
-            if bg_bytes is None:
-                bg_bytes = render_courtroom_backdrop(scene.role, seed=idx * 17)
+            bg_bytes = render_courtroom_backdrop(scene.role, seed=idx * 17)
             if scene.role == "exhibit":
-                bg_bytes = _compose_exhibit_base(bg_bytes, resolved_vo.image_bytes if resolved_vo else None)
+                bg_bytes = _compose_exhibit_base(
+                    bg_bytes,
+                    resolved_vo.image_bytes if resolved_vo else None,
+                    video_overlay_mode=(exhibit_mp4 is not None),
+                )
+            elif scene.role in {"fact", "defense"} and anime_key_bytes is not None:
+                bg_bytes = _compose_character_courtroom_scene(bg_bytes, anime_key_bytes, role=scene.role)
+            else:
+                bg_bytes = _compose_character_courtroom_scene(bg_bytes, portrait_bytes, role=scene.role)
 
             bp = tmp / f"base_{idx}.png"
             bp.write_bytes(bg_bytes)
             base_paths.append(bp)
 
             op = tmp / f"ov_{idx}.png"
-            op.write_bytes(render_trial_overlay(scene, script, source_label=source_lbl))
+            op.write_bytes(
+                render_trial_overlay(
+                    scene,
+                    script,
+                    source_label=source_lbl,
+                    draw_exhibit_border=(scene.role == "exhibit" and exhibit_mp4 is not None),
+                )
+            )
             ov_paths.append(op)
 
-            # 2) Audio & exact per-scene duration
             if scene.role == "exhibit":
                 if resolved_vo is not None:
                     raw_vo_p = tmp / f"vo_raw{resolved_vo.audio_ext or '.mp3'}"
                     raw_vo_p.write_bytes(resolved_vo.audio_bytes)
                     vo_dur = _probe_audio_duration(raw_vo_p, 2.0)
-                    seg_dur = max(_MIN_EXHIBIT_DUR_S, vo_dur + (_EXHIBIT_PAD_S * 2))
+                    seg_dur = max(_MIN_EXHIBIT_DUR_S, min(6.0, vo_dur + (_EXHIBIT_PAD_S * 2)))
                     padded_vo_p = tmp / "vo_exhibit.wav"
                     pad_ms = int(round(_EXHIBIT_PAD_S * 1000))
                     subprocess.run(
@@ -1010,7 +1118,6 @@ async def build_trial_video(
                     sil_p = tmp / "exhibit_silence.wav"
                     _make_silence_wav(sil_p, seg_dur)
                     audio_paths.append(sil_p)
-                exhibit_window = (cum_t, cum_t + seg_dur)
                 durations.append(seg_dur)
                 cum_t += seg_dur
             else:
@@ -1018,8 +1125,8 @@ async def build_trial_video(
                 speech = await elevenlabs.synthesize_with_timestamps(spoken)
                 ap = tmp / f"voice_{idx}.mp3"
                 ap.write_bytes(speech.audio_bytes)
-                raw_d = _probe_audio_duration(ap, max(1.2, speech.duration_s))
-                seg_dur = raw_d + (0.25 if scene.role != "cta" else 0.7)
+                raw_d = _probe_audio_duration(ap, max(1.0, speech.duration_s))
+                seg_dur = raw_d + (0.2 if scene.role != "cta" else 0.55)
                 padded_p = tmp / f"voice_pad_{idx}.wav"
                 subprocess.run(
                     [
@@ -1060,7 +1167,7 @@ async def build_trial_video(
             audio_paths=audio_paths,
             ass_path=ass_path,
             output_path=final_path,
-            exhibit_window=exhibit_window,
+            exhibit_video_path=exhibit_mp4,
             music_path=chosen_music,
         )
         proc = await asyncio.to_thread(_run_ffmpeg_resilient, cmd)
@@ -1072,8 +1179,9 @@ async def build_trial_video(
     return TrialVideoResult(
         mp4_path=final_path,
         script=script,
-        duration_s=sum(durations),
+        duration_s=min(_MAX_TRIAL_DURATION_S, sum(durations)),
         vo_provider=resolved_vo.provider if resolved_vo is not None else None,
         vo_source_label=source_lbl,
-        used_ai_images=used_ai,
+        used_real_character_art=(portrait_bytes is not None),
+        used_moving_exhibit=(exhibit_mp4 is not None),
     )
