@@ -1007,8 +1007,8 @@ async def generate_engagement_hook(
         "Crée EXACTEMENT 1 dilemme hook viral TikTok (en français naturel, ultra accrocheur et TRÈS COURT) "
         "qui s'intègre au milieu (3e position) d'une vidéo de 5 dilemmes anime sans casser le rythme.\n"
         f"{rule}\n"
-        "LONGUEUR STRICTE (texte affiché sur 1 SEULE LIGNE) : `benefit_text` <= 9 mots (max 48 car.), "
-        "`downside_text` <= 13 mots (max 70 car.), sans point final.\n"
+        "LONGUEUR STRICTE (direct, lisible en 1 seconde sur 1 SEULE LIGNE) : `benefit_text` <= 7 mots (max 40 car.), "
+        "`downside_text` <= 10 mots (max 56 car.), sans point final ni adjectifs inutiles.\n"
         f"PERSONNAGES STRICTEMENT INTERDITS (déjà dans la vidéo ou dans les derniers hooks) : {banned_chars_str}.\n"
         f"ANIMES STRICTEMENT INTERDITS POUR CE HOOK (change de licence populaire !) : {banned_animes_str}.\n"
         f"HOOKS DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS) :\n{banned_ideas_str}\n"
@@ -1052,7 +1052,7 @@ async def generate_engagement_hook(
                 str(entry.get("downside_text") or "").strip().rstrip(". "),
                 d_char,
             )
-            if not b_txt or not d_txt or len(b_txt) > 54 or len(d_txt) > 78:
+            if not b_txt or not d_txt or len(b_txt) > 46 or len(d_txt) > 72:
                 continue
             if not d_txt.lower().startswith("mais"):
                 d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
@@ -1133,8 +1133,11 @@ def _build_dilemma_prompt(
         "et immédiatement compréhensible dans la vraie vie, liée au perso (ex : crier « à moi ! » dès qu'on "
         "te lance un objet ; JAMAIS une expression vague comme « parler en langage volley-ball » ou « langage carte » !).\n"
         "- #4 : 1 « facile » (entre 76 et 93%) — pouvoir tentant + petite contrepartie fidèle à l'anime.\n"
-        "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
-        "- Faire 5 à 14 mots maximum (percutant, naturel et lisible sur 1 seule ligne).\n"
+        "Chaque `benefit_text` ET chaque `downside_text` doit être ULTRA COURT ET DIRECT :\n"
+        "- `benefit_text` : 4 à 8 mots MAXIMUM (max 42 car., ex : « Tu as la foudre de Killua »).\n"
+        "- `downside_text` : 5 à 10 mots MAXIMUM (max 52 car., ex : « Mais tu ne peux plus toucher tes proches »).\n"
+        "- Va DROIT AU BUT : zéro adjectif inutile (« dévastatrice », « légendaire », « surpuissante », "
+        "« ultra rapide », « absolue », « incroyable »), sans point final. Le texte doit se lire en 1 seconde en GROS sur 1 ligne !\n"
         "- COMMENCER `benefit_text` par une tournure parlée naturelle à la 2e personne : "
         "« Tu as… », « Tu obtiens… », « Tu pourrais avoir… », « Tu maîtrises… », « Tu deviens… » ou « Tu possèdes… » "
         "— JAMAIS à l'infinitif sec (« Avoir… », « Obtenir… », « Posséder… », « Maîtriser… ») !\n"
@@ -1252,6 +1255,18 @@ def order_dilemmas_hardest_first(items: Sequence[AnimeDilemma]) -> list[AnimeDil
     return sorted(items, key=lambda d: (d.percentage, _DIFFICULTY_ORDER_RANK.get(d.difficulty, 2)))
 
 
+_MAX_BENEFIT_CHARS: Final[int] = 48
+_MAX_DOWNSIDE_CHARS: Final[int] = 60
+
+
+def _dilemma_batch_too_long(items: Sequence[AnimeDilemma]) -> bool:
+    return any(len(d.benefit_text) > _MAX_BENEFIT_CHARS or len(d.downside_text) > _MAX_DOWNSIDE_CHARS for d in items)
+
+
+def _dilemma_batch_total_chars(items: Sequence[AnimeDilemma]) -> int:
+    return sum(len(d.benefit_text) + len(d.downside_text) for d in items)
+
+
 async def generate_dilemmas(
     generator: GeminiCarouselGenerator | None,
     *,
@@ -1288,67 +1303,80 @@ async def generate_dilemmas(
     )
 
     url = f"{GEMINI_API_BASE}/{generator._text_model}:generateContent"
-    try:
-        data = await generator._post_json(
-            url,
-            {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
-            },
-            timeout=25.0,
+    best_batch: list[AnimeDilemma] = []
+    for attempt in range(2):
+        req_prompt = prompt if attempt == 0 else (
+            f"{prompt}\n\n"
+            "URGENT : ta tentative précédente était TROP LONGUE. Raccourcis chaque phrase au strict minimum "
+            "(benefit_text <= 42 car., downside_text <= 52 car., zéro mot inutile, direct et percutant) !"
         )
-        raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
-        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
-        parsed = json.loads(raw)
-        if not isinstance(parsed, list):
-            raise ValueError("Expected JSON list")
-        out: list[AnimeDilemma] = []
-        for entry in parsed:
-            if not isinstance(entry, dict):
-                continue
-            b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or ""))
-            d_txt = str(entry.get("downside_text") or "").strip()
-            if not b_txt or not d_txt:
-                continue
-            if not d_txt.lower().startswith("mais"):
-                d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
-            pct_raw = entry.get("percentage", 50)
-            pct = max(1, min(99, int(pct_raw)))
-            b_hl = str(entry.get("benefit_highlight") or "").strip()
-            d_hl = str(entry.get("downside_highlight") or "").strip()
-            b_char = _clean_character_name(str(entry.get("benefit_character") or b_hl))
-            d_char = _clean_character_name(str(entry.get("downside_character") or d_hl))
-            b_txt = strip_redundant_anime_title(b_txt, b_char)
-            d_txt = strip_redundant_anime_title(d_txt, d_char)
-            if not b_hl:
-                b_hl = b_char
-            if not d_hl:
-                d_hl = d_char
-            b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
-            d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
-            diff = str(entry.get("difficulty") or "equilibre").strip().lower()
-            if diff not in {"facile", "equilibre", "impossible", "oui_non"}:
-                diff = "equilibre"
-            out.append(
-                AnimeDilemma(
-                    benefit_text=b_txt,
-                    benefit_highlight=b_hl,
-                    benefit_gif_query=b_gq,
-                    downside_text=d_txt,
-                    downside_highlight=d_hl,
-                    downside_gif_query=d_gq,
-                    percentage=pct,
-                    difficulty=diff,
-                    benefit_character=b_char,
-                    downside_character=d_char,
-                )
+        try:
+            data = await generator._post_json(
+                url,
+                {
+                    "contents": [{"parts": [{"text": req_prompt}]}],
+                    "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
+                },
+                timeout=25.0,
             )
-        if len(out) >= min(4, count):
-            chosen = out[:count]
-            record_dilemma_history(chosen)
-            return await _with_hook(chosen)
-    except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        logger.warning("Dilemma generation fallback used: %s", exc)
+            raw = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list):
+                raise ValueError("Expected JSON list")
+            out: list[AnimeDilemma] = []
+            for entry in parsed:
+                if not isinstance(entry, dict):
+                    continue
+                b_txt = normalize_benefit_opener(str(entry.get("benefit_text") or "")).rstrip(". ")
+                d_txt = str(entry.get("downside_text") or "").strip().rstrip(". ")
+                if not b_txt or not d_txt:
+                    continue
+                if not d_txt.lower().startswith("mais"):
+                    d_txt = f"Mais {d_txt[0].lower()}{d_txt[1:]}" if len(d_txt) > 1 else f"Mais {d_txt}"
+                pct_raw = entry.get("percentage", 50)
+                pct = max(1, min(99, int(pct_raw)))
+                b_hl = str(entry.get("benefit_highlight") or "").strip()
+                d_hl = str(entry.get("downside_highlight") or "").strip()
+                b_char = _clean_character_name(str(entry.get("benefit_character") or b_hl))
+                d_char = _clean_character_name(str(entry.get("downside_character") or d_hl))
+                b_txt = strip_redundant_anime_title(b_txt, b_char)
+                d_txt = strip_redundant_anime_title(d_txt, d_char)
+                if not b_hl:
+                    b_hl = b_char
+                if not d_hl:
+                    d_hl = d_char
+                b_gq = _clean_character_name(str(entry.get("benefit_gif_query") or f"{b_char} anime gif"))
+                d_gq = _clean_character_name(str(entry.get("downside_gif_query") or f"{d_char} anime gif"))
+                diff = str(entry.get("difficulty") or "equilibre").strip().lower()
+                if diff not in {"facile", "equilibre", "impossible", "oui_non"}:
+                    diff = "equilibre"
+                out.append(
+                    AnimeDilemma(
+                        benefit_text=b_txt,
+                        benefit_highlight=b_hl,
+                        benefit_gif_query=b_gq,
+                        downside_text=d_txt,
+                        downside_highlight=d_hl,
+                        downside_gif_query=d_gq,
+                        percentage=pct,
+                        difficulty=diff,
+                        benefit_character=b_char,
+                        downside_character=d_char,
+                    )
+                )
+            if len(out) >= min(4, count):
+                chosen = out[:count]
+                if not best_batch or _dilemma_batch_total_chars(chosen) < _dilemma_batch_total_chars(best_batch):
+                    best_batch = chosen
+                if not _dilemma_batch_too_long(chosen):
+                    break
+        except (AIGenerationError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("Dilemma generation attempt %d fallback: %s", attempt + 1, exc)
+            break
+    if best_batch:
+        record_dilemma_history(best_batch)
+        return await _with_hook(best_batch)
     return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))
 
 

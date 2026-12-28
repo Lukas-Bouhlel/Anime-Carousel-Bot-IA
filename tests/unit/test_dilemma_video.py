@@ -530,6 +530,87 @@ def test_strip_redundant_anime_title_only_when_matching_character() -> None:
     assert strip_redundant_anime_title("Tu as les flammes de Natsu dans Fairy Tail", "Natsu") == "Tu as les flammes de Natsu dans Fairy Tail"
 
 
+async def test_generate_dilemmas_retries_wordy_draft_for_punchy_text(tmp_path: Path) -> None:
+    import json
+    from unittest.mock import AsyncMock
+
+    long_batch = [
+        {
+            "benefit_text": "Tu obtiens absolument toute la puissance électrique dévastatrice de Killua Zoldyck",
+            "benefit_character": "Killua Zoldyck",
+            "benefit_highlight": "Killua",
+            "benefit_gif_query": "Killua anime gif",
+            "downside_text": "Mais tu ne pourras plus jamais toucher aucune des personnes que tu aimes vraiment",
+            "downside_character": "Killua Zoldyck",
+            "downside_highlight": "toucher",
+            "downside_gif_query": "Killua sad gif",
+            "percentage": 10,
+            "difficulty": "impossible",
+        },
+    ] * 4
+    short_batch = [
+        {
+            "benefit_text": "Tu as la foudre de Killua",
+            "benefit_character": "Killua Zoldyck",
+            "benefit_highlight": "Killua",
+            "benefit_gif_query": "Killua anime gif",
+            "downside_text": "Mais tu ne peux plus toucher tes proches",
+            "downside_character": "Killua Zoldyck",
+            "downside_highlight": "toucher",
+            "downside_gif_query": "Killua sad gif",
+            "percentage": 10,
+            "difficulty": "impossible",
+        },
+        {
+            "benefit_text": "Tu as le sabre de Thorfinn",
+            "benefit_character": "Thorfinn",
+            "benefit_highlight": "Thorfinn",
+            "benefit_gif_query": "Thorfinn anime gif",
+            "downside_text": "Mais tu n'as plus le droit de frapper",
+            "downside_character": "Thorfinn",
+            "downside_highlight": "frapper",
+            "downside_gif_query": "Thorfinn Vinland gif",
+            "percentage": 44,
+            "difficulty": "equilibre",
+        },
+        {
+            "benefit_text": "Tu as les passes de Kageyama",
+            "benefit_character": "Kageyama Tobio",
+            "benefit_highlight": "Kageyama",
+            "benefit_gif_query": "Kageyama Haikyuu gif",
+            "downside_text": "Mais tu cries à moi dès qu'on lance",
+            "downside_character": "Kageyama Tobio",
+            "downside_highlight": "cries",
+            "downside_gif_query": "Kageyama funny gif",
+            "percentage": 68,
+            "difficulty": "oui_non",
+        },
+        {
+            "benefit_text": "Tu as le Gear 5 de Luffy",
+            "benefit_character": "Luffy",
+            "benefit_highlight": "Luffy",
+            "benefit_gif_query": "Luffy Gear 5 gif",
+            "downside_text": "Mais tu ris sans arrêt en combat",
+            "downside_character": "Luffy",
+            "downside_highlight": "ris",
+            "downside_gif_query": "Luffy laughing gif",
+            "percentage": 89,
+            "difficulty": "facile",
+        },
+    ]
+    fake_gen = AsyncMock()
+    fake_gen._text_model = "gemini-test"
+    fake_gen._post_json.side_effect = [
+        {"candidates": [{"content": {"parts": [{"text": json.dumps(long_batch)}]}}]},
+        {"candidates": [{"content": {"parts": [{"text": json.dumps(short_batch)}]}}]},
+    ]
+    with patch("bot.services.dilemma_video._DILEMMA_HISTORY_PATH", tmp_path / "hist.json"):
+        res = await generate_dilemmas(fake_gen, count=4, include_engagement_hook=False)
+    assert fake_gen._post_json.await_count == 2
+    assert res[0].benefit_text == "Tu as la foudre de Killua"
+    assert all(len(d.benefit_text) <= 48 and len(d.downside_text) <= 60 for d in res)
+
+
 async def test_engagement_hook_blocks_repeated_gojo_and_rotates_popular_animes(tmp_path: Path) -> None:
     import json
     from unittest.mock import AsyncMock
