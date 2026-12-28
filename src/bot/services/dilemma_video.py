@@ -1005,7 +1005,7 @@ async def generate_engagement_hook(
 
     base_prompt = (
         "Crée EXACTEMENT 1 dilemme hook viral TikTok (en français naturel, ultra accrocheur et TRÈS COURT) "
-        "qui s'intègre au milieu d'une vidéo de dilemmes anime sans casser le rythme.\n"
+        "qui se place tout à la FIN d'une vidéo de dilemmes anime (en conclusion, pour ne pas couper le jeu).\n"
         f"{rule}\n"
         "LONGUEUR STRICTE (texte affiché sur 1 SEULE LIGNE) : `benefit_text` <= 9 mots (max 48 car.), "
         "`downside_text` <= 13 mots (max 70 car.), sans point final.\n"
@@ -1109,22 +1109,25 @@ def _build_dilemma_prompt(
         "INTERDIT DE COPIER OU REFORMULER CES EXEMPLES :\n"
         "- One For All une fois par mois / Kaméhaméha sur Partager / Aura de Goku lampe\n"
         "- Beerus sans capacités humaines / All For One vs All Might / Bakugo sur meilleur pote\n"
-        "- Deku vs Bakugo / Sasuke sans potes\n\n"
+        "- Deku vs Bakugo / Sasuke sans potes / Killua toucher ceux que tu aimes / Thorfinn plus se battre / Kageyama à moi\n\n"
         f"ANIMES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS — CHANGE DE LICENCES POPULAIRES !) :\n{ban_animes}\n\n"
         f"PERSONNAGES DÉJÀ UTILISÉS RÉCEMMENT (INTERDITS DANS CETTE VIDÉO) :\n{ban_chars}\n\n"
         f"IDÉES DÉJÀ UTILISÉES RÉCEMMENT (INTERDITES) :\n{ban_ideas}\n\n"
         f"PIOCHE EN PRIORITÉ DANS CES UNIVERS VARIÉS POUR CETTE VIDÉO :\n{spotlights}\n\n"
         f"ÉQUILIBRE OBLIGATOIRE sur les {count} dilemmes (classés du PLUS DUR au plus facile) :\n"
-        "- #1 (tout premier) : 1 « impossible » (presque personne n'appuie, entre 4 et 18)\n"
-        "- #2 (deuxième) : 1 « equilibre » corsé (vrai débat difficile, entre 35 et 55)\n"
-        "- #3 : 1 « oui_non » UN PEU ABUSÉ ET HYPER MARRANT (style trend TikTok : pouvoir insane mais "
-        "contrepartie délirante, gênante ou absurde dans la vraie vie — ex : coupe ridicule à vie, "
-        "devoir crier le nom de l'attaque en réunion, éternuer du feu sur son canapé, se perdre même "
-        "pour aller aux toilettes, dire « Dattebayo » à chaque phrase, dormir dans une boîte en bois… ; "
-        "pourcentage réaliste entre 25 et 78)\n"
-        "- #4 : 1 « facile » (pourcentage réaliste entre 76 et 93)\n"
+        "- #1 (tout premier) : 1 « impossible » (entre 4 et 18%) — DOIT être un VRAI SACRIFICE brutal, "
+        "lourd ou déchirant directement lié au pouvoir/lore du perso (ex : ne plus jamais pouvoir toucher "
+        "ceux que tu aimes à cause de l'électricité, perdre tous tes souvenirs, raccourcir ta vie…). "
+        "STRICTEMENT INTERDIT de mettre un gag léger (masque, coiffure, vêtement, aliment…) en « impossible » !\n"
+        "- #2 (deuxième) : 1 « equilibre » corsé (entre 35 et 55%) — vrai dilemme moral ou physique FIDÈLE à "
+        "l'histoire du personnage (ex : perdre le droit de te battre même si on te frappe pour un guerrier "
+        "marqué par la paix — JAMAIS un gage aléatoire hors-sujet comme ramper devant ton boss !).\n"
+        "- #3 : 1 « oui_non » UN PEU ABUSÉ ET HYPER MARRANT (entre 25 et 78%) — blague TRÈS CLAIRE, concrète "
+        "et immédiatement compréhensible dans la vraie vie, liée au perso (ex : crier « à moi ! » dès qu'on "
+        "te lance un objet ; JAMAIS une expression vague comme « parler en langage volley-ball » ou « langage carte » !).\n"
+        "- #4 : 1 « facile » (entre 76 et 93%) — pouvoir tentant + petite contrepartie fidèle à l'anime.\n"
         "Chaque `benefit_text` ET chaque `downside_text` doit :\n"
-        "- Faire 5 à 10 mots maximum (lisible instantanément sur 1 seule ligne).\n"
+        "- Faire 5 à 14 mots maximum (percutant, naturel et lisible sur 1 seule ligne).\n"
         "- COMMENCER `benefit_text` par une tournure parlée naturelle à la 2e personne : "
         "« Tu as… », « Tu obtiens… », « Tu pourrais avoir… », « Tu maîtrises… », « Tu deviens… » ou « Tu possèdes… » "
         "— JAMAIS à l'infinitif sec (« Avoir… », « Obtenir… », « Posséder… », « Maîtriser… ») !\n"
@@ -1133,9 +1136,10 @@ def _build_dilemma_prompt(
         "un personnage anime connu qui illustre la blague dans `downside_character`).\n"
         "- `benefit_character` et `downside_character` : NOM PUR DU PERSONNAGE SANS PARENTHÈSES NI ANIME "
         "(ex : `Killua Zoldyck`, JAMAIS `Killua (Hunter x Hunter)`).\n"
-        "- VRAI DILEMME DU POINT DE VUE DU SPECTATEUR (CRITIQUE) : la contrepartie doit VRAIMENT coûter cher "
-        "ou être ultra drôle/gênante dans la vraie vie du spectateur (INTERDIT les fausses contreparties "
-        "du type « tu perds tes souvenirs de Sasuke » ou « un personnage secondaire t'en veut »).\n"
+        "- VRAI DILEMME COHÉRENT AVEC LE LORE (CRITIQUE) : la contrepartie doit être directement liée au "
+        "pouvoir ou à l'histoire du personnage ET réellement peser dans la vie du spectateur (INTERDIT les "
+        "gages aléatoires hors-sujet, les fausses contreparties du type « tu perds tes souvenirs de Sasuke » "
+        "ou les masques/coiffures ridicules sur un dilemme « impossible »).\n"
         "- Avoir une requête GIF anglaise précise commençant par le nom complet du personnage + anime + `gif`.\n"
         f"Réponds UNIQUEMENT en JSON valide (tableau de {count} objets) avec ces clés exactes :\n"
         '[{"benefit_text": "<avantage court avec nom>", "benefit_character": "<personnage 1>", '
@@ -1165,7 +1169,7 @@ async def generate_dilemmas(
     count: int = 4,
     include_engagement_hook: bool = True,
 ) -> list[AnimeDilemma]:
-    """Generate `count` fresh non-repeating dilemmas + 1 smart mid-video hook (default: 4 + 1 = 5 max)."""
+    """Generate `count` fresh non-repeating dilemmas (hardest first) + 1 closing viral hook (default: 4 + 1 = 5 max)."""
     async def _with_hook(items: list[AnimeDilemma]) -> list[AnimeDilemma]:
         ordered = order_dilemmas_hardest_first(items)
         if not include_engagement_hook or not ordered:
@@ -1174,8 +1178,8 @@ async def generate_dilemmas(
         item_animes = [a for d in ordered for a in _infer_animes_from_dilemma(d)]
         fallback_hook = pick_engagement_hook(avoid_characters=item_chars, avoid_animes=item_animes)
         hook = await generate_engagement_hook(generator, ordered, fallback=fallback_hook)
-        mid = len(ordered) // 2
-        return [*ordered[:mid], hook, *ordered[mid:]]
+        # Keep the engagement hook at the very END so it never interrupts the dilemma game.
+        return [*ordered, hook]
 
     if generator is None:
         return await _with_hook(list(_FALLBACK_DILEMMAS[:count]))
